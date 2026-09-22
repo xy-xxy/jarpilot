@@ -1,0 +1,3365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JarPilot 控制台</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzI1NjNlYiIvPjxwYXRoIGQ9Ik0zLjQgMjAgTDIxIDEyIEwzLjQgNCBWMTAgTDE0LjUgMTIgTDMuNCAxNCBaIiBmaWxsPSIjZmZmIi8+PC9zdmc+">
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --border: #e2e5ea;
+    --text: #1f2430; --muted: #6b7280; --accent: #2563eb;
+    --ok: #16a34a; --bad: #dc2626; --warn: #d97706;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); font-size: 14px;
+    display: flex; flex-direction: column; overflow: hidden; }
+  header { flex: 0 0 auto; background: var(--panel); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 17px; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  .layout { display: flex; flex: 1 1 auto; min-height: 0; }
+  .sidebar { width: 250px; flex: 0 0 auto; border-right: 1px solid var(--border); background: var(--panel); padding: 10px; overflow-y: auto; }
+  .node { padding: 10px 12px; border-radius: 8px; cursor: pointer; margin-bottom: 6px; border: 1px solid transparent; }
+  .node:hover { background: var(--bg); }
+  .node.sel { border-color: var(--accent); background: #eff4ff; }
+  .node .nm { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .node .meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .rmnode { margin-left: auto; color: var(--muted); cursor: pointer; padding: 0 4px; font-weight: 400; }
+  .rmnode:hover { color: var(--bad); }
+  .ednode { color: var(--muted); cursor: pointer; padding: 0 3px; font-weight: 400; font-size: 12px;
+    opacity: 0; transition: opacity .15s; }
+  .node:hover .ednode { opacity: 1; }
+  .ednode:hover { color: var(--accent); }
+  .sibar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 30px; margin: 10px 0 12px;
+    padding: 10px 16px; background: var(--bg); border-radius: 10px; font-size: 12.5px; }
+  .sibar .lbl { color: var(--muted); font-size: 12px; }
+  .sit { min-width: 150px; }
+  .sit-l { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .sit-v { font-size: 13px; margin-bottom: 5px; white-space: nowrap; }
+  .sit-v b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sit-m { width: 150px; height: 5px; background: var(--border); border-radius: 3px; overflow: hidden; }
+  .sit-m span { display: block; height: 100%; border-radius: 3px; min-width: 2px; transition: width .3s; }
+  .node .lbl { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #9ca3af; }
+  .dot.on { background: var(--ok); }
+  .main { flex: 1; padding: 20px; overflow: auto; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin-bottom: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.jar { color: var(--muted); font-size: 12px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+  .tag.running { background: #dcfce7; color: var(--ok); }
+  .tag.stopped { background: #f3f4f6; color: var(--muted); }
+  .tag.failed, .tag.FAIL { background: #fee2e2; color: var(--bad); }
+  .tag.backoff, .tag.starting { background: #fef3c7; color: var(--warn); }
+  .tag.ok { background: #dcfce7; color: var(--ok); }
+  button { border: 1px solid var(--border); background: var(--panel); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; margin-right: 4px; color: var(--text); }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { opacity: .9; color: #fff; }
+  button.danger:hover { border-color: var(--bad); color: var(--bad); }
+  button:disabled { opacity: .35; cursor: not-allowed; }
+  button:disabled:hover { border-color: var(--border); color: var(--text); }
+  select { border: 1px solid var(--border); background: var(--panel); border-radius: 6px;
+    padding: 3px 6px; font-size: 12px; margin-right: 4px; color: var(--text); cursor: pointer; }
+  .empty { color: var(--muted); padding: 30px; text-align: center; }
+  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(220px, 1fr)); gap: 10px 16px; margin-bottom: 12px; max-width: 960px; }
+  .form-grid label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  .form-grid input { width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+  .form-grid input[type="checkbox"] { width: auto; margin: 0; padding: 0; }
+  .form-grid .chk { display: flex; align-items: center; gap: 6px; padding-top: 18px; }
+  .form-grid .chk label { margin: 0; white-space: nowrap; }
+  .sind { font-size: 10px; color: var(--accent); margin-left: 2px; }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: var(--accent); }
+  .help { display: inline-block; width: 14px; height: 14px; line-height: 14px; text-align: center;
+    border-radius: 50%; background: var(--border); color: var(--muted); font-size: 10px;
+    cursor: help; margin-left: 4px; font-weight: 600; }
+  .filebox { display: flex; align-items: center; gap: 8px; border: 1px dashed var(--border);
+    border-radius: 6px; padding: 4px 8px; cursor: pointer; background: #fafbfc; min-height: 31px; }
+  .filebox:hover { border-color: var(--accent); }
+  .fb-btn { background: var(--panel); border: 1px solid var(--border); border-radius: 5px;
+    padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+  .filebox:hover .fb-btn { color: var(--accent); border-color: var(--accent); }
+  .fb-text { color: var(--muted); font-size: 12px; flex: 1; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  .fb-text.has { color: var(--text); }
+  .fb-clear { color: var(--muted); padding: 0 4px; font-size: 13px; }
+  .fb-clear:hover { color: var(--bad); }
+  /* 抽屉 */
+  .drawer-bg { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 15; display: none; }
+  .drawer { position: fixed; top: 0; right: 0; width: min(680px, 94vw); height: 100vh;
+    background: var(--panel); z-index: 16; transform: translateX(105%); transition: transform .25s ease;
+    display: flex; flex-direction: column; box-shadow: -8px 0 24px rgba(0,0,0,.15); }
+  .drawer.open { transform: translateX(0); }
+  .d-resize { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 17; }
+  .d-resize:hover, .d-resize.active { background: var(--accent); opacity: .35; }
+  body.resizing { cursor: ew-resize; user-select: none; }
+  .d-head { padding: 13px 18px; border-bottom: 1px solid var(--border); display: flex;
+    justify-content: space-between; align-items: center; flex-shrink: 0; }
+  .d-head strong { font-size: 14px; }
+  .d-body { flex: 1; overflow: auto; padding: 16px 18px; }
+  .d-sec { font-size: 13px; margin: 14px 0 8px; }
+  .d-sec:first-child { margin-top: 0; }
+  .d-note { color: var(--muted); font-size: 12px; word-break: break-all; margin-bottom: 8px; }
+  .d-hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+  .logpre { flex: 1; overflow: auto; margin: 0; padding: 14px 10px; font-size: 12px; line-height: 1.5;
+    background: #0f172a; color: #d1e3f8; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .lgl { display: flex; }
+  .lgl .no { flex: none; width: 46px; text-align: right; padding-right: 10px; color: #526683; user-select: none; }
+  .lgl .tx { flex: 1; white-space: pre-wrap; word-break: break-all; min-height: 18px; }
+  .lgl.err .tx { color: #fca5a5; }
+  .lgl.warn .tx { color: #fcd34d; }
+  .lgl mark { background: #facc15; color: #111827; border-radius: 2px; padding: 0 1px; }
+  /* 带行号的代码编辑器 */
+  .ced { display: flex; border: 1px solid #1e293b; border-radius: 8px; overflow: hidden;
+    height: calc(100vh - 250px); background: #0f172a;
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.5; }
+  .ced-gut { flex: none; width: 46px; overflow: hidden; margin: 0; padding: 10px 8px 10px 0;
+    text-align: right; color: #526683; background: #0b1222; user-select: none; font: inherit; line-height: inherit; }
+  .ced-wrap { position: relative; flex: 1; }
+  .ced-hl, .ced-ta { position: absolute; inset: 0; margin: 0; padding: 10px 12px;
+    font: inherit; line-height: inherit; white-space: pre; tab-size: 4; }
+  .ced-hl { color: #d1e3f8; overflow: hidden; pointer-events: none; }
+  .ced-ta { background: transparent; color: transparent; caret-color: #e2e8f0;
+    border: none; outline: none; resize: none; overflow: auto; }
+  .ced-ta::selection { background: rgba(96,165,250,.35); }
+  .tok-c { color: #7c9885; } .tok-k { color: #7dd3fc; } .tok-s { color: #fbbf24; } .tok-n { color: #f0abfc; }
+  /* 上传进度 */
+  #prog { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); background: #111827; color: #fff;
+    padding: 12px 18px; border-radius: 10px; width: min(440px, 85vw); z-index: 30; display: none;
+    box-shadow: 0 6px 24px rgba(0,0,0,.25); }
+  .p-label { font-size: 13px; margin-bottom: 8px; display: flex; justify-content: space-between; gap: 12px; }
+  .p-label span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .p-label span:last-child { white-space: nowrap; color: #9ca3af; }
+  .p-bar { height: 6px; background: rgba(255,255,255,.18); border-radius: 3px; overflow: hidden; }
+  .p-fill { height: 100%; background: #60a5fa; border-radius: 3px; width: 0%; transition: width .15s; }
+  .p-fill.indet { animation: indet 1.2s infinite linear; transition: none; }
+  @keyframes indet { from { margin-left: -30%; } to { margin-left: 100%; } }
+  #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #111827; color: #fff;
+    padding: 9px 18px; border-radius: 8px; font-size: 13px; display: none; z-index: 31; }
+</style>
+</head>
+<body>
+<header>
+  <h1 style="cursor:pointer" title="返回主页" onclick="goHome()"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzI1NjNlYiIvPjxwYXRoIGQ9Ik0zLjQgMjAgTDIxIDEyIEwzLjQgNCBWMTAgTDE0LjUgMTIgTDMuNCAxNCBaIiBmaWxsPSIjZmZmIi8+PC9zdmc+" width="22" height="22" style="vertical-align:-5px;margin-right:6px;border-radius:5px">JarPilot 控制台</h1>
+  <span class="sub" id="summary">加载中…</span>
+  <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
+    <span id="roleBadge" style="display:none;background:#fef3c7;color:var(--warn);padding:2px 10px;border-radius:10px;font-size:12px">只读模式</span>
+    <span class="sub">状态刷新</span>
+    <select id="pageRefreshSel" onchange="pageRefreshChanged()" title="机器/服务状态的自动刷新频率">
+      <option value="2000">2秒</option>
+      <option value="5000">5秒</option>
+      <option value="10000">10秒</option>
+      <option value="30000">30秒</option>
+      <option value="0">暂停</option>
+    </select>
+    <button onclick="refresh()" title="立即刷新一次">刷新</button>
+  </span>
+</header>
+<div class="layout">
+  <div class="sidebar">
+  <input id="nodeSearch" placeholder="搜索机器…" oninput="renderNodes()"
+    style="width:100%;padding:5px 8px;font-size:12.5px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px">
+  <div id="nodeList"></div>
+</div>
+  <div class="main" id="main"><div class="empty">左侧选择一台机器</div></div>
+</div>
+
+<div class="drawer-bg" id="drawerBg" onclick="closeDrawers()"></div>
+
+<div class="drawer" id="logDrawer">
+  <div class="d-resize" onmousedown="startResize(event, 'logDrawer')"></div>
+  <div class="d-head"><strong id="logTitle">日志</strong>
+    <span>
+      <input id="logFilter" placeholder="过滤关键字" oninput="renderLogView(false)"
+        style="width:120px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-right:4px">
+      <select id="logLiveSel" onchange="logLiveChanged()" title="自动刷新频率">
+        <option value="0">不自动刷新</option>
+        <option value="1000">实时（1秒）</option>
+        <option value="3000" selected>实时（3秒）</option>
+        <option value="5000">实时（5秒）</option>
+        <option value="10000">实时（10秒）</option>
+      </select>
+      <select id="logFileSel" onchange="refreshLogs()">
+        <option value="">当前日志</option>
+        <option value="1">轮转旧日志(.1)</option>
+      </select>
+      <select id="logNgSel" onchange="refreshLogs()" style="display:none"></select>
+      <select id="logSystemSel" onchange="refreshLogs()" style="display:none"></select>
+      <select id="logEncSel" onchange="refreshLogs()" title="日志编码：自动=逐行识别，UTF-8 与 GBK 混排也不乱码">
+        <option value="auto" selected>编码:自动</option>
+        <option value="">UTF-8</option>
+        <option value="gbk">GBK(强制)</option>
+      </select>
+      <select id="logLinesSel" onchange="refreshLogs()">
+        <option value="200">尾部 200 行</option>
+        <option value="500">尾部 500 行</option>
+        <option value="1000">尾部 1000 行</option>
+        <option value="3000">尾部 3000 行</option>
+      </select>
+      <button onclick="refreshLogs()">刷新</button>
+      <button onclick="downloadLogs()" title="下载当前所选日志文件的尾部最多 10000 行">下载</button>
+      <button id="clearLogBtn" class="danger" onclick="clearCurrentLog()" style="display:none">清空日志</button>
+      <button onclick="closeDrawers()">关闭</button>
+    </span>
+  </div>
+  <div class="logpre" id="logBody"></div>
+</div>
+
+<div class="drawer" id="updDrawer">
+  <div class="d-resize" onmousedown="startResize(event, 'updDrawer')"></div>
+  <div class="d-head"><strong id="updTitle">更新</strong>
+    <span>
+      <button onclick="loadUpdData()" title="重新读取文件列表与历史版本">刷新</button>
+      <button onclick="restartFromDrawer()">重启服务</button>
+      <button onclick="closeDrawers()">关闭</button>
+    </span>
+  </div>
+  <div class="d-body" id="updBody"></div>
+</div>
+
+<div class="drawer" id="jdkDrawer">
+  <div class="d-resize" onmousedown="startResize(event, 'jdkDrawer')"></div>
+  <div class="d-head"><strong id="jdkTitle">JDK 管理</strong>
+    <span><button onclick="loadJdks(true)">刷新</button><button onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body" id="jdkBody"></div>
+</div>
+
+<div class="drawer" id="dbDrawer">
+  <div class="d-resize" onmousedown="startResize(event, 'dbDrawer')"></div>
+  <div class="d-head"><strong id="dbTitle">数据库查询</strong>
+    <span><button onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body" id="dbBody"></div>
+</div>
+
+<div class="drawer" id="ngDrawer">
+  <div class="d-resize" onmousedown="startResize(event, 'ngDrawer')"></div>
+  <div class="d-head"><strong id="ngTitle">Nginx 管理</strong>
+    <span><button onclick="ngRender('setup')">设置</button><button onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body" id="ngBody"></div>
+</div>
+
+<input type="file" id="pushFiles" multiple style="display:none">
+<input type="file" id="ngUpFiles" multiple style="display:none">
+<input type="file" id="ngUpDir" webkitdirectory style="display:none">
+<input type="file" id="ngBinFile" style="display:none">
+<input type="file" id="ngBinDir" webkitdirectory style="display:none">
+<input type="file" id="webUpFiles" multiple style="display:none">
+<input type="file" id="webUpDir" webkitdirectory style="display:none">
+<input type="file" id="jdkFile" accept=".zip,.gz,.tgz" style="display:none">
+<input type="file" id="agentUpFile" style="display:none">
+<input type="file" id="serverUpFile" style="display:none">
+<input type="file" id="importFile" accept=".json" style="display:none">
+<input type="file" id="batchUpFile" style="display:none">
+<div id="prog">
+  <div class="p-label"><span id="progText"></span><span id="progPct"></span></div>
+  <div class="p-bar"><div class="p-fill" id="progFill"></div></div>
+</div>
+<div id="toast"></div>
+
+<script>
+let nodes = [], selId = null, showAdd = false;
+
+function toast(msg, isErr, sticky) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.background = isErr ? '#b91c1c' : '#111827';
+  t.style.display = 'block';
+  clearTimeout(t._h);
+  if (!sticky) t._h = setTimeout(() => t.style.display = 'none', isErr ? 5000 : 2500);
+}
+
+async function api(method, path, body) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) {}
+  if (!r.ok) throw new Error((data && data.error) || ('HTTP ' + r.status));
+  return data;
+}
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function svcBase(name) { return `/api/nodes/${selId}/services/${encodeURIComponent(name)}`; }
+
+function baseName(p) { return (p || '').split(/[\\/]/).filter(Boolean).pop() || p; }
+
+function fmtUptime(sec) {
+  if (!sec || sec <= 0) return '-';
+  const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60), s = sec%60;
+  if (d) return d + 'd' + h + 'h';
+  if (h) return h + 'h' + m + 'm';
+  if (m) return m + 'm' + s + 's';
+  return s + 's';
+}
+
+function fmtSize(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+
+async function refresh() {
+  try {
+    nodes = await api('GET', '/api/nodes');
+    const online = nodes.filter(n => n.online).length;
+    document.getElementById('summary').textContent = `节点 ${nodes.length} 台，在线 ${online} 台`;
+    renderNodes();
+    renderMain();
+    // 选中节点时顺带刷新反代运行状态（PID/端口）
+    if (selId && nodes.find(x => x.id === selId && x.online)) loadNgRow(true);
+  } catch (e) {
+    document.getElementById('summary').textContent = '连接失败: ' + e.message;
+  }
+}
+
+function renderNodes() {
+  const el = document.getElementById('nodeList');
+  const nq = (document.getElementById('nodeSearch') ? document.getElementById('nodeSearch').value.trim().toLowerCase() : '');
+  if (!nodes.length) { el.innerHTML = '<div class="empty">暂无节点<br><small>在目标机器执行 jarpilot-agent join 接入</small></div>'; return; }
+  const shown = nq ? nodes.filter(n => (n.name + ' ' + (n.label || '')).toLowerCase().includes(nq)) : nodes;
+  el.innerHTML = shown.map(n => {
+    const svcs = n.services || [];
+    const run = svcs.filter(s => s.state === 'running').length;
+    const badList = svcs.filter(s => s.state === 'failed' || s.healthy === false).map(s => s.name);
+    const warn = n.online && badList.length
+      ? `<span title="异常服务: ${esc(badList.join('、'))}" style="color:var(--bad);margin-left:2px">⚠</span>` : '';
+    const rm = n.online ? '' :
+      `<span class="rmnode" title="从列表移除该离线节点" onclick="event.stopPropagation();removeNode('${esc(n.id)}','${esc(n.name)}')">✕</span>`;
+    const ed = `<span class="ednode" title="设置中文名/备注" onclick="event.stopPropagation();editNodeLabel('${esc(n.id)}')">✎</span>`;
+    return `<div class="node ${n.id === selId ? 'sel' : ''}" onclick="selNode('${esc(n.id)}')">
+      <div class="nm"><span class="dot ${n.online ? 'on' : ''}"></span>${esc(n.name)}${warn}${n.label ? `<span class="lbl">· ${esc(n.label)}</span>` : ''}${ed}${rm}</div>
+      <div class="meta">${n.ip ? esc(n.ip) + ' · ' : ''}${esc(n.os)}/${esc(n.arch)} · 服务 ${run}/${svcs.length} 运行中</div>
+    </div>`;
+  }).join('');
+}
+
+function selNode(id) { selId = id; renderNodes(); renderMain(); }
+
+function goHome() {
+  closeDrawers();
+  selId = null;
+  builtFor = null;
+  renderNodes();
+  renderMain();
+}
+
+async function editNodeLabel(id) {
+  const n = nodes.find(x => x.id === id);
+  const cur = (n && n.label) || '';
+  const label = prompt(`设置机器 ${n ? n.name : id} 的中文名/备注（留空清除）`, cur);
+  if (label === null) return;
+  try {
+    await api('POST', `/api/nodes/${id}/label`, { label: label.trim() });
+    toast(label.trim() ? '已设置中文名' : '已清除中文名');
+    refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function removeNode(id, name) {
+  if (!confirm(`将离线节点 ${name} 从列表移除？\n该机器的 agent 再次上线时会重新出现。`)) return;
+  try {
+    await api('DELETE', `/api/nodes/${id}`);
+    if (selId === id) selId = null;
+    toast(`已移除节点 ${name}`);
+    refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
+// 主区域骨架只在切换节点时重建；定时刷新只更新表格和头部，避免清空用户正在填写的表单
+let builtFor = null;
+
+function renderMain() {
+  rememberDialDraft();
+  rememberExistingDraft();
+  syncExistingNode();
+  const el = document.getElementById('main');
+  const n = nodes.find(x => x.id === selId);
+  if (!n) {
+    // 主页：控制端信息直接展示
+    if (builtFor !== '__home__') {
+      builtFor = '__home__';
+      el.innerHTML = `
+      <div class="card">
+        <h2>控制端信息 <button style="font-weight:400;margin-left:10px" onclick="openLogs('@server')">控制端日志</button></h2>
+        <div class="sibar">
+          <span id="svData" style="display:flex;flex-wrap:wrap;gap:6px 18px">采集中…</span>
+          <span style="margin-left:auto;display:flex;align-items:center;gap:4px">
+            <span class="lbl">采集频率</span>
+            <select id="svSel" onchange="svChanged()">
+              <option value="1000">1秒</option>
+              <option value="3000">3秒</option>
+              <option value="5000">5秒</option>
+              <option value="10000">10秒</option>
+              <option value="0">暂停</option>
+            </select>
+          </span>
+        </div>
+        <div id="svMeta"></div>
+        <div id="svUpgradeWrap"></div>
+      </div>
+      <div id="batchUpWrap"></div>
+      <div id="dialWrap"></div>
+      ${myRole === 'admin' ? `
+      <div class="card">
+        <h2 style="cursor:pointer" onclick="auditOpen=!auditOpen;renderAudit()">操作记录 <span id="auditArrow">▸</span></h2>
+        <div id="auditWrap"></div>
+      </div>` : ''}
+      <div class="card"><div class="empty">左侧选择一台机器，管理它的 jar 服务与反向代理</div></div>`;
+      initSvHome();
+      if (auditOpen) renderAudit();
+    }
+    renderServerUpgrade();
+    renderBatchUp();
+    renderDial();
+    return;
+  }
+  if (builtFor !== selId) {
+    showAdd = false;
+    el.innerHTML = `
+    <div class="card">
+      <h2 id="nodeHead"></h2>
+      <div class="sibar">
+        <span id="siData" style="display:flex;flex-wrap:wrap;gap:6px 18px">机器信息采集中…</span>
+        <span style="margin-left:auto;display:flex;align-items:center;gap:4px">
+          <span class="lbl">采集频率</span>
+          <select id="siSel" onchange="siChanged()">
+            <option value="1000">1秒</option>
+            <option value="3000">3秒</option>
+            <option value="5000">5秒</option>
+            <option value="10000">10秒</option>
+            <option value="0">暂停</option>
+          </select>
+        </span>
+      </div>
+      <div style="margin-bottom:8px">
+        <button onclick="batchAct('start')">全部启动</button>
+        <button onclick="batchAct('stop')">全部停止</button>
+        <button onclick="batchAct('restart')">全部重启</button>
+        <input id="svcSearch" placeholder="过滤服务…" oninput="renderMain()"
+          style="width:140px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-left:8px">
+      </div>
+      <table>
+        <thead><tr><th class="sortable" onclick="setSort('name')">服务<span class="sind" id="si_name"></span></th>
+          <th class="sortable" onclick="setSort('state')"><span style="pointer-events:none">状态</span><span class="sind" id="si_state"></span><span class="help" title="running = 运行中
+starting = 启动中
+backoff = 进程异常退出，等待自动重启
+failed = 连续多次重启失败，已放弃（可点“启动”重试）
+stopped = 已停止">?</span></th>
+          <th>PID</th>
+          <th class="sortable" onclick="setSort('mem_rss')">内存<span class="sind" id="si_mem_rss"></span></th>
+          <th class="sortable" onclick="setSort('uptime_sec')">运行时长<span class="sind" id="si_uptime_sec"></span></th>
+          <th class="sortable" onclick="setSort('restarts')"><span style="pointer-events:none">重启</span><span class="sind" id="si_restarts"></span><span class="help" title="被 agent 自动拉起的次数（进程崩溃后自动重启会 +1）">?</span></th>
+          <th>健康<span class="help" title="OK = 健康检查通过（端口可连通 / HTTP 返回正常）
+FAIL = 健康检查不通过
+- = 该服务未配置健康检查">?</span></th>
+          <th>JAR</th>
+          <th>前端<span class="help" title="该服务的前端静态资源目录（可多个），在「修改」抽屉里上传/浏览/重命名">?</span></th>
+          <th>操作</th></tr></thead>
+        <tbody id="svcTbody"></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2 style="display:flex;gap:16px;align-items:center">
+        <span style="cursor:pointer" onclick="toggleAdd()">＋ 添加服务 <span id="addArrow">▸</span></span>
+        <span style="cursor:pointer;font-weight:400;font-size:13px;color:var(--accent)" onclick="toggleTomcat()">＋ 添加 Tomcat <span id="tcArrow">▸</span></span>
+      </h2>
+      <div id="addWrap"></div>
+      <div id="tcWrap"></div>
+    </div>
+    <div id="existingWrap"></div>
+    <div id="dbWrap"></div>`;
+    builtFor = selId;
+    initSiBar();
+    loadNgRow();
+    loadJdks();
+    loadDBs();
+  }
+  let svcs = [...(n.services || [])];
+  const sq = (document.getElementById('svcSearch') ? document.getElementById('svcSearch').value.trim().toLowerCase() : '');
+  if (sq) svcs = svcs.filter(s => (s.name + ' ' + (s.label || '')).toLowerCase().includes(sq));
+  if (svcSort.key) {
+    const k = svcSort.key;
+    svcs.sort((a, b) => {
+      const av = a[k], bv = b[k];
+      const r = typeof av === 'string' || typeof bv === 'string'
+        ? String(av || '').localeCompare(String(bv || ''))
+        : (av || 0) - (bv || 0);
+      return r * svcSort.dir;
+    });
+  }
+  ['name', 'state', 'mem_rss', 'uptime_sec', 'restarts'].forEach(k => {
+    const el = document.getElementById('si_' + k);
+    if (el) el.textContent = svcSort.key === k ? (svcSort.dir > 0 ? '▲' : '▼') : '';
+  });
+  const rows = svcs.map(s => {
+    const ht = s.health_target
+      ? `<div style="color:var(--muted);font-size:11px">${esc(s.health_target.length > 24 ? '…' + s.health_target.slice(-22) : s.health_target)}</div>` : '';
+    const health = (s.healthy === undefined || s.healthy === null ? '-' :
+      (s.healthy ? '<span class="tag ok">OK</span>' : '<span class="tag FAIL">FAIL</span>')) + ht;
+    const active = s.state === 'running' || s.state === 'starting' || s.state === 'backoff';
+    return `<tr>
+      <td><strong>${esc(s.name)}</strong>${s.label ? `<div style="color:var(--muted);font-size:12px">${esc(s.label)}</div>` : ''}</td>
+      <td><span class="tag ${esc(s.state)}">${esc(s.state)}</span></td>
+      <td>${s.pid || '-'}</td>
+      <td>${s.mem_rss ? fmtGB(s.mem_rss) : '-'}</td>
+      <td>${fmtUptime(s.uptime_sec)}</td>
+      <td>${s.restarts}</td>
+      <td>${health}</td>
+      <td class="jar" title="${esc(s.jar)}">${esc(s.jar)}</td>
+      <td class="jar" title="${esc((s.web_dirs || []).join('\n'))}">${(s.web_dirs || []).map(d => esc(baseName(d))).join('、') || '-'}</td>
+      <td>
+        <button ${active ? 'disabled title="服务已在运行"' : ''} onclick="act('${esc(s.name)}','start')">启动</button>
+        <button ${active ? '' : 'disabled title="服务未在运行"'} onclick="act('${esc(s.name)}','stop')">停止</button>
+        <button ${active ? '' : 'disabled title="服务未在运行"'} onclick="act('${esc(s.name)}','restart')">重启</button>
+        <button onclick="openLogs('${esc(s.name)}')">日志</button>
+        <button onclick="openUpdate('${esc(s.name)}')">修改</button>
+        <button class="danger" onclick="removeSvc('${esc(s.name)}')">删除</button>
+      </td>
+    </tr>`;
+  }).join('');
+  document.getElementById('nodeHead').innerHTML = `${esc(n.name)}${n.label ? ` <span style="font-weight:400;color:var(--muted)">· ${esc(n.label)}</span>` : ''}
+    <span style="font-weight:400;color:var(--muted);font-size:12px">
+      ${n.online ? '在线' : '离线'}${n.ip ? ' · ' + esc(n.ip) : ''} · ${esc(n.os)}/${esc(n.arch)} · agent ${esc(n.version)} · ${esc(n.data_dir)}
+    </span>
+    <button style="margin-left:10px;font-weight:400" ${n.online ? '' : 'disabled'} onclick="openJdk()">JDK 管理</button>
+    <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
+    <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="openLogs('@agent')">Agent 日志</button>
+    <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>
+    ${svUpgradeRoleReady && myRole === 'admin' ? (n.existing_services
+      ? `<button id="existingServiceBtn" ${n.online ? '' : 'disabled'} onclick="toggleExistingService()">添加已有服务</button>`
+      : '<span style="font-size:12px;font-weight:400;color:var(--muted)">添加已有服务需先升级 Agent 至 0.21.0</span>') : ''}
+    ${svUpgradeRoleReady && myRole === 'admin' && n.online && svVersion && n.version !== svVersion
+      ? `<button style="font-weight:400;border-color:var(--warn);color:var(--warn)" onclick="pickAgentUp()"
+           title="${n.preserve_upgrade ? '保留受管 JAR 进程与 PID，重启 Agent' : '旧版 Agent 首次迁移需要安排维护，暂不支持保留进程升级'}">升级 Agent ${esc(n.version)}→${esc(svVersion)}</button>`
+      : ''}`;
+  // nginx 作为独立一行显示在服务列表末尾
+  let ngRowHtml = '';
+  if (n.online && ngRowData && !ngRowData.error && ngRowFor === selId) {
+    const okCfg = ngRowData.configured || ngRowData.conf_ok;
+    let stateTag;
+    if (!okCfg) stateTag = '<span class="tag stopped">未配置</span>';
+    else if (!(ngRowData.bin_ok && ngRowData.conf_ok)) stateTag = '<span class="tag FAIL">配置有误</span>';
+    else if (ngRowData.running) stateTag = '<span class="tag running">running</span>';
+    else stateTag = '<span class="tag stopped">stopped</span>';
+    const conf = (ngRowData.config && (ngRowData.config.conf_dir || ngRowData.config.bin)) || '';
+    const ngType = (ngRowData.config && ngRowData.config.type) || 'nginx';
+    const ngPid = ngRowData.running && ngRowData.pid ? ngRowData.pid : '-';
+    const listen = ngRowData.listen ? `<div style="color:var(--muted);font-size:11px">${esc(ngRowData.listen)}</div>` : '';
+    ngRowHtml = `<tr>
+      <td><strong>反向代理</strong><div style="color:var(--muted);font-size:12px">${okCfg ? esc(ngType) : 'nginx / crest'}${listen}</div></td>
+      <td>${stateTag}</td><td>${ngPid}</td><td>-</td><td>-</td><td>-</td><td>-</td>
+      <td class="jar" title="${esc(conf)}">${esc(conf)}</td><td>-</td>
+      <td>
+        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('start')">启动</button>
+        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('stop')">停止</button>
+        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="openNginxLogs()">日志</button>
+        <button onclick="openNginx()">管理</button>
+        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuick('test')">检测</button>
+        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickReload()">重载</button>
+      </td></tr>`;
+  }
+  document.getElementById('svcTbody').innerHTML =
+    (rows + ngRowHtml) || '<tr><td colspan="10" class="empty">该机器暂无受管服务</td></tr>';
+  renderExistingService();
+}
+
+// nginx 行的状态缓存（切换节点时拉取一次）
+let ngRowData = null, ngRowFor = null;
+
+let ngRowBusy = false;
+async function loadNgRow(quiet) {
+  const n = nodes.find(x => x.id === selId);
+  ngRowFor = selId;
+  if (!quiet) ngRowData = null;   // 手动/切换时清空显示加载；定时刷新保留旧值避免闪烁
+  if (!n || !n.online) { ngRowData = null; return; }
+  if (quiet && ngRowBusy) return;
+  ngRowBusy = true;
+  try {
+    ngRowData = await api('GET', `${nodeBase()}/nginx`);
+  } catch (e) {
+    ngRowData = { error: e.message };
+  } finally { ngRowBusy = false; }
+  if (ngRowFor === selId) renderMain();
+}
+
+function proxyKind() {
+  return (ngRowData && ngRowData.config && ngRowData.config.type) ||
+    (ngInfo && ngInfo.config && ngInfo.config.type) || '反向代理';
+}
+
+async function ngQuick(op) {
+  const k = proxyKind();
+  toast(op === 'test' ? `正在检测 ${k} 配置…` : `正在重载 ${k}…`, false, true);
+  try {
+    const d = await api('POST', `${nodeBase()}/nginx/exec`, { op });
+    if (d.ok) toast(op === 'test' ? `${k} 配置检测通过` : `${k} 已重载`);
+    else toast('执行失败: ' + ((d.output || d.error || '')).slice(0, 150), true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function ngQuickReload() {
+  if (!confirm(`确认重载 ${proxyKind()}？\n建议先"检测"通过后再重载。`)) return;
+  await ngQuick('reload');
+}
+
+async function openNginxLogs() {
+  try {
+    const d = await api('GET', `${nodeBase()}/nginx/logs`);
+    const files = d.files || [];
+    if (!files.length) { toast(`未找到反代日志文件（目录 ${d.dir || '?'}，crest 在 log/，nginx 在 logs/）`, true); return; }
+    const sel = document.getElementById('logNgSel');
+    sel.innerHTML = files.map(f => `<option value="${esc(f.name)}">${esc(f.name)}（${fmtSize(f.size)}）</option>`).join('');
+    // 默认选 error/console 之类
+    const pref = files.find(f => /error|console/i.test(f.name));
+    if (pref) sel.value = pref.name;
+    await openLogs('@nginx');
+  } catch (e) { toast('读取反代日志失败: ' + e.message, true); }
+}
+
+async function ngQuickOp(op) {
+  const label = { start: '启动', stop: '停止' }[op];
+  if (op === 'stop' && !confirm('确认停止反向代理进程？')) return;
+  toast(`正在${label}反向代理…`, false, true);
+  try {
+    const d = await api('POST', `${nodeBase()}/nginx/exec`, { op });
+    if (d.ok) toast(`反向代理${label}完成` + (d.output ? '：' + d.output.slice(0, 60) : ''));
+    else toast(`${label}失败：` + ((d.output || d.error || '')).slice(0, 150), true);
+  } catch (e) { toast(e.message, true); }
+}
+
+// 服务表格排序：点列头切换 升序→降序→取消
+let svcSort = { key: null, dir: 1 };
+
+function setSort(k) {
+  if (svcSort.key === k) {
+    if (svcSort.dir === 1) svcSort.dir = -1;
+    else svcSort = { key: null, dir: 1 };
+  } else {
+    svcSort = { key: k, dir: 1 };
+  }
+  renderMain();
+}
+
+function toggleAdd(open) {
+  showAdd = open === undefined ? !showAdd : open;
+  const wrap = document.getElementById('addWrap');
+  const arrow = document.getElementById('addArrow');
+  if (wrap) wrap.innerHTML = showAdd ? addForm() : '';
+  if (arrow) arrow.textContent = showAdd ? '▾' : '▸';
+}
+
+// 已有服务表单按节点保存；常规状态刷新仅更新按钮和提示，不替换输入框。
+const existingDrafts = new Map();
+let existingActiveNode = null;
+const existingFieldNames = ['name', 'label', 'jar', 'java', 'workdir', 'jvm', 'args', 'env', 'pid'];
+
+function existingDraft(id) {
+  if (!existingDrafts.has(id)) existingDrafts.set(id, { open: false, mode: 'file', name: '', label: '', jar: '', java: '', workdir: '', jvm: '', args: '', env: '', pid: '', auto: false, restart: false, inspected: null, original: {}, inspecting: false, saving: false, seq: 0, message: '' });
+  return existingDrafts.get(id);
+}
+
+function rememberExistingDraft() {
+  const form = document.getElementById('existingForm');
+  if (!form) return;
+  const draft = existingDraft(form.dataset.node);
+  existingFieldNames.forEach(key => { draft[key] = document.getElementById('ex_' + key).value; });
+  draft.auto = document.getElementById('ex_auto').checked;
+  draft.restart = document.getElementById('ex_restart').checked;
+}
+
+function syncExistingNode() {
+  if (existingActiveNode === selId) return;
+  if (existingActiveNode && existingDrafts.has(existingActiveNode)) {
+    const previous = existingDraft(existingActiveNode);
+    previous.seq++;
+    previous.inspecting = false;
+    previous.inspected = null;
+    if (previous.mode === 'process') previous.message = '切换节点后请重新读取 PID，确认当前进程。';
+  }
+  existingActiveNode = selId;
+}
+
+function existingNodeAllowed(id) {
+  const node = nodes.find(n => n.id === id);
+  return !!(svUpgradeRoleReady && myRole === 'admin' && node && node.online && node.existing_services);
+}
+
+function toggleExistingService() {
+  if (!existingNodeAllowed(selId)) return;
+  rememberExistingDraft();
+  const draft = existingDraft(selId);
+  draft.open = !draft.open;
+  renderExistingService();
+}
+
+function renderExistingService() {
+  const wrap = document.getElementById('existingWrap');
+  if (!wrap) return;
+  if (!existingNodeAllowed(selId)) { wrap.innerHTML = ''; return; }
+  const draft = existingDraft(selId);
+  if (!draft.open) { wrap.innerHTML = ''; return; }
+  if (!document.getElementById('existingForm')) {
+    wrap.innerHTML = `<div class="card" id="existingForm"><h2>添加已有服务</h2>
+      <fieldset id="ex_fields" style="border:0" oninput="existingInputChanged(event)">
+        <div style="margin-bottom:12px"><label for="ex_mode">添加方式</label>
+          <select id="ex_mode" onchange="existingModeChanged()"><option value="file">已有 JAR 文件（只登记）</option><option value="process">接管运行中的 JAR</option></select></div>
+        <div id="ex_pidrow" style="margin-bottom:12px"><label for="ex_pid">运行中的 PID</label>
+          <input id="ex_pid" type="text" inputmode="numeric" style="width:140px;padding:6px;margin-left:6px">
+          <button id="ex_inspect" onclick="inspectExistingService()">读取进程</button></div>
+        <div class="form-grid">
+          <div><label for="ex_name">服务名 *</label><input id="ex_name" placeholder="order-api"></div>
+          <div><label for="ex_label">中文名称 / 备注</label><input id="ex_label"></div>
+          <div><label for="ex_jar">目标机器已有 JAR 的绝对路径 *</label><input id="ex_jar"></div>
+          <div><label for="ex_java">JDK 目录（留空使用 Agent 默认）</label><input id="ex_java"></div>
+          <div><label for="ex_workdir">工作目录（绝对路径）</label><input id="ex_workdir"></div>
+          <div><label for="ex_env">环境变量（每行 KEY=VALUE，需核对原启动环境）</label><textarea id="ex_env" rows="3" style="width:100%"></textarea></div>
+          <div><label for="ex_jvm">JVM 参数（每行一个参数，空格保留）</label><textarea id="ex_jvm" rows="4" style="width:100%"></textarea></div>
+          <div><label for="ex_args">程序参数（每行一个参数，空行表示空参数）</label><textarea id="ex_args" rows="4" style="width:100%"></textarea></div>
+          <div class="chk"><input type="checkbox" id="ex_auto"><label for="ex_auto">以后 Agent 启动时自动拉起</label></div>
+          <div class="chk"><input type="checkbox" id="ex_restart"><label for="ex_restart">进程退出后自动重启</label></div>
+        </div>
+      </fieldset>
+      <div id="ex_note" class="d-note" style="white-space:pre-wrap"></div>
+      <button id="ex_save" class="primary" onclick="saveExistingService()"></button>
+      <div id="ex_message" role="status" aria-live="polite" style="white-space:pre-wrap;margin-top:8px"></div></div>`;
+    document.getElementById('existingForm').dataset.node = selId;
+    existingFieldNames.forEach(key => { document.getElementById('ex_' + key).value = draft[key]; });
+    document.getElementById('ex_auto').checked = draft.auto;
+    document.getElementById('ex_restart').checked = draft.restart;
+  }
+  document.getElementById('ex_mode').value = draft.mode;
+  document.getElementById('ex_pidrow').hidden = draft.mode !== 'process';
+  document.getElementById('ex_fields').disabled = draft.saving;
+  document.getElementById('ex_inspect').disabled = draft.inspecting || draft.saving;
+  document.getElementById('ex_inspect').textContent = draft.inspecting ? '正在读取…' : '读取进程';
+  document.getElementById('ex_save').disabled = draft.saving || draft.inspecting || (draft.mode === 'process' && !draft.inspected);
+  document.getElementById('ex_save').textContent = draft.saving ? '正在保存…' : (draft.mode === 'process' ? '确认接管并保存' : '只登记，不启动');
+  document.getElementById('ex_note').textContent = draft.mode === 'process'
+    ? '接管保留原 PID 和日志输出位置，不重定向已有日志。请避免原启动脚本或系统服务再次自动拉起。\n下次通过 Agent 重启将使用这里的配置，请核对工作目录、环境变量和参数；无法读取原工作目录时必须手填。'
+    : '登记目标机器上的现有 JAR，不上传文件，也不会立即启动进程。以后通过 Agent 启动时使用这里的配置。';
+  document.getElementById('ex_message').textContent = draft.message;
+}
+
+function existingInputChanged(event) {
+  rememberExistingDraft();
+  const draft = existingDraft(selId);
+  if (event.target.id === 'ex_pid') {
+    draft.seq++; draft.inspecting = false; draft.inspected = null;
+    draft.message = 'PID 已修改，请重新读取进程。';
+    renderExistingService();
+  }
+}
+
+function existingModeChanged() {
+  rememberExistingDraft();
+  const draft = existingDraft(selId);
+  draft.mode = document.getElementById('ex_mode').value;
+  draft.seq++; draft.inspecting = false; draft.inspected = null; draft.message = '';
+  renderExistingService();
+}
+
+async function inspectExistingService() {
+  const id = selId;
+  if (!existingNodeAllowed(id)) return;
+  rememberExistingDraft();
+  const draft = existingDraft(id);
+  if (draft.mode !== 'process' || draft.saving || draft.inspecting) return;
+  const pid = Number(draft.pid);
+  if (!/^\d+$/.test(draft.pid.trim()) || !Number.isSafeInteger(pid) || pid <= 0) { draft.message = '请填写有效的正整数 PID。'; renderExistingService(); return; }
+  const seq = ++draft.seq;
+  draft.inspecting = true; draft.inspected = null; draft.message = '正在读取运行进程…';
+  renderExistingService();
+  try {
+    const result = await api('POST', '/api/nodes/' + encodeURIComponent(id) + '/existing-service/inspect', { pid });
+    if (seq !== draft.seq || selId !== id || !existingNodeAllowed(id)) return;
+    if (!result || result.pid !== pid || typeof result.identity !== 'string' || !result.identity || typeof result.jar !== 'string' ||
+      !Array.isArray(result.jvm_opts) || !Array.isArray(result.args) || !result.jvm_opts.concat(result.args).every(x => typeof x === 'string')) throw new Error('进程信息不完整，请重新读取');
+    draft.inspected = result;
+    const values = { jar: result.jar, workdir: result.workdir || '', java: result.java_home || '', jvm: result.jvm_opts.join('\n'), args: result.args.join('\n') };
+    Object.keys(values).forEach(key => { draft[key] = values[key]; const input = document.getElementById('ex_' + key); if (input) input.value = values[key]; });
+    ['jvm', 'args'].forEach(key => { const input = document.getElementById('ex_' + key); draft.original[key] = { text: input ? input.value : draft[key].replace(/\r\n/g, '\n'), values: (key === 'jvm' ? result.jvm_opts : result.args).slice() }; });
+    draft.message = '已读取 PID ' + pid + '，请核对配置后确认接管。' + (!result.workdir ? '\n未能读取原工作目录，请填写实际的绝对工作目录。' : '');
+  } catch (e) {
+    if (seq === draft.seq && selId === id) draft.message = '读取失败：' + e.message;
+  } finally {
+    if (seq === draft.seq) draft.inspecting = false;
+    if (selId === id) renderExistingService();
+  }
+}
+
+function existingArgumentLines(draft, key) {
+  const original = draft.original[key];
+  if (original && original.text === draft[key]) return original.values.slice();
+  return draft[key] === '' ? [] : draft[key].replace(/\r\n/g, '\n').split('\n');
+}
+
+function existingAbsolutePath(path, node) {
+  return node.os === 'windows' ? /^[A-Za-z]:[\\/]/.test(path) || /^\\\\[^\\]+\\[^\\]+/.test(path) : path.startsWith('/');
+}
+
+async function saveExistingService() {
+  const id = selId;
+  if (!existingNodeAllowed(id)) return;
+  rememberExistingDraft();
+  const draft = existingDraft(id), node = nodes.find(n => n.id === id);
+  if (draft.saving || draft.inspecting) return;
+  const fail = text => { draft.message = text; renderExistingService(); };
+  const jar = draft.jar.trim(), workdir = draft.workdir.trim();
+  if (!draft.name.trim() || !existingAbsolutePath(jar, node)) { fail('请填写服务名和目标机器 JAR 的绝对路径。'); return; }
+  if (workdir && !existingAbsolutePath(workdir, node)) { fail('工作目录必须是绝对路径。'); return; }
+  const process = draft.mode === 'process';
+  if (process && (!draft.inspected || Number(draft.pid) !== draft.inspected.pid)) { fail('请先重新读取当前 PID，再确认接管。'); return; }
+  if (process && !workdir) { fail('接管前请填写并核对原进程的绝对工作目录。'); return; }
+  const env = Object.create(null);
+  for (const line of draft.env.replace(/\r\n/g, '\n').split('\n')) {
+    if (!line.trim()) continue;
+    const equals = line.indexOf('=');
+    if (equals <= 0 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(line.slice(0, equals))) { fail('环境变量请按每行 KEY=VALUE 填写。'); return; }
+    env[line.slice(0, equals)] = line.slice(equals + 1);
+  }
+  const body = { spec: { name: draft.name.trim(), label: draft.label.trim(), jar, java_home: draft.java.trim(), workdir,
+    jvm_opts: existingArgumentLines(draft, 'jvm'), args: existingArgumentLines(draft, 'args'), env, auto_start: draft.auto,
+    restart: { enabled: draft.restart, max_retries: 10, backoff_seconds: 3 } }, pid: process ? draft.inspected.pid : 0, identity: process ? draft.inspected.identity : '' };
+  if (process && !confirm('确认接管 ' + (node.label || node.name) + ' 的 PID ' + body.pid + '？\n保留当前进程和日志输出，不会现在重启。\n请确认原启动方式不会再次拉起，下次重启将使用填写的工作目录、环境变量和参数。')) return;
+  draft.saving = true; draft.message = '正在保存…'; renderExistingService();
+  try {
+    const result = await api('POST', '/api/nodes/' + encodeURIComponent(id) + '/existing-service', body);
+    draft.message = result && result.adopted ? '已接管运行进程，原 PID 和日志输出保持不变。' : '已登记服务，未启动进程。';
+    draft.inspected = null;
+    if (selId === id) { toast(draft.message); refresh(); }
+  } catch (e) { draft.message = '保存失败：' + e.message; if (process) { draft.inspected = null; draft.message += '\n请重新读取 PID 后再确认接管。'; } }
+  finally { draft.saving = false; if (selId === id) renderExistingService(); }
+}
+
+let showTomcat = false;
+function toggleTomcat(open) {
+  showTomcat = open === undefined ? !showTomcat : open;
+  const wrap = document.getElementById('tcWrap');
+  const arrow = document.getElementById('tcArrow');
+  if (arrow) arrow.textContent = showTomcat ? '▾' : '▸';
+  if (!wrap) return;
+  if (!showTomcat) { wrap.innerHTML = ''; return; }
+  const n = nodes.find(x => x.id === selId) || {};
+  const win = n.os === 'windows';
+  wrap.innerHTML = `<div style="background:var(--bg);border-radius:8px;padding:12px;margin-top:8px">
+    <div class="form-grid" style="max-width:none">
+      <div><label>服务名 *</label><input id="tc_name" placeholder="tomcat-order"></div>
+      <div><label>CATALINA_HOME *（Tomcat 安装目录）</label><input id="tc_home" placeholder="${win ? 'D:\\\\apache-tomcat-9.0.85' : '/opt/tomcat'}"></div>
+      <div><label>JDK 目录（下拉已上传的或手填，留空用默认）</label>${jdkSelectHtml('tc_java')}</div>
+      <div><label>端口（健康检查用，默认 8080）</label><input type="number" id="tc_port" value="8080"></div>
+      <div><label>JVM 参数（写入 CATALINA_OPTS）</label><input id="tc_jvm" placeholder="-Xms512m -Xmx2g"></div>
+      <div class="chk"><input type="checkbox" id="tc_auto" checked><label for="tc_auto">开机自动拉起</label></div>
+    </div>
+    <button class="primary" onclick="addTomcat(false)">添加</button>
+    <button class="primary" onclick="addTomcat(true)">添加并启动</button>
+    <div class="d-note" style="margin-top:6px">生成一个用 catalina ${win ? 'run（catalina.bat）' : 'run（catalina.sh）'} 托管的服务，进列表后可启停/看日志/崩溃拉起；
+    war 包用该服务"修改"里的"前端文件"上传到 webapps。</div>
+  </div>`;
+}
+
+async function addTomcat(start) {
+  const name = v('tc_name'), home = v('tc_home');
+  if (!name || !home) { toast('服务名和 CATALINA_HOME 必填', true); return; }
+  const cur = (nodes.find(x => x.id === selId) || {}).services || [];
+  if (cur.some(s => s.name === name)) { toast(`服务名 ${name} 已存在`, true); return; }
+  try {
+    await api('POST', `${nodeBase()}/tomcat`, {
+      name, home,
+      java_home: document.getElementById('tc_java').value.trim(),
+      port: parseInt(v('tc_port'), 10) || 8080,
+      jvm_opts: v('tc_jvm'),
+      auto_start: document.getElementById('tc_auto').checked,
+    });
+    if (start) await api('POST', `${svcBase(name)}/start`);
+    toast(start ? 'Tomcat 已添加并启动' : 'Tomcat 已添加');
+    showTomcat = false;
+    refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
+function addForm() {
+  return `<div class="form-grid">
+    <div><label>服务名 *（英文，作为唯一标识）</label><input id="f_name" placeholder="order-api"></div>
+    <div><label>中文名称 / 备注</label><input id="f_label" placeholder="订单服务"></div>
+    <div><label>jar 文件（从本机上传）</label>${fileBox('f_file', '.jar', false, '未选择')}</div>
+    <div><label>配置文件（可多选，放到 jar 同目录）</label>${fileBox('f_cfgs', '', true, '未选择')}</div>
+    <div><label>目标机器 jar 路径（上传时可留空，默认放到 agent 的 apps 目录）</label><input id="f_jar" placeholder="D:\\apps\\order-api.jar"></div>
+    <div><label>前端目录（可多个，分号分隔；如 D:\\web\\dist;D:\\web\\screenv3）</label><input id="f_web" placeholder="D:\\web\\order-ui\\dist"></div>
+    <div><label>JVM 参数</label><input id="f_jvm" placeholder="-Xms256m -Xmx1g"></div>
+    <div><label>程序参数</label><input id="f_args" placeholder="--spring.profiles.active=prod"></div>
+    <div><label>JDK（下拉选已上传的，或手填目录）</label>${jdkSelectHtml('f_java')}</div>
+    <div><label>健康检查（端口或 http URL）</label><input id="f_check" placeholder="8080"></div>
+    <div><label>健康连续失败 N 次自动重启服务（0=关闭；需配健康检查，约 15 秒查一次）</label>
+      <input type="number" id="f_hfails" value="0" min="0"></div>
+    <div class="chk"><input type="checkbox" id="f_auto" checked><label for="f_auto">开机自动拉起</label></div>
+    <div class="chk">
+      <input type="checkbox" id="f_restart" checked onchange="document.getElementById('f_retries').disabled=!this.checked">
+      <label for="f_restart">崩溃自动重启，连续失败</label>
+      <input type="number" id="f_retries" value="10" min="0" style="width:64px">
+      <label for="f_restart" title="连续失败达到该次数后放弃；稳定运行 5 分钟后计数清零">次后放弃（0=不限）</label>
+    </div>
+  </div>
+  <button class="primary" onclick="addSvc(false)">添加</button>
+  <button class="primary" onclick="addSvc(true)">添加并启动</button>`;
+}
+
+function v(id) { return document.getElementById(id).value.trim(); }
+
+function retriesVal(id) {
+  const n = parseInt(document.getElementById(id).value, 10);
+  return isNaN(n) || n < 0 ? 10 : n;
+}
+
+function retriesVal0(id) {
+  const el = document.getElementById(id);
+  const n = el ? parseInt(el.value, 10) : 0;
+  return isNaN(n) || n < 0 ? 0 : n;
+}
+
+// 自定义样式的文件选择框
+function fileBox(id, accept, multiple, placeholder) {
+  return `<div class="filebox" onclick="document.getElementById('${id}').click()">
+    <span class="fb-btn">选择文件</span>
+    <span class="fb-text" id="${id}_text">${placeholder}</span>
+    <span class="fb-clear" id="${id}_clear" style="display:none"
+      onclick="event.stopPropagation();clearFile('${id}','${placeholder}')" title="清除">✕</span>
+    <input type="file" id="${id}" ${accept ? `accept="${accept}"` : ''} ${multiple ? 'multiple' : ''}
+      style="display:none" onchange="fileChanged('${id}','${placeholder}')">
+  </div>`;
+}
+
+function fileChanged(id, placeholder) {
+  const el = document.getElementById(id);
+  const t = document.getElementById(id + '_text');
+  const c = document.getElementById(id + '_clear');
+  const fs = Array.from(el.files);
+  if (!fs.length) { clearFile(id, placeholder); return; }
+  const total = fs.reduce((a, f) => a + f.size, 0);
+  t.textContent = fs.map(f => f.name).join('、') + `（${(total / 1048576).toFixed(1)} MB）`;
+  t.classList.add('has');
+  c.style.display = '';
+}
+
+function clearFile(id, placeholder) {
+  document.getElementById(id).value = '';
+  const t = document.getElementById(id + '_text');
+  t.textContent = placeholder;
+  t.classList.remove('has');
+  document.getElementById(id + '_clear').style.display = 'none';
+}
+
+async function addSvc(start) {
+  const name = v('f_name');
+  const fileEl = document.getElementById('f_file');
+  const file = fileEl && fileEl.files.length ? fileEl.files[0] : null;
+  let jar = v('f_jar');
+  if (!name) { toast('服务名必填', true); return; }
+  if (!jar && !file) { toast('请选择要上传的 jar 文件，或填写目标机器上已有 jar 的路径', true); return; }
+  const cur = (nodes.find(x => x.id === selId) || {}).services || [];
+  if (cur.some(s => s.name === name)) { toast(`服务名 ${name} 已存在，换一个名称`, true); return; }
+  if (jar && cur.some(s => s.jar && s.jar.toLowerCase() === jar.toLowerCase())) { toast('该 jar 路径已被其它服务使用', true); return; }
+  if (!jar) {
+    const n = nodes.find(x => x.id === selId);
+    const sep = n.os === 'windows' ? '\\' : '/';
+    jar = n.data_dir + sep + 'apps' + sep + name + '.jar';
+  }
+  const spec = {
+    name, jar,
+    label: v('f_label') || undefined,
+    web_dirs: v('f_web') ? v('f_web').split(/[;\n]+/).map(s => s.trim()).filter(Boolean) : undefined,
+    jvm_opts: v('f_jvm') ? v('f_jvm').split(/\s+/) : undefined,
+    args: v('f_args') ? v('f_args').split(/\s+/) : undefined,
+    java_home: v('f_java') || undefined,
+    auto_start: document.getElementById('f_auto').checked,
+    restart: {
+      enabled: document.getElementById('f_restart').checked,
+      max_retries: retriesVal('f_retries'),
+      backoff_seconds: 3,
+    },
+  };
+  const check = v('f_check');
+  if (check) {
+    spec.health_check = {
+      type: check.startsWith('http') ? 'http' : 'tcp',
+      target: check,
+      startup_grace_seconds: 10,
+      restart_after_fails: retriesVal0('f_hfails'),
+    };
+  }
+  const cfgsEl = document.getElementById('f_cfgs');
+  const cfgs = cfgsEl ? Array.from(cfgsEl.files) : [];
+  const base = svcBase(name);
+  try {
+    await api('POST', `/api/nodes/${selId}/services`, spec);
+    for (const cf of cfgs) await pushFile(base, cf, cf.name);
+    if (file) {
+      await uploadWithProgress(`${base}/jar?restart=${start ? 1 : 0}`, jarForm(file), `部署 ${name}`);
+    } else if (start) {
+      await api('POST', `${base}/start`);
+    }
+    toast(start ? '已添加并启动' : '已添加');
+    toggleAdd(false);
+    refresh();
+  } catch (e) { toast(e.message, true); }
+  finally { progHide(); }
+}
+
+function jarForm(file) {
+  const fd = new FormData();
+  fd.append('file', file);
+  return fd;
+}
+
+async function pushFile(base, file, path) {
+  const fd = new FormData();
+  fd.append('path', path);
+  fd.append('file', file);
+  return uploadWithProgress(`${base}/file`, fd, `上传 ${path}`);
+}
+
+// ---- 带行号 + 语法着色的代码编辑器（透明 textarea 叠加高亮层）----
+function edMode(name) {
+  const n = (name || '').toLowerCase();
+  if (/\.(yml|yaml|properties|ini|env)$/.test(n)) return 'yaml';
+  if (/\.conf$|nginx/.test(n)) return 'nginx';
+  return 'plain';
+}
+
+function hlLine(line, mode) {
+  let comment = '';
+  const ci = line.indexOf('#');
+  if (ci >= 0 && mode !== 'plain') { comment = line.slice(ci); line = line.slice(0, ci); }
+  let h = esc(line);
+  h = h.replace(/(&quot;[^&]*?&quot;|'[^']*')/g, '<span class="tok-s">$1</span>');
+  if (mode === 'yaml') {
+    h = h.replace(/^(\s*-?\s*)([\w.\-\[\]]+)(:)/, '$1<span class="tok-k">$2</span>$3');
+  } else if (mode === 'nginx') {
+    h = h.replace(/^(\s*)([a-z_][a-z_0-9]*)(\s|$)/, '$1<span class="tok-k">$2</span>$3');
+  }
+  h = h.replace(/(^|[\s:=(\[])(\d+(?:\.\d+)*[kKmMgG]?)(?=[\s;,)\]]|$)/g, '$1<span class="tok-n">$2</span>');
+  if (comment) h += '<span class="tok-c">' + esc(comment) + '</span>';
+  return h;
+}
+
+function initCodeEditor(id, content, mode) {
+  const c = document.getElementById(id);
+  c.innerHTML = `<div class="ced">
+    <pre class="ced-gut" id="${id}_g"></pre>
+    <div class="ced-wrap">
+      <pre class="ced-hl" id="${id}_h"></pre>
+      <textarea class="ced-ta" id="${id}_t" spellcheck="false" wrap="off"></textarea>
+    </div></div>`;
+  const ta = document.getElementById(id + '_t');
+  const hl = document.getElementById(id + '_h');
+  const gut = document.getElementById(id + '_g');
+  ta.value = content;
+  const render = () => {
+    const lines = ta.value.split('\n');
+    hl.innerHTML = lines.map(l => hlLine(l, mode)).join('\n') + '\n';
+    gut.textContent = lines.map((_, i) => i + 1).join('\n');
+  };
+  ta.addEventListener('input', render);
+  ta.addEventListener('scroll', () => {
+    hl.scrollTop = ta.scrollTop;
+    hl.scrollLeft = ta.scrollLeft;
+    gut.scrollTop = ta.scrollTop;
+  });
+  // Tab 插入两个空格而不是跳出输入框；Shift+Tab 反缩进当前行
+  ta.addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    e.preventDefault();
+    const s = ta.selectionStart, en = ta.selectionEnd, val = ta.value;
+    if (!e.shiftKey && s === en) {
+      ta.value = val.slice(0, s) + '  ' + val.slice(en);
+      ta.selectionStart = ta.selectionEnd = s + 2;
+    } else {
+      // 选区/Shift：按行加减缩进
+      const ls = val.lastIndexOf('\n', s - 1) + 1;
+      const seg = val.slice(ls, en);
+      let rep;
+      if (e.shiftKey) {
+        rep = seg.replace(/^( {1,2}|\t)/gm, '');
+      } else {
+        rep = seg.replace(/^/gm, '  ');
+      }
+      ta.value = val.slice(0, ls) + rep + val.slice(en);
+      ta.selectionStart = ls;
+      ta.selectionEnd = ls + rep.length;
+    }
+    render();
+  });
+  render();
+}
+
+function editorValue(id) { return document.getElementById(id + '_t').value; }
+
+// ---- 浏览器端 zip 打包（压缩上传用，无第三方库）----
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+async function buildZip(files, relFn, onProgress) {
+  const enc = new TextEncoder();
+  const parts = [], central = [];
+  let offset = 0, done = 0;
+  for (const f of files) {
+    const nameBytes = enc.encode(relFn(f).replace(/\\/g, '/'));
+    const data = new Uint8Array(await f.arrayBuffer());
+    const crc = crc32(data);
+    let method = 0, comp = data;
+    if (typeof CompressionStream !== 'undefined') {
+      try {
+        const cs = new Blob([data]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+        const c2 = new Uint8Array(await new Response(cs).arrayBuffer());
+        if (c2.length < data.length) { comp = c2; method = 8; }
+      } catch (e) {}
+    }
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 0x0800, true);
+    lh.setUint16(8, method, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, nameBytes.length, true);
+    parts.push(lh.buffer, nameBytes, comp);
+    central.push({ nameBytes, crc, comp: comp.length, uncomp: data.length, method, offset });
+    offset += 30 + nameBytes.length + comp.length;
+    done++;
+    if (onProgress) onProgress(done, files.length);
+  }
+  const cdParts = [];
+  let cdSize = 0;
+  for (const c of central) {
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true);
+    ch.setUint16(10, c.method, true);
+    ch.setUint32(16, c.crc, true);
+    ch.setUint32(20, c.comp, true);
+    ch.setUint32(24, c.uncomp, true);
+    ch.setUint16(28, c.nameBytes.length, true);
+    ch.setUint32(42, c.offset, true);
+    cdParts.push(ch.buffer, c.nameBytes);
+    cdSize += 46 + c.nameBytes.length;
+  }
+  const eocd = new DataView(new ArrayBuffer(22));
+  eocd.setUint32(0, 0x06054b50, true);
+  eocd.setUint16(8, central.length, true);
+  eocd.setUint16(10, central.length, true);
+  eocd.setUint32(12, cdSize, true);
+  eocd.setUint32(16, offset, true);
+  return new Blob([...parts, ...cdParts, eocd.buffer], { type: 'application/zip' });
+}
+
+// 文件夹上传方式：zip=打包一次传输后解压；files=逐个上传
+function upMode() { try { return localStorage.getItem('jp_up_mode') || 'zip'; } catch (e) { return 'zip'; } }
+function setUpMode(v) { try { localStorage.setItem('jp_up_mode', v); } catch (e) {} }
+function upModeSel() {
+  const m = upMode();
+  return `<select onchange="setUpMode(this.value)" title="文件夹上传方式：压缩=打包成 zip 一次传输后在目标机器解压（文件多时快得多）；逐个=每个文件单独传输并各自 .bak">
+    <option value="zip" ${m === 'zip' ? 'selected' : ''}>压缩上传</option>
+    <option value="files" ${m === 'files' ? 'selected' : ''}>逐个上传</option>
+  </select>`;
+}
+
+async function zipUpload(url, files, relFn, extraFields, label) {
+  progIndet(`正在打包 ${files.length} 个文件…`);
+  const blob = await buildZip(files, relFn, (d, t) => progShow(`打包中 ${label}`, Math.round(d / t * 100), 0, 0));
+  const fd = new FormData();
+  for (const k in extraFields) fd.append(k, extraFields[k]);
+  fd.append('extract', '1');
+  fd.append('file', new File([blob], 'folder.zip'));
+  return uploadWithProgress(url, fd, label);
+}
+
+// ---- 上传进度条 ----
+function progShow(label, pct, loaded, total) {
+  document.getElementById('prog').style.display = 'block';
+  document.getElementById('progText').textContent = label;
+  const fill = document.getElementById('progFill');
+  fill.classList.remove('indet');
+  fill.style.width = pct + '%';
+  document.getElementById('progPct').textContent =
+    `${pct}% · ${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`;
+}
+
+function progIndet(label) {
+  document.getElementById('prog').style.display = 'block';
+  document.getElementById('progText').textContent = label;
+  document.getElementById('progPct').textContent = '';
+  const fill = document.getElementById('progFill');
+  fill.style.width = '30%';
+  fill.classList.add('indet');
+}
+
+function progHide() { document.getElementById('prog').style.display = 'none'; }
+
+// XMLHttpRequest 才能拿到上传进度；传完进入"分发中"流动态，直到目标机器执行完毕
+function uploadWithProgress(url, fd, label) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    progShow(label, 0, 0, 0);
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      const pct = Math.round(e.loaded / e.total * 100);
+      if (pct >= 100) progIndet(`${label}：已传到控制端，正在分发到目标机器…`);
+      else progShow(label, pct, e.loaded, e.total);
+    };
+    xhr.onload = () => {
+      let d = null;
+      try { d = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(d);
+      else reject(new Error((d && d.error) || ('HTTP ' + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error('网络错误，上传中断'));
+    xhr.send(fd);
+  });
+}
+
+// 防双击：同一服务的操作在返回前不允许重复触发
+const actBusy = new Set();
+
+async function act(name, action) {
+  if (action === 'stop' && !confirm(`确认停止服务 ${name}？`)) return;
+  if (action === 'restart' && !confirm(`确认重启服务 ${name}？（重启期间服务会短暂中断）`)) return;
+  await doAct(name, action, true);
+}
+
+async function doAct(name, action, showToast) {
+  if (actBusy.has(name)) {
+    if (showToast) toast(`${name} 上一个操作还在执行中`, true);
+    return false;
+  }
+  actBusy.add(name);
+  try {
+    await api('POST', `${svcBase(name)}/${action}`);
+    if (showToast) {
+      toast(`${name}: ${ {start:'启动',stop:'停止',restart:'重启'}[action] }完成`);
+      refresh();
+    }
+    return true;
+  } catch (e) {
+    if (showToast) toast(`${name}: ` + e.message, true);
+    return false;
+  } finally { actBusy.delete(name); }
+}
+
+// 批量启动/停止/重启该机器全部受管服务
+async function batchAct(action) {
+  const label = { start: '启动', stop: '停止', restart: '重启' }[action];
+  const svcs = ((nodes.find(x => x.id === selId) || {}).services || []).filter(s => {
+    const active = s.state === 'running' || s.state === 'starting' || s.state === 'backoff';
+    if (action === 'start') return !active;
+    return active;
+  });
+  if (!svcs.length) { toast(`没有需要${label}的服务`); return; }
+  if (!confirm(`批量${label} ${svcs.length} 个服务？\n${svcs.map(s => s.name).join('、')}`)) return;
+  let okc = 0, i = 0;
+  const fails = [];
+  for (const s of svcs) {
+    i++;
+    progIndet(`(${i}/${svcs.length}) ${label} ${s.name}…`);
+    if (await doAct(s.name, action, false)) okc++;
+    else fails.push(s.name);
+  }
+  progHide();
+  refresh();
+  if (!fails.length) toast(`批量${label}完成（${okc} 个）`);
+  else toast(`批量${label}：成功 ${okc}，失败 ${fails.length}（${fails.join('、')}）`, true);
+}
+
+async function removeSvc(name) {
+  if (!confirm(`确认删除服务 ${name}？（会先停止进程，日志保留）`)) return;
+  try {
+    await api('DELETE', svcBase(name));
+    toast('已删除 ' + name);
+    refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---- 抽屉 ----
+function drawerWidth() {
+  try { return parseInt(localStorage.getItem('jp_drawer_w'), 10) || 0; } catch (e) { return 0; }
+}
+
+function openDrawer(id) {
+  document.getElementById('drawerBg').style.display = 'block';
+  const d = document.getElementById(id);
+  const w = drawerWidth();
+  if (w) d.style.width = Math.min(w, window.innerWidth * 0.94) + 'px';
+  d.classList.add('open');
+}
+
+// 拖拽左边缘调整抽屉宽度，宽度记忆在本浏览器
+function startResize(e, id) {
+  e.preventDefault();
+  const d = document.getElementById(id);
+  const handle = e.target;
+  handle.classList.add('active');
+  d.style.transition = 'none';
+  document.body.classList.add('resizing');
+  const onMove = ev => {
+    const w = Math.max(380, Math.min(window.innerWidth * 0.94, window.innerWidth - ev.clientX));
+    d.style.width = w + 'px';
+  };
+  const onUp = () => {
+    document.removeEventListener('mousemove', onMove);
+    document.removeEventListener('mouseup', onUp);
+    document.body.classList.remove('resizing');
+    handle.classList.remove('active');
+    d.style.transition = '';
+    try { localStorage.setItem('jp_drawer_w', parseInt(d.style.width, 10)); } catch (err) {}
+  };
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
+}
+
+function closeDrawers() {
+  document.getElementById('drawerBg').style.display = 'none';
+  document.getElementById('logDrawer').classList.remove('open');
+  document.getElementById('updDrawer').classList.remove('open');
+  document.getElementById('ngDrawer').classList.remove('open');
+  document.getElementById('jdkDrawer').classList.remove('open');
+  document.getElementById('dbDrawer').classList.remove('open');
+  logSvc = null;
+  logReadTicket++;
+  logBusy = false;
+  stopLogTimer();
+  if (updTimer) { clearInterval(updTimer); updTimer = null; }
+}
+
+// ---- 日志抽屉（实时模式：轮询；停在底部时自动跟随，上翻时不打扰）----
+let logSvc = null, logTimer = null, logBusy = false, logFile = '', logNodeId = null;
+let logReadTicket = 0, logClearing = false;
+
+function selectedLog() {
+  const system = logSvc === '@server' || logSvc === '@agent';
+  return { service:logSvc, node:logNodeId,
+    file:logSvc === '@nginx' ? document.getElementById('logNgSel').value : system ? document.getElementById('logSystemSel').value : logFile,
+    prev:logSvc !== '@nginx' && !logFile && document.getElementById('logFileSel').value === '1' };
+}
+
+function logEndpoint(selection) {
+  if (selection.service === '@server') return '/api/server/logs';
+  const base = '/api/nodes/' + encodeURIComponent(selection.node);
+  if (selection.service === '@agent') return base + '/agentlog';
+  if (selection.service === '@nginx') return base + '/nginx/logs';
+  return base + '/services/' + encodeURIComponent(selection.service) + '/logs';
+}
+
+function logReadURL(selection, lines) {
+  const query = new URLSearchParams({ lines:String(lines), encoding:document.getElementById('logEncSel').value });
+  if (selection.file) query.set('file', selection.file);
+  if (selection.prev) query.set('prev', '1');
+  return logEndpoint(selection) + '?' + query;
+}
+
+function updateLogClearButton() {
+  const button = document.getElementById('clearLogBtn');
+  button.style.display = svUpgradeRoleReady && myRole === 'admin' ? '' : 'none';
+  const s = selectedLog();
+  const custom = s.service && s.service[0] !== '@' && s.file;
+  const recognized = !custom || /\.(log|out|err)(\..+)?$/i.test(s.file);
+  button.disabled = !s.service || logClearing || !recognized || (s.service === '@nginx' && !s.file);
+  button.title = recognized ? '清空所选文件全部内容，保留文件供进程继续写入' : '该文件不是可清空的日志类型';
+}
+
+async function clearCurrentLog() {
+  if (!svUpgradeRoleReady || myRole !== 'admin' || logClearing || !logSvc) return;
+  updateLogClearButton();
+  if (document.getElementById('clearLogBtn').disabled) return;
+  const selection = selectedLog(), key = JSON.stringify(selection);
+  const label = document.getElementById('logTitle').textContent + ' / ' + (selection.file || '服务日志') + (selection.prev ? '.1' : '');
+  if (!confirm('确认清空 ' + label + '？\n\n将清空整个所选文件，不仅是当前筛选或显示的行。内容无法恢复；文件保留，运行中的进程可以继续写日志。')) return;
+  logClearing = true; logReadTicket++; logBusy = false; updateLogClearButton();
+  let cleared = false;
+  try {
+    await api('POST', logEndpoint(selection) + '/clear', { file:selection.file || '', prev:selection.prev });
+    cleared = true;
+    if (key === JSON.stringify(selectedLog())) {
+      lastLogTxt = null; lastLogLines = []; renderLogView(false);
+    }
+    toast('日志已清空；运行中的进程可能继续写入新日志');
+  } catch (e) { toast('清空失败：' + e.message, true); }
+  finally { logClearing = false; updateLogClearButton(); }
+  if (cleared && logSvc) await refreshLogs();
+}
+
+async function openLogs(name, file) {
+  logSvc = name;
+  logNodeId = name === '@server' ? null : selId;
+  logReadTicket++; logBusy = false;
+  logFile = file || '';
+  lastLogTxt = null;
+  lastLogLines = null;
+  const lf = document.getElementById('logFilter');
+  if (lf) lf.value = '';
+  // 查看指定文件时"当前/轮转"切换不适用；@nginx 用独立的文件选择器
+  document.getElementById('logFileSel').value = '';
+  document.getElementById('logFileSel').style.display = (logFile || name === '@nginx') ? 'none' : '';
+  document.getElementById('logNgSel').style.display = name === '@nginx' ? '' : 'none';
+  const systemSel = document.getElementById('logSystemSel');
+  systemSel.style.display = name === '@server' || name === '@agent' ? '' : 'none';
+  systemSel.innerHTML = name === '@server' ? '<option value="server.log">运行日志</option><option value="server-upgrade.log">升级日志</option>'
+    : '<option value="agent.log">运行日志</option><option value="agent-upgrade.log">升级日志</option>';
+  document.getElementById('logTitle').textContent = name === '@agent' ? 'Agent 运行日志'
+    : name === '@server' ? '控制端日志'
+    : name === '@nginx' ? '反向代理日志'
+    : (logFile ? `日志文件 - ${logFile}` : `日志 - ${name}`);
+  openDrawer('logDrawer');
+  document.getElementById('logBody').textContent = '加载中…';
+  updateLogClearButton();
+  await refreshLogs();
+  logLiveChanged();
+}
+
+function logLiveChanged() {
+  stopLogTimer();
+  const ms = parseInt(document.getElementById('logLiveSel').value, 10);
+  if (ms > 0) {
+    logTimer = setInterval(() => { if (logSvc) refreshLogs(true); }, ms);
+  }
+}
+
+function stopLogTimer() {
+  if (logTimer) { clearInterval(logTimer); logTimer = null; }
+}
+
+let lastLogTxt = null, lastLogLines = null, lastLogPrev = '';
+
+function logLineClass(l) {
+  if (/\bERROR\b|Exception|Caused by:|\bFATAL\b/.test(l)) return ' err';
+  if (/\bWARN(ING)?\b/.test(l)) return ' warn';
+  return '';
+}
+
+// 关键字高亮（大小写不敏感），先按原文匹配再转义拼接
+function hlKeyword(raw, q) {
+  if (!q) return esc(raw) || ' ';
+  const lower = raw.toLowerCase(), ql = q.toLowerCase();
+  let out = '', i = 0;
+  for (;;) {
+    const j = lower.indexOf(ql, i);
+    if (j < 0) { out += esc(raw.slice(i)); break; }
+    out += esc(raw.slice(i, j)) + '<mark>' + esc(raw.slice(j, j + q.length)) + '</mark>';
+    i = j + q.length;
+  }
+  return out || ' ';
+}
+
+// 按过滤词渲染日志（行号保持原始行号）
+function renderLogView(scrollBottom) {
+  const body = document.getElementById('logBody');
+  if (!body || lastLogLines === null) return;
+  const lfEl = document.getElementById('logFilter');
+  const q = lfEl ? lfEl.value.trim() : '';
+  const ql = q.toLowerCase();
+  const ls = lastLogLines;
+  if (!ls.length || (ls.length === 1 && !ls[0])) {
+    body.innerHTML = `<div class="lgl"><span class="tx">${lastLogPrev ? '（暂无所选轮转日志）' : '（暂无日志）'}</span></div>`;
+    return;
+  }
+  let html = '', shown = 0;
+  for (let i = 0; i < ls.length; i++) {
+    if (q && ls[i].toLowerCase().indexOf(ql) < 0) continue;
+    shown++;
+    html += `<div class="lgl${logLineClass(ls[i])}"><span class="no">${i + 1}</span><span class="tx">${hlKeyword(ls[i], q)}</span></div>`;
+  }
+  if (q) {
+    html = `<div class="lgl"><span class="tx" style="color:#7dd3fc">—— 过滤"${esc(q)}"：匹配 ${shown} / ${ls.length} 行 ——</span></div>` + html;
+  }
+  body.innerHTML = html || `<div class="lgl"><span class="tx">（无匹配行，共 ${ls.length} 行）</span></div>`;
+  if (scrollBottom) body.scrollTop = body.scrollHeight;
+}
+
+async function refreshLogs(auto) {
+  updateLogClearButton();
+  if (!logSvc || logBusy || logClearing) return;
+  const ticket = ++logReadTicket, selection = selectedLog(), key = JSON.stringify(selection);
+  logBusy = true;
+  const body = document.getElementById('logBody');
+  const lines = document.getElementById('logLinesSel').value;
+  const prev = selection.prev;
+  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
+  try {
+    const d = await api('GET', logReadURL(selection, lines));
+    if (ticket !== logReadTicket || key !== JSON.stringify(selectedLog())) return;
+    const ls = d.lines || [];
+    const txt = ls.join('\n');
+    if (txt !== lastLogTxt) {
+      lastLogTxt = txt;
+      lastLogLines = ls;
+      lastLogPrev = prev;
+      renderLogView(!auto || nearBottom);
+    }
+  } catch (e) {
+    if (ticket === logReadTicket && key === JSON.stringify(selectedLog()) && !auto) { lastLogTxt = null; body.innerHTML = `<div class="lgl err"><span class="tx">读取失败: ${esc(e.message)}</span></div>`; }
+  } finally { if (ticket === logReadTicket) logBusy = false; }
+}
+
+async function downloadLogs() {
+  if (!logSvc) return;
+  const selection = selectedLog(), prev = selection.prev;
+  toast('正在获取日志（尾部最多 10000 行）…', false, true);
+  try {
+    const d = await api('GET', logReadURL(selection, 10000));
+    const ls = d.lines || [];
+    // 带 BOM，Windows 记事本能正确识别 UTF-8
+    const blob = new Blob(['﻿' + ls.join('\r\n')], { type: 'text/plain;charset=utf-8' });
+    const n = nodes.find(x => x.id === selection.node) || {};
+    const t = new Date();
+    const pad = x => String(x).padStart(2, '0');
+    const ts = `${t.getFullYear()}${pad(t.getMonth() + 1)}${pad(t.getDate())}-${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${n.name || 'server'}_${selection.service}${prev ? '_rotated' : ''}_${ts}.log`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast(`已下载 ${ls.length} 行日志`);
+  } catch (e) { toast('下载失败: ' + e.message, true); }
+}
+
+// ---- 更新抽屉：jar 更新/回滚 + 配置文件上传/在线编辑 ----
+let updSvc = null, updFiles = [], updBaks = [], editPath = null, updFileErr = null, updBakErr = null;
+let editingSpec = false, specCache = null;
+let updWebIdx = 0, updWebFiles = [], updWebErr = null, editScope = '', webListOpen = false;
+let editingProxy = false, proxyEditPath = null;
+
+let updTimer = null;
+
+async function openUpdate(name) {
+  updSvc = name;
+  editPath = null;
+  editingSpec = false;
+  editingProxy = false;
+  webListOpen = false;
+  document.getElementById('updTitle').textContent = `修改 - ${name}`;
+  openDrawer('updDrawer');
+  document.getElementById('updBody').innerHTML = '<div class="empty">加载中…</div>';
+  await loadUpdData();
+  // 每 10s 自动刷新列表；正在编辑时跳过，避免打扰
+  if (updTimer) clearInterval(updTimer);
+  updTimer = setInterval(() => {
+    if (updSvc && editPath === null && !editingSpec &&
+        document.getElementById('updDrawer').classList.contains('open')) {
+      loadUpdData();
+    }
+  }, 10000);
+}
+
+function updSvcStatus() {
+  return ((nodes.find(x => x.id === selId) || {}).services || []).find(s => s.name === updSvc) || {};
+}
+
+async function loadUpdData() {
+  const base = svcBase(updSvc);
+  updBakErr = updFileErr = updWebErr = null;
+  const webs = updSvcStatus().web_dirs || [];
+  if (updWebIdx >= webs.length) updWebIdx = 0;
+  const [b, f, w] = await Promise.all([
+    api('GET', `${base}/backups`).catch(e => { updBakErr = e.message; return { backups: [] }; }),
+    api('GET', `${base}/files`).catch(e => { updFileErr = e.message; return { files: [] }; }),
+    webs.length
+      ? api('GET', `${base}/files?scope=web:${updWebIdx}`).catch(e => { updWebErr = e.message; return { files: [] }; })
+      : Promise.resolve({ files: [] }),
+  ]);
+  updBaks = b.backups || [];
+  updFiles = f.files || [];
+  updWebFiles = w.files || [];
+  renderUpd();
+}
+
+function agentTooOld(msg) {
+  return msg && msg.indexOf('未知操作') >= 0
+    ? `<div class="d-note" style="color:var(--bad)">该机器的 agent 版本过旧，不支持此功能——请更新目标机器上的 jarpilot-agent 后重试</div>`
+    : `<div class="d-note" style="color:var(--bad)">读取失败: ${esc(msg)}</div>`;
+}
+
+function renderUpd() {
+  if (editPath !== null || editingSpec || editingProxy) return;
+  // 自动刷新重绘会清掉用户已选的 jar 文件与勾选——先存后恢复
+  const jarEl0 = document.getElementById('u_jar');
+  const savedJar = jarEl0 && jarEl0.files.length ? jarEl0.files : null;
+  const savedTargets = [...document.querySelectorAll('.jt:checked')].map(x => x.value);
+  const svc = ((nodes.find(x => x.id === selId) || {}).services || []).find(s => s.name === updSvc) || {};
+  const bakRows = updBaks.map(b => `<tr>
+      <td>${esc(b.mod_time)}</td><td>${fmtSize(b.size)}</td>
+      <td><button onclick="doRollback('${esc(b.file)}')">回滚到此版本</button></td>
+    </tr>`).join('');
+  const jarName = (svc.jar || '').split(/[\\/]/).pop().toLowerCase();
+  const fileRows = updFiles.map(f => `<tr>
+      <td>${esc(f.name)}</td><td>${fmtSize(f.size)}</td><td>${esc(f.mod_time)}</td>
+      <td>${f.editable ? `<button onclick="editCfg('${esc(f.name)}')">编辑</button>` : ''}
+        <button onclick="openLogs(updSvc,'${esc(f.name)}')" title="tail 查看（大日志文件也可以）">查看</button>
+        ${f.name.toLowerCase() === jarName ? '' :
+          `<button onclick="renameCfg('${esc(f.name)}')">重命名</button>
+           <button class="danger" onclick="delCfg('${esc(f.name)}')">删除</button>`}</td>
+    </tr>`).join('');
+  document.getElementById('updBody').innerHTML = `
+    <h3 class="d-sec">服务配置
+      <button style="margin-left:8px" onclick="editSpec()">编辑配置</button>
+    </h3>
+    <div class="d-note">${svc.label ? esc(svc.label) + ' · ' : ''}JVM 参数、程序参数、健康检查、自启策略等在这里修改，保存后重启服务生效</div>
+    <hr class="d-hr">
+    <h3 class="d-sec">jar 包</h3>
+    <div class="d-note">${esc(svc.jar || '未配置 jar 路径')}</div>
+    ${fileBox('u_jar', '.jar', false, '选择新版本 jar')}
+    ${jarTargetsHtml()}
+    <div style="margin-top:8px"><button class="primary" onclick="deployJar()">上传并重启</button></div>
+    <h3 class="d-sec">历史版本</h3>
+    ${updBakErr ? agentTooOld(updBakErr) : (bakRows
+      ? `<table><thead><tr><th>备份时间</th><th>大小</th><th></th></tr></thead><tbody>${bakRows}</tbody></table>`
+      : '<div class="d-note">暂无备份（通过面板更新 jar 后自动产生）</div>')}
+    <hr class="d-hr">
+    <h3 class="d-sec">文件（jar 同目录）</h3>
+    <div style="margin-bottom:8px"><button onclick="pickFiles()">上传文件</button>
+      <span class="d-note" style="display:inline">同名旧文件自动存 .bak；配置生效通常需要重启</span></div>
+    ${updFileErr ? agentTooOld(updFileErr) : (fileRows
+      ? `<table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th></th></tr></thead><tbody>${fileRows}</tbody></table>`
+      : '<div class="d-note">目录为空</div>')}
+    ${webSectionHtml(svc)}
+    ${proxySectionHtml()}`;
+  if (savedJar) {
+    const el = document.getElementById('u_jar');
+    if (el) {
+      el.files = savedJar;
+      fileChanged('u_jar', '选择新版本 jar');
+    }
+  }
+  for (const id of savedTargets) {
+    const cb = document.querySelector(`.jt[value="${id}"]`);
+    if (cb) cb.checked = true;
+  }
+}
+
+// 其它在线机器上有同名服务的，可勾选一起部署
+function jarTargetsHtml() {
+  const others = nodes.filter(n => n.id !== selId && n.online &&
+    (n.services || []).some(s => s.name === updSvc));
+  if (!others.length) return '';
+  return `<div style="margin-top:8px">
+    <span class="d-note" style="display:inline">同时部署到其它机器的同名服务：</span>
+    ${others.map(n => `<label style="font-size:12.5px;margin-right:12px;cursor:pointer">
+      <input type="checkbox" class="jt" value="${esc(n.id)}"> ${esc(n.label || n.name)}</label>`).join('')}
+  </div>`;
+}
+
+// 反向代理快捷区：直接在更新抽屉里改代理规则并检测/重载
+function proxySectionHtml() {
+  if (!ngRowData || ngRowData.error) return '';
+  const okCfg = ngRowData.configured || ngRowData.conf_ok;
+  const cfg = ngRowData.config || {};
+  if (!okCfg) {
+    return `
+    <hr class="d-hr">
+    <h3 class="d-sec">反向代理</h3>
+    <div class="d-note">本机尚未配置反向代理——在服务列表「反向代理」行点「管理」进行设置（nginx / crest）。</div>`;
+  }
+  return `
+    <hr class="d-hr">
+    <h3 class="d-sec">反向代理（${esc(cfg.type || 'nginx')}）</h3>
+    <div style="background:var(--bg);border-radius:8px;padding:10px 12px">
+      <button class="primary" onclick="editProxyCfg()">编辑配置文件（${esc(proxyMainFile())}）</button>
+      <button onclick="ngQuick('test')">检测</button>
+      <button onclick="ngQuickReload()">重载</button>
+      <button onclick="openNginx()">完整管理</button>
+      <div class="d-note" style="margin:8px 0 0">给本服务加/改代理规则后：先「检测」通过再「重载」生效</div>
+    </div>`;
+}
+
+function proxyMainFile() {
+  const cfg = (ngRowData && ngRowData.config) || {};
+  if (cfg.type === 'crest') return baseName(cfg.conf_file || 'crest.yml');
+  return 'nginx.conf';
+}
+
+async function editProxyCfg() {
+  const path = proxyMainFile();
+  try {
+    const d = await api('POST', `${nodeBase()}/nginx/read`, { path });
+    editingProxy = true;
+    proxyEditPath = path;
+    document.getElementById('updBody').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong style="font-size:13px">反向代理配置 - ${esc(path)}</strong>
+        <span>
+          <button class="primary" onclick="saveProxyCfg()">保存</button>
+          <button onclick="ngQuick('test')">检测</button>
+          <button onclick="ngQuickReload()">重载</button>
+          <button onclick="editingProxy=false;renderUpd()">返回</button>
+        </span>
+      </div>
+      <div id="pxEd"></div>
+      <div class="d-note" style="margin-top:6px">保存后旧文件自动 .bak；生效流程：保存 → 检测 → 重载</div>`;
+    initCodeEditor('pxEd', d.content, edMode(path));
+  } catch (e) { toast('读取失败: ' + e.message, true); }
+}
+
+async function saveProxyCfg() {
+  if (!proxyEditPath) return;
+  try {
+    await api('POST', `${nodeBase()}/nginx/write`, { path: proxyEditPath, content: editorValue('pxEd') });
+    toast('已保存（旧文件已备份 .bak），点「检测」通过后「重载」生效');
+  } catch (e) { toast('保存失败: ' + e.message, true); }
+}
+
+// 前端文件独立区块：始终显示；目录可在此添加/移除，配好后可上传/更新/浏览
+function webSectionHtml(svc) {
+  const webs = svc.web_dirs || [];
+  const boxOpen = `<div style="background:var(--bg);border-radius:8px;padding:10px 12px">`;
+  if (!webs.length) {
+    return `
+    <hr class="d-hr">
+    <h3 class="d-sec">前端文件
+      <button style="margin-left:8px" onclick="addWebDir()">＋ 添加前端目录</button>
+    </h3>
+    ${boxOpen}
+      <div class="d-note" style="margin:0">该服务尚未配置前端目录。点「添加前端目录」填入目标机器上的绝对路径
+      （如 D:\\web\\dist），之后就可以在这里上传/更新/浏览前端文件；一个服务可配置多个目录。</div>
+    </div>`;
+  }
+  const sel = webs.map((d, i) =>
+    `<option value="${i}" ${i === updWebIdx ? 'selected' : ''}>${esc(baseName(d))}</option>`).join('');
+  const cur = webs[updWebIdx] || '';
+  const rows = updWebFiles.map(f => `<tr>
+    <td>${esc(f.name)}</td><td>${fmtSize(f.size)}</td><td>${esc(f.mod_time)}</td>
+    <td>${f.editable ? `<button onclick="editCfg('${esc(f.name)}','web:${updWebIdx}')">编辑</button>` : ''}
+      <button class="danger" onclick="delCfg('${esc(f.name)}','web:${updWebIdx}')">删除</button></td>
+  </tr>`).join('');
+  return `
+    <hr class="d-hr">
+    <h3 class="d-sec">前端文件</h3>
+    ${boxOpen}
+    <div style="margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+      <select onchange="updWebIdx=parseInt(this.value,10);loadUpdData()">${sel}</select>
+      <button class="primary" onclick="pickWebUp(true)">上传文件夹（更新前端）</button>
+      ${upModeSel()}
+      <button onclick="pickWebUp(false)">上传文件</button>
+      <button onclick="renameWebDir()">重命名目录</button>
+      <button onclick="addWebDir()">＋ 添加目录</button>
+      <button class="danger" onclick="removeWebDir()">移除目录</button>
+    </div>
+    <div class="d-note">${esc(cur)}　上传保持目录结构；发版套路：先"重命名目录"备份旧版，再上传新文件夹</div>
+    ${updWebErr
+      ? `<div class="d-note" style="color:var(--bad)">读取失败: ${esc(updWebErr)}</div>`
+      : `<div style="cursor:pointer;font-size:12.5px;margin:6px 0 4px;user-select:none"
+           onclick="webListOpen=!webListOpen;renderUpd()">
+           ${webListOpen ? '▾' : '▸'} 文件列表（${updWebFiles.length} 个）
+         </div>
+         ${webListOpen
+           ? (rows
+             ? `<table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+             : '<div class="d-note">目录为空（或尚未创建，上传后自动创建）</div>')
+           : ''}`}
+    </div>`;
+}
+
+// 在抽屉里直接增删前端目录（改的是服务定义的 web_dirs，文件本身不动）
+async function mutateWebDirs(fn) {
+  try {
+    const d = await api('GET', svcBase(updSvc));
+    const s = d.spec;
+    s.web_dirs = fn(s.web_dirs || []);
+    if (!s.web_dirs.length) delete s.web_dirs;
+    await api('PUT', svcBase(updSvc), s);
+    toast('前端目录配置已更新');
+    await refresh();
+    loadUpdData();
+  } catch (e) { toast('保存失败: ' + e.message, true); }
+}
+
+async function addWebDir() {
+  const p = prompt('输入前端目录在目标机器上的绝对路径：\n如 D:\\web\\chs-ui\\dist（目录不存在也可以，上传时自动创建）');
+  if (p === null || !p.trim()) return;
+  const path = p.trim();
+  await mutateWebDirs(dirs => { if (!dirs.includes(path)) dirs.push(path); return dirs; });
+  updWebIdx = (updSvcStatus().web_dirs || []).length - 1;
+  loadUpdData();
+}
+
+async function removeWebDir() {
+  const webs = updSvcStatus().web_dirs || [];
+  const cur = webs[updWebIdx];
+  if (!cur) return;
+  if (!confirm(`从服务配置中移除前端目录？\n${cur}\n（只移除配置，目录和文件本身不会被删除）`)) return;
+  const idx = updWebIdx;
+  updWebIdx = 0;
+  await mutateWebDirs(dirs => { dirs.splice(idx, 1); return dirs; });
+}
+
+function pickWebUp(dir) {
+  const el = document.getElementById(dir ? 'webUpDir' : 'webUpFiles');
+  el.value = '';
+  el.click();
+}
+
+function stripTopRel(f) {
+  if (f.webkitRelativePath) {
+    const parts = f.webkitRelativePath.split('/');
+    return parts.length > 1 ? parts.slice(1).join('/') : f.webkitRelativePath;
+  }
+  return f.name;
+}
+
+async function webUploadFiles(files, isDir) {
+  if (!files.length || !updSvc) return;
+  const webs = updSvcStatus().web_dirs || [];
+  const cur = webs[updWebIdx] || '';
+  const zipMode = isDir && upMode() === 'zip';
+  if (!confirm(`上传 ${files.length} 个文件到前端目录 ${cur}？\n${zipMode ? '压缩上传：打包一次传输，目标机器解压覆盖同名文件' : '保持目录结构，同名旧文件自动 .bak'}`)) return;
+  try {
+    if (zipMode) {
+      const d = await zipUpload(`${svcBase(updSvc)}/file`, files, stripTopRel,
+        { path: '', scope: 'web:' + updWebIdx }, `前端 ${baseName(cur)}`);
+      toast(`已解压 ${d.extracted} 个文件`);
+    } else {
+      let i = 0;
+      for (const f of files) {
+        i++;
+        const rel = isDir ? stripTopRel(f) : f.name;
+        const fd = new FormData();
+        fd.append('path', rel);
+        fd.append('scope', 'web:' + updWebIdx);
+        fd.append('file', f);
+        await uploadWithProgress(`${svcBase(updSvc)}/file`, fd, `(${i}/${files.length}) ${rel}`);
+      }
+      toast(`已上传 ${files.length} 个文件`);
+    }
+    loadUpdData();
+  } catch (e) { toast('上传失败: ' + e.message, true); }
+  finally { progHide(); }
+}
+
+async function renameWebDir() {
+  const webs = updSvcStatus().web_dirs || [];
+  const cur = webs[updWebIdx] || '';
+  const nn = prompt(`将目录 ${cur} 整体重命名为（同级目录下）：\n服务定义中的路径不变，常用于发版前备份旧版`, baseName(cur) + '_bak');
+  if (nn === null || !nn.trim()) return;
+  try {
+    const d = await api('POST', `${svcBase(updSvc)}/webdir/rename`,
+      { scope: 'web:' + updWebIdx, new_name: nn.trim() });
+    toast(`已重命名为 ${nn.trim()}`);
+    loadUpdData();
+  } catch (e) { toast('重命名失败: ' + e.message, true); }
+}
+
+// ---- 服务配置编辑 ----
+async function editSpec() {
+  try {
+    const d = await api('GET', svcBase(updSvc));
+    specCache = d.spec;
+    editingSpec = true;
+    const s = specCache;
+    const hc = s.health_check || {};
+    document.getElementById('updBody').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <strong style="font-size:13px">编辑配置 - ${esc(s.name)}</strong>
+        <span>
+          <button class="primary" onclick="saveSpec()">保存</button>
+          <button onclick="editingSpec=false;renderUpd()">返回</button>
+        </span>
+      </div>
+      <div class="form-grid" style="grid-template-columns:1fr;max-width:none">
+        <div><label>中文名称 / 备注</label><input id="e_label" value="${esc(s.label || '')}"></div>
+        <div><label>目标机器 jar 路径</label><input id="e_jar" value="${esc(s.jar || '')}"></div>
+        <div><label>前端目录（可多个，分号分隔）</label><input id="e_web" value="${esc((s.web_dirs || []).join('; '))}"></div>
+        <div><label>JVM 参数（空格分隔）</label><input id="e_jvm" value="${esc((s.jvm_opts || []).join(' '))}"></div>
+        <div><label>程序参数（空格分隔）</label><input id="e_args" value="${esc((s.args || []).join(' '))}"></div>
+        <div><label>JDK（下拉选已上传的，或手填目录）</label>${jdkSelectHtml('e_java')}</div>
+        <div><label>工作目录（留空用 jar 所在目录）</label><input id="e_workdir" value="${esc(s.workdir || '')}"></div>
+        <div><label>健康检查（端口或 http URL，留空关闭）</label><input id="e_check" value="${esc(hc.target || '')}"></div>
+        <div><label>健康连续失败 N 次自动重启服务（0=关闭）</label>
+          <input type="number" id="e_hfails" min="0" value="${hc.restart_after_fails || 0}"></div>
+        <div><label>自动启动顺序（数字小先启动，默认 0）</label><input type="number" id="e_order" value="${s.start_order || 0}"></div>
+        <div><label>启动后等待 N 秒再启动下一个服务（预热用，默认 0）</label><input type="number" id="e_sdelay" min="0" value="${s.start_delay_seconds || 0}"></div>
+        <div><label>每日定时重启（HH:MM 24小时制，留空关闭；如 03:30）</label><input id="e_daily" value="${esc(s.daily_restart || '')}"></div>
+        <div class="chk" style="padding-top:4px"><input type="checkbox" id="e_auto" ${s.auto_start ? 'checked' : ''}><label for="e_auto">开机自动拉起</label></div>
+        <div class="chk" style="padding-top:4px">
+          <input type="checkbox" id="e_restart" ${s.restart && s.restart.enabled ? 'checked' : ''}
+            onchange="document.getElementById('e_retries').disabled=!this.checked">
+          <label for="e_restart">崩溃自动重启，连续失败</label>
+          <input type="number" id="e_retries" min="0" style="width:64px"
+            value="${s.restart && s.restart.max_retries != null ? s.restart.max_retries : 10}"
+            ${s.restart && s.restart.enabled ? '' : 'disabled'}>
+          <label for="e_restart" title="连续失败达到该次数后放弃；稳定运行 5 分钟后计数清零">次后放弃（0=不限）</label>
+        </div>
+      </div>
+      <div class="d-note">保存后新配置在下次启动/重启服务时生效（右上角"重启服务"按钮）。环境变量等高级项可在目标机器 services 目录的 yaml 中修改。</div>`;
+    document.getElementById('e_java').value = s.java_home || '';
+  } catch (e) { toast('读取配置失败: ' + e.message, true); }
+}
+
+async function saveSpec() {
+  const s = JSON.parse(JSON.stringify(specCache));
+  s.label = v('e_label') || undefined;
+  const jar = v('e_jar');
+  if (!jar && !(s.exec && s.exec.length)) { toast('jar 路径不能为空', true); return; }
+  s.jar = jar;
+  s.web_dirs = v('e_web') ? v('e_web').split(/[;\n]+/).map(x => x.trim()).filter(Boolean) : undefined;
+  s.jvm_opts = v('e_jvm') ? v('e_jvm').split(/\s+/) : undefined;
+  s.args = v('e_args') ? v('e_args').split(/\s+/) : undefined;
+  s.java_home = v('e_java') || undefined;
+  s.workdir = v('e_workdir') || undefined;
+  s.auto_start = document.getElementById('e_auto').checked;
+  s.start_order = parseInt(v('e_order'), 10) || 0;
+  if (!s.start_order) delete s.start_order;
+  s.start_delay_seconds = parseInt(v('e_sdelay'), 10) || 0;
+  if (!s.start_delay_seconds) delete s.start_delay_seconds;
+  const daily = v('e_daily');
+  if (daily && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(daily)) { toast('每日定时重启格式应为 HH:MM，如 03:30', true); return; }
+  s.daily_restart = daily || undefined;
+  s.restart = s.restart || { backoff_seconds: 3 };
+  s.restart.enabled = document.getElementById('e_restart').checked;
+  s.restart.max_retries = retriesVal('e_retries');
+  const check = v('e_check');
+  if (!check) {
+    delete s.health_check;
+  } else {
+    const old = s.health_check || {};
+    s.health_check = {
+      type: check.startsWith('http') ? 'http' : 'tcp',
+      target: check,
+      startup_grace_seconds: old.startup_grace_seconds || 10,
+      timeout_seconds: old.timeout_seconds || undefined,
+      restart_after_fails: retriesVal0('e_hfails'),
+    };
+  }
+  try {
+    await api('PUT', svcBase(updSvc), s);
+    toast('配置已保存，重启服务后生效');
+    editingSpec = false;
+    refresh();
+    loadUpdData();
+  } catch (e) { toast('保存失败: ' + e.message, true); }
+}
+
+async function deployJar() {
+  const el = document.getElementById('u_jar');
+  const file = el && el.files.length ? el.files[0] : null;
+  if (!file) { toast('先选择新版本 jar 文件', true); return; }
+  const targets = [...document.querySelectorAll('.jt:checked')].map(x => x.value);
+  const targetNames = targets.map(nodeNameOf);
+  const mb = (file.size / 1048576).toFixed(1);
+  const scope = targets.length
+    ? `本机 + ${targetNames.join('、')}（共 ${targets.length + 1} 台）`
+    : '本机';
+  if (!confirm(`上传 ${file.name}（${mb} MB）替换服务 ${updSvc} 的 jar 并重启？\n部署范围：${scope}\n各机器旧版本自动备份，可分别回滚。`)) return;
+  try {
+    const fd = jarForm(file);
+    if (targets.length) fd.append('targets', targets.join(','));
+    const d = await uploadWithProgress(`${svcBase(updSvc)}/jar?restart=1`, fd, `部署 ${updSvc}`);
+    const rs = (d && d.results) || [];
+    const fails = rs.filter(x => !x.ok);
+    if (!fails.length) {
+      toast(`${updSvc} 部署完成（${rs.length} 台全部成功）`);
+    } else {
+      alert(`部署结果：成功 ${rs.length - fails.length} 台，失败 ${fails.length} 台\n\n` +
+        fails.map(x => `✗ ${x.node_name}: ${x.error}`).join('\n'));
+    }
+    refresh();
+    loadUpdData();
+  } catch (e) { toast('部署失败: ' + e.message, true); }
+  finally { progHide(); }
+}
+
+async function doRollback(file) {
+  if (!confirm(`确认将 ${updSvc} 回滚到备份 ${file}？\n当前版本会先备份，回滚后服务自动重启。`)) return;
+  toast(`正在回滚 ${updSvc}…`, false, true);
+  try {
+    const d = await api('POST', `${svcBase(updSvc)}/rollback`, { file });
+    toast(`已回滚到 ${d.restored} 并重启`);
+    refresh();
+    loadUpdData();
+  } catch (e) { toast('回滚失败: ' + e.message, true); }
+}
+
+function pickFiles() {
+  const fi = document.getElementById('pushFiles');
+  fi.value = '';
+  fi.click();
+}
+
+document.getElementById('pushFiles').addEventListener('change', async e => {
+  const files = Array.from(e.target.files);
+  if (!files.length || !updSvc) return;
+  const base = svcBase(updSvc);
+  try {
+    for (const f of files) await pushFile(base, f, f.name);
+    toast(`已上传 ${files.length} 个文件，如需生效请重启服务`);
+    loadUpdData();
+  } catch (err) { toast('上传失败: ' + err.message, true); }
+  finally { progHide(); }
+});
+
+async function editCfg(name, scope) {
+  try {
+    const d = await api('POST', `${svcBase(updSvc)}/files/read`, { path: name, scope: scope || '' });
+    editPath = name;
+    editScope = scope || '';
+    document.getElementById('updBody').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong style="font-size:13px">${esc(name)}</strong>
+        <span>
+          <button class="primary" onclick="saveCfg()">保存</button>
+          <button onclick="editPath=null;renderUpd()">返回</button>
+        </span>
+      </div>
+      <div id="cfgEd"></div>
+      <div class="d-note" style="margin-top:6px">保存后旧文件自动备份为 .bak；配置生效通常需要重启服务（右上角按钮）</div>`;
+    initCodeEditor('cfgEd', d.content, edMode(name));
+  } catch (e) { toast('读取失败: ' + e.message, true); }
+}
+
+async function renameCfg(name) {
+  const newName = prompt(`将 ${name} 重命名为：`, name);
+  if (newName === null) return;
+  const nn = newName.trim();
+  if (!nn || nn === name) return;
+  try {
+    await api('POST', `${svcBase(updSvc)}/files/rename`, { path: name, new_name: nn });
+    toast(`已重命名为 ${nn}`);
+    loadUpdData();
+  } catch (e) { toast('重命名失败: ' + e.message, true); }
+}
+
+async function delCfg(name, scope) {
+  if (!confirm(`删除目标机器上的文件 ${name}？此操作不可恢复。`)) return;
+  try {
+    await api('POST', `${svcBase(updSvc)}/files/delete`, { path: name, scope: scope || '' });
+    toast(`已删除 ${name}`);
+    loadUpdData();
+  } catch (e) { toast('删除失败: ' + e.message, true); }
+}
+
+async function saveCfg() {
+  if (!editPath) return;
+  try {
+    await api('POST', `${svcBase(updSvc)}/files/write`,
+      { path: editPath, content: editorValue('cfgEd'), scope: editScope });
+    toast('已保存（旧文件已备份为 .bak），重启服务后生效');
+  } catch (e) { toast('保存失败: ' + e.message, true); }
+}
+
+// ---- 机器信息栏（节点页常驻，默认 3 秒采集）----
+let siTimer = null, siBusy = false;
+
+function fmtGB(n) {
+  if (!n) return '-';
+  if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
+  return (n / 1048576).toFixed(0) + ' MB';
+}
+
+function fmtUpDays(sec) {
+  if (sec == null || sec < 0) return '-';
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分';
+}
+
+function siMs() {
+  try {
+    const v = localStorage.getItem('jp_si_ms');
+    return v === null ? 3000 : (parseInt(v, 10) || 0);
+  } catch (e) { return 3000; }
+}
+
+function applySiTimer() {
+  if (siTimer) { clearInterval(siTimer); siTimer = null; }
+  const ms = siMs();
+  if (ms > 0) siTimer = setInterval(pollSysInfo, ms);
+}
+
+function siChanged() {
+  const ms = parseInt(document.getElementById('siSel').value, 10);
+  try { localStorage.setItem('jp_si_ms', ms); } catch (e) {}
+  applySiTimer();
+  if (ms > 0) pollSysInfo();
+}
+
+function initSiBar() {
+  const sel = document.getElementById('siSel');
+  if (!sel) return;
+  const ms = siMs();
+  if ([...sel.options].some(o => parseInt(o.value, 10) === ms)) sel.value = String(ms);
+  applySiTimer();
+  pollSysInfo();
+}
+
+// 阈值语义色：≥90% 红、≥75% 琥珀、其余主题蓝；数字常显，颜色只是辅助通道
+function meterColor(p) { return p >= 90 ? 'var(--bad)' : p >= 75 ? 'var(--warn)' : 'var(--accent)'; }
+
+function siTile(label, valueHtml, pct) {
+  const meter = pct == null ? '' :
+    `<div class="sit-m"><span style="width:${Math.min(100, Math.max(0, pct)).toFixed(0)}%;background:${meterColor(pct)}"></span></div>`;
+  return `<div class="sit"><div class="sit-l">${label}</div><div class="sit-v">${valueHtml}</div>${meter}</div>`;
+}
+
+async function pollSysInfo() {
+  const box = document.getElementById('siData');
+  if (!box || !selId || siBusy) return;
+  const n = nodes.find(x => x.id === selId);
+  if (!n) return;
+  if (!n.online) { box.innerHTML = '<span class="lbl">节点离线，无法采集机器信息</span>'; return; }
+  siBusy = true;
+  try {
+    const d = await api('GET', `/api/nodes/${selId}/sysinfo`);
+    const mp = d.mem_total ? d.mem_used / d.mem_total * 100 : null;
+    const dp = d.disk_total ? d.disk_used / d.disk_total * 100 : null;
+    const cpuOk = d.cpu_percent != null && d.cpu_percent >= 0;
+    box.innerHTML =
+      siTile('CPU', `<b>${cpuOk ? d.cpu_percent.toFixed(1) + '%' : '-'}</b> <span class="lbl">${d.num_cpu} 核</span>`, cpuOk ? d.cpu_percent : null) +
+      siTile('内存', mp != null ? `<b>${mp.toFixed(1)}%</b> <span class="lbl">${fmtGB(d.mem_used)} / ${fmtGB(d.mem_total)}</span>` : '<b>-</b>', mp) +
+      siTile('磁盘', dp != null ? `<b>${dp.toFixed(1)}%</b> <span class="lbl">${fmtGB(d.disk_used)} / ${fmtGB(d.disk_total)}</span>` : '<b>-</b>', dp) +
+      siTile('系统已运行', `<b>${fmtUpDays(d.uptime_sec)}</b>`, null);
+  } catch (e) {
+    box.innerHTML = '<span class="lbl">机器信息采集失败: ' + esc(e.message) + '</span>';
+  } finally { siBusy = false; }
+}
+
+// ---- 主页控制端信息（同款统计块，采集频率可调默认 3 秒）----
+let svTimer = null, svBusy = false, svVersion = '';
+let svUpgradeInfo = null, svPlatform = '', svUpgradeRoleReady = false;
+let svUpgrade = { busy: false, phase: 'idle', message: '', id: '', deadline: 0, run: 0 };
+
+function renderServerUpgrade() {
+  const wrap = document.getElementById('svUpgradeWrap');
+  if (!wrap) return;
+  if (!svUpgradeRoleReady || myRole !== 'admin') { wrap.innerHTML = ''; return; }
+  const available = svUpgradeInfo && svUpgradeInfo.supported;
+  const busy = svUpgrade.busy || (svUpgradeInfo && svUpgradeInfo.busy);
+  const reason = !svUpgradeInfo ? '正在检查升级支持…' : (!available ? (svUpgradeInfo.reason || '当前运行环境不支持线上升级') : '选择对应 ' + (svPlatform || '当前平台') + ' 的 jarpilot-server 二进制文件');
+  const bad = ['failed', 'rolled_back', 'unknown'].includes(svUpgrade.phase);
+  wrap.innerHTML = `<div style="margin-top:12px;display:flex;align-items:center;flex-wrap:wrap;gap:6px">
+    <button id="serverUpgradeBtn" onclick="pickServerUpgrade()" ${!available || busy ? 'disabled' : ''}>${busy ? '控制端升级中…' : '升级控制端'}</button>
+    <span class="d-note" style="margin:0">${esc(reason)}</span>
+    </div><div id="serverUpgradeStatus" role="status" aria-live="polite" style="margin-top:6px;white-space:pre-wrap;word-break:break-word;color:${bad ? 'var(--bad)' : 'var(--muted)'}">${esc(svUpgrade.message || (busy ? '控制端正在处理升级，请等待结果。' : ''))}</div>`;
+}
+
+function saveServerUpgradeWatch() {
+  try {
+    if (svUpgrade.busy && svUpgrade.id) sessionStorage.setItem('jp_server_upgrade', JSON.stringify({ id: svUpgrade.id, deadline: svUpgrade.deadline }));
+    else sessionStorage.removeItem('jp_server_upgrade');
+  } catch (e) {}
+}
+
+function restoreServerUpgradeWatch() {
+  if (!svUpgradeRoleReady || myRole !== 'admin' || svUpgrade.busy) return;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('jp_server_upgrade') || 'null');
+    if (saved && typeof saved.id === 'string' && saved.id && saved.deadline > Date.now()) {
+      startServerUpgradeWatch(saved.id, saved.deadline);
+    } else sessionStorage.removeItem('jp_server_upgrade');
+  } catch (e) {}
+}
+
+function pickServerUpgrade() {
+  if (!svUpgradeRoleReady || myRole !== 'admin' || !svUpgradeInfo || !svUpgradeInfo.supported || svUpgradeInfo.busy || svUpgrade.busy) return;
+  const input = document.getElementById('serverUpFile');
+  input.value = '';
+  input.click();
+}
+
+function serverUpgradeUpload(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/server/upgrade');
+    xhr.timeout = 10 * 60 * 1000;
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      const pct = Math.round(e.loaded / e.total * 100);
+      svUpgrade.message = pct >= 100 ? '文件已上传，控制端正在校验并准备升级…' : '正在上传控制端文件：' + pct + '%';
+      renderServerUpgrade();
+    };
+    xhr.onload = () => {
+      let data;
+      try { data = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status === 202 && data && data.result === 'updating' && data.upgrade_id) resolve(data);
+      else reject(new Error((data && data.error) || (xhr.status === 202 ? '控制端返回了无效的升级任务' : 'HTTP ' + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error('上传连接中断，尚未确认控制端是否受理；请刷新确认升级状态'));
+    xhr.ontimeout = () => reject(new Error('上传超时，尚未确认控制端是否受理；请刷新确认升级状态'));
+    xhr.onabort = () => reject(new Error('上传已取消'));
+    const body = new FormData();
+    body.append('file', file);
+    xhr.send(body);
+  });
+}
+
+async function uploadServerUpgrade(file) {
+  if (!file || !svUpgradeRoleReady || myRole !== 'admin' || !svUpgradeInfo || !svUpgradeInfo.supported || svUpgradeInfo.busy || svUpgrade.busy) return;
+  if (!confirm('升级控制端？\n\n目标平台：' + (svPlatform || '未知') + '，当前版本：' + (svVersion || '未知') +
+    '\n请确认选择对应平台的 jarpilot-server 二进制文件：\n' + file.name + '（' + fmtSize(file.size) + '）\n\n' +
+    '控制端将重启，管理页面和连接会短暂中断。Agent 及其业务服务不会因此重启。')) return;
+  svUpgrade.busy = true;
+  svUpgrade.phase = 'uploading';
+  svUpgrade.message = '正在上传控制端文件…';
+  renderServerUpgrade();
+  try {
+    const data = await serverUpgradeUpload(file);
+    svUpgrade.message = '升级已受理，新版本 ' + (data.new_version || '待确认') + '；正在准备重启，尚未确认升级成功。';
+    startServerUpgradeWatch(data.upgrade_id);
+  } catch (e) {
+    finishServerUpgrade('failed', '升级请求失败：' + e.message);
+  }
+}
+
+document.getElementById('serverUpFile').addEventListener('change', e => uploadServerUpgrade(e.target.files[0]));
+
+function finishServerUpgrade(phase, message) {
+  svUpgrade.busy = false;
+  svUpgrade.phase = phase;
+  svUpgrade.message = message;
+  if (svUpgradeInfo && phase !== 'unknown') svUpgradeInfo.busy = false;
+  saveServerUpgradeWatch();
+  renderServerUpgrade();
+}
+
+function reloadServerUI() { location.reload(); }
+
+async function serverUpgradeStatus(timeout) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch('/api/server/upgrade/status', { signal: controller.signal, cache: 'no-store' });
+    const text = await response.text();
+    let data;
+    try { data = JSON.parse(text); } catch (e) {}
+    if (!response.ok) throw new Error((data && data.error) || 'HTTP ' + response.status);
+    if (!data || typeof data.state !== 'string') throw new Error('升级状态响应无效');
+    return data;
+  } finally { clearTimeout(timer); }
+}
+
+function startServerUpgradeWatch(id, deadline) {
+  svUpgrade.busy = true;
+  svUpgrade.id = id;
+  svUpgrade.phase = 'preparing';
+  svUpgrade.deadline = deadline || Date.now() + 2 * 60 * 1000;
+  if (!svUpgrade.message) svUpgrade.message = '正在等待控制端升级结果…';
+  const run = ++svUpgrade.run;
+  saveServerUpgradeWatch();
+  renderServerUpgrade();
+  watchServerUpgrade(run);
+}
+
+async function watchServerUpgrade(run) {
+  while (run === svUpgrade.run && Date.now() < svUpgrade.deadline) {
+    try {
+      const result = await serverUpgradeStatus(Math.min(5000, svUpgrade.deadline - Date.now()));
+      if (run !== svUpgrade.run) return;
+      if (svUpgrade.id && result.id !== svUpgrade.id) {
+        svUpgrade.message = '控制端已连接，正在等待本次升级任务的状态…';
+      } else if (result.state === 'succeeded') {
+        finishServerUpgrade('succeeded', '控制端升级成功，当前版本 ' + (result.new_version || '已更新') + '，正在加载新版页面…');
+        setTimeout(reloadServerUI, 800);
+        return;
+      } else if (result.state === 'rolled_back') {
+        finishServerUpgrade('rolled_back', '控制端升级未成功，已回滚到 ' + (result.previous_version || '原版本') + '。' + (result.message ? '\n' + result.message : ''));
+        return;
+      } else if (result.state === 'failed') {
+        finishServerUpgrade('failed', '控制端升级失败：' + (result.message || '请查看控制端日志'));
+        return;
+      } else {
+        if (!svUpgrade.id && result.id) { svUpgrade.id = result.id; saveServerUpgradeWatch(); }
+        svUpgrade.phase = ['restarting', 'rolling_back'].includes(result.state) ? result.state : 'preparing';
+        const progress = { preparing: '控制端正在准备升级…', restarting: '控制端正在重启，等待恢复连接…', rolling_back: '正在回滚并恢复旧版本…' };
+        svUpgrade.message = progress[svUpgrade.phase] + (result.message ? '\n' + result.message : '');
+      }
+    } catch (e) {
+      if (run !== svUpgrade.run) return;
+      svUpgrade.message = '暂时无法连接控制端，正在等待恢复…\n' + (e.name === 'AbortError' ? '状态查询超时，将继续重试。' : e.message);
+    }
+    renderServerUpgrade();
+    const remaining = svUpgrade.deadline - Date.now();
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(2000, remaining)));
+  }
+  if (run === svUpgrade.run) finishServerUpgrade('unknown', '等待控制端恢复超时（2 分钟），尚未确认升级结果。请稍后刷新页面检查状态，或查看控制端日志。');
+}
+
+function svMs() {
+  try {
+    const v = localStorage.getItem('jp_sv_ms');
+    return v === null ? 3000 : (parseInt(v, 10) || 0);
+  } catch (e) { return 3000; }
+}
+
+function applySvTimer() {
+  if (svTimer) { clearInterval(svTimer); svTimer = null; }
+  const ms = svMs();
+  if (ms > 0) {
+    svTimer = setInterval(() => {
+      if (selId === null && document.getElementById('svData')) loadServerInfo();
+    }, ms);
+  }
+}
+
+function svChanged() {
+  const ms = parseInt(document.getElementById('svSel').value, 10);
+  try { localStorage.setItem('jp_sv_ms', ms); } catch (e) {}
+  applySvTimer();
+  if (ms > 0) loadServerInfo();
+}
+
+function initSvHome() {
+  const sel = document.getElementById('svSel');
+  if (!sel) return;
+  const ms = svMs();
+  if ([...sel.options].some(o => parseInt(o.value, 10) === ms)) sel.value = String(ms);
+  applySvTimer();
+  loadServerInfo();
+}
+
+async function loadServerInfo() {
+  const box = document.getElementById('svData');
+  if (!box || svBusy) return;
+  svBusy = true;
+  try {
+    const d = await api('GET', '/api/server/info');
+    svVersion = d.version || '';
+    const s = d.sysinfo || {};
+    svPlatform = s.os && s.arch ? s.os + '/' + s.arch : '';
+    svUpgradeInfo = d.upgrade || { supported: false, reason: '当前控制端版本未提供线上升级能力', busy: false };
+    renderServerUpgrade();
+    if (svUpgradeRoleReady && myRole === 'admin' && svUpgradeInfo.busy && !svUpgrade.busy && svUpgrade.phase === 'idle') startServerUpgradeWatch('');
+    const mp = s.mem_total ? s.mem_used / s.mem_total * 100 : null;
+    const dp = s.disk_total ? s.disk_used / s.disk_total * 100 : null;
+    const cpuOk = s.cpu_percent != null && s.cpu_percent >= 0;
+    box.innerHTML =
+      siTile('CPU', `<b>${cpuOk ? s.cpu_percent.toFixed(1) + '%' : '-'}</b> <span class="lbl">${s.num_cpu} 核</span>`, cpuOk ? s.cpu_percent : null) +
+      siTile('内存', mp != null ? `<b>${mp.toFixed(1)}%</b> <span class="lbl">${fmtGB(s.mem_used)} / ${fmtGB(s.mem_total)}</span>` : '<b>-</b>', mp) +
+      siTile('磁盘', dp != null ? `<b>${dp.toFixed(1)}%</b> <span class="lbl">${fmtGB(s.disk_used)} / ${fmtGB(s.disk_total)}</span>` : '<b>-</b>', dp) +
+      siTile('系统已运行', `<b>${fmtUpDays(s.uptime_sec)}</b>`, null);
+    const meta = document.getElementById('svMeta');
+    if (meta) {
+      meta.innerHTML = `<div class="d-note" style="margin:2px 0 0 2px">
+        主机名 ${esc(s.hostname)} · ${esc(s.os)}/${esc(s.arch)}
+        · 服务端 v${esc(d.version)} · 监听 ${esc(d.listen_addr)}
+        · 启动于 ${esc(d.started_at)} · 节点 ${d.nodes} 台 / 在线 ${d.online} 台</div>`;
+    }
+  } catch (e) {
+    box.innerHTML = '<span class="lbl">读取失败: ' + esc(e.message) + '</span>';
+  } finally { svBusy = false; }
+}
+
+// ---- 主动连接节点（控制端按 IP 拨号连 agent，用于 agent 回连不通的场景）----
+let dialEndpoints = [], dialOpen = false, dialDraft = '', dialDraftRevision = 0;
+let dialRequest = 0, dialAdding = false;
+
+function rememberDialDraft() {
+  const input = document.getElementById('dialEp');
+  if (input && input.value !== dialDraft) {
+    dialDraft = input.value;
+    dialDraftRevision++;
+  }
+}
+
+function toggleDial() {
+  dialOpen = !dialOpen;
+  renderDial();
+}
+
+// 输入框只在卡片首次挂载时创建；刷新地址列表不会打断输入、选区或中文输入法。
+function drawDial(w) {
+  if (!w.querySelector('#dialCard')) {
+    w.innerHTML = `<div class="card" id="dialCard">
+      <h2 style="cursor:pointer" onclick="toggleDial()">
+        主动连接节点 <span id="dialArrow"></span>
+        <span id="dialCount" style="font-weight:400;color:var(--muted);font-size:12px"></span></h2>
+      <div id="dialBody">
+        <div style="margin:8px 0;display:flex;gap:6px">
+          <input id="dialEp" placeholder="agent IP:端口，如 192.168.1.50:7720" oninput="rememberDialDraft()" style="width:280px;padding:6px 8px;border:1px solid var(--border);border-radius:6px">
+          <button id="dialAdd" class="primary" onclick="addDial()">添加拨号</button>
+        </div>
+        <div class="d-note">目标 agent 需在其配置里设置 control_listen（如 0.0.0.0:7720）并开放该端口；控制端会持续拨号并自动重连，连上的机器出现在左侧节点列表。</div>
+        <div id="dialRows"></div>
+      </div>
+    </div>`;
+    w.querySelector('#dialEp').value = dialDraft;
+  }
+  w.querySelector('#dialArrow').textContent = dialOpen ? '▾' : '▸';
+  w.querySelector('#dialCount').textContent = '控制端拨号连 agent（agent 回连不通时用）' + (dialEndpoints.length ? ' · ' + dialEndpoints.length + ' 个' : '');
+  w.querySelector('#dialBody').hidden = !dialOpen;
+  w.querySelector('#dialAdd').disabled = dialAdding;
+  const rows = dialEndpoints.map(e => `<tr><td class="jar">${esc(e)}</td>
+    <td><button class="danger" onclick="removeDial('${esc(e)}')">移除</button></td></tr>`).join('');
+  w.querySelector('#dialRows').innerHTML = rows ? `<table style="margin-top:8px"><thead><tr><th>拨号地址</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '';
+}
+
+async function renderDial() {
+  const request = ++dialRequest;
+  const w = document.getElementById('dialWrap');
+  if (!w || myRole !== 'admin') { if (w) w.innerHTML = ''; return; }
+  rememberDialDraft();
+  drawDial(w);
+  try {
+    const d = await api('GET', '/api/dial');
+    // 旧请求或离开主页前发出的请求，不得覆盖新卡片和较新的地址列表。
+    if (request !== dialRequest || w !== document.getElementById('dialWrap') || myRole !== 'admin') return;
+    dialEndpoints = d.endpoints || [];
+    drawDial(w);
+  } catch (e) { /* 短暂断线时保留上次列表和正在填写的草稿。 */ }
+}
+
+async function addDial() {
+  if (dialAdding) return;
+  rememberDialDraft();
+  const submittedDraft = dialDraft, submittedRevision = dialDraftRevision;
+  const ep = submittedDraft.trim();
+  if (!ep) { toast('填 agent 的 IP:端口', true); return; }
+  dialAdding = true;
+  const button = document.getElementById('dialAdd');
+  if (button) button.disabled = true;
+  try {
+    await api('POST', '/api/dial', { endpoint: ep });
+    rememberDialDraft();
+    // 请求期间开始填写的新地址不属于本次提交，成功后也应保留。
+    if (dialDraftRevision === submittedRevision && dialDraft === submittedDraft) {
+      dialDraft = '';
+      dialDraftRevision++;
+      const input = document.getElementById('dialEp');
+      if (input) input.value = '';
+    }
+    toast('已添加拨号地址，正在连接…');
+    renderDial();
+  } catch (e) { toast(e.message, true); }
+  finally {
+    dialAdding = false;
+    const button = document.getElementById('dialAdd');
+    if (button) button.disabled = false;
+  }
+}
+
+async function removeDial(ep) {
+  if (!confirm(`移除拨号地址 ${ep}？（会断开对该 agent 的主动连接）`)) return;
+  try {
+    await api('POST', '/api/dial/remove', { endpoint: ep });
+    toast('已移除 ' + ep);
+    renderDial();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---- 批量升级 Agent（主页，版本与控制端不一致的在线节点）----
+let batchUpTargets = [];
+
+let batchUpOpen = false;
+
+function renderBatchUp() {
+  const w = document.getElementById('batchUpWrap');
+  if (!w) return;
+  if (myRole !== 'admin') { w.innerHTML = ''; return; }
+  const online = nodes.filter(n => n.online);
+  const misCount = svVersion ? online.filter(n => n.version !== svVersion).length : 0;
+  const saved = [...w.querySelectorAll('.bu:checked')].map(x => x.value);
+  const head = `<h2 style="cursor:pointer" onclick="batchUpOpen=!batchUpOpen;renderBatchUp()">
+      批量升级 Agent <span id="buArrow">${batchUpOpen ? '▾' : '▸'}</span>
+      <span style="font-weight:400;color:var(--muted);font-size:12px">
+        控制端 ${esc(svVersion || '?')} · 在线 ${online.length} 台${misCount ? ` · <span style="color:var(--warn)">${misCount} 台版本不一致</span>` : ''}
+      </span></h2>`;
+  if (!batchUpOpen) { w.innerHTML = `<div class="card">${head}</div>`; return; }
+  if (!online.length) { w.innerHTML = `<div class="card">${head}<div class="d-note">没有在线机器</div></div>`; return; }
+  // 按平台分组（同一次上传只能推一个平台的二进制）
+  const groups = {};
+  online.forEach(n => { const k = `${n.os}/${n.arch}`; (groups[k] = groups[k] || []).push(n); });
+  const groupHtml = Object.keys(groups).sort().map(plat => `
+    <div style="margin:8px 0">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:4px">
+        ${esc(plat)}
+        <a href="javascript:;" onclick="buSelectPlat('${esc(plat)}',true)" style="margin-left:8px">全选</a>
+        <a href="javascript:;" onclick="buSelectPlat('${esc(plat)}',false)" style="margin-left:6px">清空</a>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 16px">
+        ${groups[plat].map(n => {
+          const mism = svVersion && n.version !== svVersion;
+          return `<label style="font-size:12.5px;cursor:pointer">
+            <input type="checkbox" class="bu" data-plat="${esc(plat)}" value="${esc(n.id)}" ${n.preserve_upgrade ? (saved.includes(n.id) ? 'checked' : '') : 'disabled'}>
+            ${esc(n.label || n.name)}
+            <span style="color:${mism ? 'var(--warn)' : 'var(--muted)'}">（${esc(n.version)}${mism ? ' ⚠' : ''}${n.preserve_upgrade ? '' : '；首次迁移需安排维护'}）</span></label>`;
+        }).join('')}
+      </div>
+    </div>`).join('');
+  w.innerHTML = `<div class="card">${head}
+    ${groupHtml}
+    <div style="margin-top:8px">
+      <button class="primary" onclick="pickBatchUp()">选择新版 agent 文件，升级勾选的机器</button>
+      <span class="d-note" style="display:inline;margin-left:8px">勾选的机器必须是同一平台；⚠ 为与控制端版本不一致的机器</span>
+    </div>
+  </div>`;
+}
+
+function buSelectPlat(plat, on) {
+  document.querySelectorAll(`.bu[data-plat="${plat}"]`).forEach(cb => { if (!cb.disabled) cb.checked = on; });
+}
+
+function pickBatchUp() {
+  if (!svUpgradeRoleReady || myRole !== 'admin') return;
+  batchUpTargets = [...document.querySelectorAll('.bu:checked')].map(x => x.value);
+  if (!batchUpTargets.length) { toast('先勾选要升级的机器', true); return; }
+  if (!agentUpgradeAllowed(batchUpTargets)) return;
+  const plats = [...new Set(batchUpTargets.map(id => {
+    const n = nodes.find(x => x.id === id) || {};
+    return `${n.os}/${n.arch}`;
+  }))];
+  if (plats.length > 1) { toast(`勾选的机器包含多个平台（${plats.join('、')}），请分批升级`, true); return; }
+  const el = document.getElementById('batchUpFile');
+  el.value = '';
+  el.click();
+}
+
+function initBatchUpInput() {
+  const el = document.getElementById('batchUpFile');
+  el.addEventListener('change', async e => {
+    const f = e.target.files[0];
+    if (!f || !batchUpTargets.length) return;
+    const targets = batchUpTargets.slice();
+    if (!agentUpgradeAllowed(targets)) return;
+    const names = targets.map(nodeNameOf).join('、');
+    const n0 = nodes.find(x => x.id === targets[0]) || {};
+    if (!confirm(`批量升级 ${targets.length} 台机器的 agent？\n${names}\n\n` +
+      `目标平台: ${n0.os}/${n0.arch} —— 确认文件 ${f.name} 是该平台的 jarpilot-agent\n` +
+      `升级将保留受管 JAR 进程与 PID，仅 Agent 短暂离线后重新接管。\n运行状态无法确认时会拒绝升级；失败后请检查 Agent 与业务状态。旧版首次迁移仍需安排维护。`)) return;
+    try {
+      const fd = new FormData();
+      fd.append('targets', targets.join(','));
+      fd.append('file', f);
+      const d = await uploadWithProgress('/api/agents/upgrade', fd, `批量升级 agent（${targets.length} 台）`);
+      const rs = (d && d.results) || [];
+      const fails = rs.filter(x => !x.ok);
+      if (!fails.length) toast(`升级指令已下发到 ${rs.length} 台，稍候各节点将以新版本重新上线`);
+      else alert(`结果：成功下发 ${rs.length - fails.length} 台，失败 ${fails.length} 台\n\n` +
+        fails.map(x => `✗ ${x.node_name}: ${x.error}`).join('\n'));
+      refresh();
+    } catch (err) { toast('批量升级失败: ' + err.message, true); }
+    finally { progHide(); }
+  });
+}
+
+// ---- Agent 远程升级 / 配置导出 ----
+function exportNode() {
+  window.location.href = `${nodeBase()}/export`;
+}
+
+function pickImport() {
+  const el = document.getElementById('importFile');
+  el.value = '';
+  el.click();
+}
+
+document.getElementById('importFile').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  let specs;
+  try {
+    const d = JSON.parse(await f.text());
+    specs = Array.isArray(d) ? d : d.specs;
+    if (!Array.isArray(specs) || !specs.length) throw new Error('empty');
+    if (!specs.every(s => s && s.name)) throw new Error('bad');
+  } catch (err) { toast('文件格式不对：应为"导出配置"产生的 JSON', true); return; }
+  const n = nodes.find(x => x.id === selId) || {};
+  if (!confirm(`导入 ${specs.length} 个服务定义到 ${n.label || n.name}？\n${specs.map(s => s.name).join('、')}\n\n同名服务的定义会被覆盖（运行中的进程不受影响，下次重启生效）；\n注意确认定义里的 jar/前端路径在本机存在。`)) return;
+  let okc = 0;
+  const fails = [];
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
+    progIndet(`(${i + 1}/${specs.length}) 导入 ${s.name}…`);
+    try {
+      await api('PUT', svcBase(s.name), s);
+      okc++;
+    } catch (err) { fails.push(`${s.name}: ${err.message}`); }
+  }
+  progHide();
+  refresh();
+  if (!fails.length) toast(`导入完成（${okc} 个服务）`);
+  else alert(`导入结果：成功 ${okc}，失败 ${fails.length}\n\n` + fails.join('\n'));
+});
+
+let agentUpTarget = null;
+
+function agentUpgradeAllowed(ids) {
+  if (!svUpgradeRoleReady || myRole !== 'admin') return false;
+  const targets = ids.map(id => nodes.find(n => n.id === id));
+  if (targets.some(n => !n || !n.online)) { toast('目标 Agent 已离线，请恢复连接后重试', true); return false; }
+  if (targets.some(n => !n.preserve_upgrade)) { toast('旧版 Agent 不支持保留进程升级，首次迁移至 0.21.0 需安排维护；暂不允许线上直接升级', true); return false; }
+  return true;
+}
+
+function pickAgentUp() {
+  if (!agentUpgradeAllowed([selId])) return;
+  agentUpTarget = selId;
+  const el = document.getElementById('agentUpFile');
+  el.value = '';
+  el.click();
+}
+
+document.getElementById('agentUpFile').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const id = agentUpTarget;
+  if (!id || id !== selId || !agentUpgradeAllowed([id])) return;
+  const n = nodes.find(x => x.id === id);
+  const mb = (f.size / 1048576).toFixed(1);
+  if (!confirm(`远程升级 ${n.label || n.name} 的 agent？\n\n` +
+    `目标平台: ${n.os}/${n.arch} —— 请确认选择的是对应平台的 jarpilot-agent 文件\n` +
+    `上传文件: ${f.name}（${mb} MB）\n\n` +
+    `升级将保留受管 JAR 进程与 PID，仅 Agent 短暂离线后重新接管。\n` +
+    `运行状态无法确认时会拒绝升级；失败后请检查 Agent 与业务状态。旧版首次迁移仍需安排维护。`)) return;
+  try {
+    const fd = new FormData();
+    fd.append('file', f);
+    const d = await uploadWithProgress(`/api/nodes/${encodeURIComponent(id)}/agent`, fd, `升级 agent ${n.name}`);
+    toast(`升级指令已下发（新版本: ${(d && d.new_version) || '?'}）。agent 正在重启，稍候节点会自动重新上线`, false);
+  } catch (err) { toast('升级失败: ' + err.message, true); }
+  finally { progHide(); }
+});
+
+// ---- 数据库连接（redis/mysql/oracle，配了才显示；每类可多条）----
+let dbList = [], dbFor = null, dbStatus = {}, dbAddOpen = false;
+
+async function loadDBs() {
+  dbFor = selId;
+  const n = nodes.find(x => x.id === selId);
+  if (!n || !n.online) { dbList = []; renderDBs(); return; }
+  try {
+    const d = await api('GET', `${nodeBase()}/db`);
+    dbList = d.conns || [];
+  } catch (e) { dbList = []; }
+  renderDBs();
+  // 逐个探活
+  dbList.forEach(c => pingDB(c.name));
+}
+
+async function pingDB(name) {
+  try {
+    const d = await api('POST', `${nodeBase()}/db/${encodeURIComponent(name)}/ping`);
+    dbStatus[name] = d;
+  } catch (e) { dbStatus[name] = { ok: false, error: e.message }; }
+  renderDBs();
+}
+
+const DB_PORTS = { redis: 6379, mysql: 3306, oracle: 1521 };
+
+function renderDBs() {
+  const w = document.getElementById('dbWrap');
+  if (!w || dbFor !== selId) return;
+  const rows = dbList.map(c => {
+    const st = dbStatus[c.name];
+    const tag = !st ? '<span class="tag stopped">探测中…</span>'
+      : st.ok ? `<span class="tag ok">连通${st.latency_ms != null ? ' ' + st.latency_ms + 'ms' : ''}</span>`
+        : `<span class="tag FAIL" title="${esc(st.error || '')}">不可达</span>`;
+    const ver = st && st.ok && st.version ? `<span style="color:var(--muted);font-size:11px"> ${esc(st.version)}</span>` : '';
+    return `<tr>
+      <td><strong>${esc(c.name)}</strong> <span class="tag ${c.type === 'redis' ? 'ok' : 'running'}" style="font-size:11px">${esc(c.type)}</span></td>
+      <td class="jar">${esc(c.host)}:${c.port}${c.db_name ? '/' + esc(c.db_name) : ''}</td>
+      <td>${tag}${ver}</td>
+      <td>
+        <button onclick="openDBConsole('${esc(c.name)}','${esc(c.type)}')">查询</button>
+        <button onclick="pingDB('${esc(c.name)}')">测试</button>
+        <button onclick="editDB('${esc(c.name)}')">编辑</button>
+        <button class="danger" onclick="removeDB('${esc(c.name)}')">删除</button>
+      </td></tr>`;
+  }).join('');
+  w.innerHTML = `<div class="card">
+    <h2 style="cursor:pointer" onclick="dbAddOpen=!dbAddOpen;renderDBs()">
+      数据库连接 <span style="font-weight:400;color:var(--muted);font-size:12px">${dbList.length ? dbList.length + ' 个' : '（未配置，点此添加 Redis / MySQL / Oracle）'}</span>
+      <span style="float:right;font-weight:400">${dbAddOpen ? '收起' : '＋ 添加'}</span>
+    </h2>
+    ${dbAddOpen ? dbAddForm() : ''}
+    ${rows ? `<table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+  </div>`;
+}
+
+function dbAddForm(edit) {
+  const c = edit || { type: 'redis', port: 6379 };
+  return `<div class="form-grid" style="margin-top:10px">
+    <div><label>连接名 *（唯一）</label><input id="db_name" value="${esc(c.name || '')}" ${edit ? 'readonly' : ''} placeholder="prod-redis"></div>
+    <div><label>类型</label>
+      <select id="db_type" onchange="document.getElementById('db_port').value=({redis:6379,mysql:3306,oracle:1521})[this.value]">
+        <option value="redis" ${c.type === 'redis' ? 'selected' : ''}>redis</option>
+        <option value="mysql" ${c.type === 'mysql' ? 'selected' : ''}>mysql</option>
+        <option value="oracle" ${c.type === 'oracle' ? 'selected' : ''}>oracle</option>
+      </select></div>
+    <div><label>主机 *</label><input id="db_host" value="${esc(c.host || '127.0.0.1')}"></div>
+    <div><label>端口 *</label><input type="number" id="db_port" value="${c.port || 6379}"></div>
+    <div><label>用户名</label><input id="db_user" value="${esc(c.user || '')}"></div>
+    <div><label>密码${edit ? '' : '（可留空=无密码）'}</label><input type="password" id="db_pass" value="" ${edit ? 'disabled' : ''}>
+      ${edit ? '<label style="font-weight:400;font-size:12px;margin-top:4px"><input type="checkbox" id="db_passset" onchange="document.getElementById(\'db_pass\').disabled=!this.checked;document.getElementById(\'db_pass\').value=\'\'"> 修改密码（勾选后输入新密码，留空=清空）</label>' : ''}</div>
+    <div><label>库（redis=库号；mysql=schema；oracle=服务名/SID）</label><input id="db_dbname" value="${esc(c.db_name || '')}"></div>
+  </div>
+  <button class="primary" onclick="saveDB()">${edit ? '保存' : '添加'}</button>
+  ${edit ? '<button onclick="dbEditName=null;dbAddOpen=false;renderDBs()">取消</button>' : ''}
+  <span class="d-note" style="display:inline;margin-left:8px">连接由该机器的 agent 发起（DB 需从该节点可达）；密码存于 agent 数据目录</span>`;
+}
+
+let dbEditName = null;
+function editDB(name) {
+  const c = dbList.find(x => x.name === name);
+  if (!c) return;
+  dbEditName = name; dbAddOpen = true;
+  const w = document.getElementById('dbWrap');
+  w.querySelector('.card').insertAdjacentHTML('beforeend', '');
+  // 重渲染为编辑表单
+  const card = w.querySelector('.card');
+  card.innerHTML = `<h2>编辑连接 ${esc(name)}</h2>` + dbAddForm(c);
+}
+
+async function saveDB() {
+  const name = v('db_name');
+  if (!name) { toast('连接名必填', true); return; }
+  // 新建：总是按填的密码（空=无密码）；编辑：仅勾选"修改密码"时才改
+  const passSet = dbEditName ? !!(document.getElementById('db_passset') && document.getElementById('db_passset').checked) : true;
+  const body = {
+    name, type: document.getElementById('db_type').value,
+    host: v('db_host'), port: parseInt(v('db_port'), 10) || 0,
+    user: v('db_user'), password: document.getElementById('db_pass').value,
+    password_set: passSet,
+    db_name: v('db_dbname'),
+  };
+  try {
+    await api('POST', `${nodeBase()}/db`, body);
+    toast(dbEditName ? '已保存' : '已添加');
+    dbAddOpen = false; dbEditName = null;
+    loadDBs();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function removeDB(name) {
+  if (!confirm(`删除数据库连接 ${name}？（只删面板里的连接配置，不动数据库本身）`)) return;
+  try {
+    await api('DELETE', `${nodeBase()}/db/${encodeURIComponent(name)}`);
+    delete dbStatus[name];
+    toast('已删除 ' + name);
+    loadDBs();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---- 查询控制台 ----
+let dbConsoleName = null, dbConsoleType = null;
+function openDBConsole(name, type) {
+  dbConsoleName = name; dbConsoleType = type;
+  document.getElementById('dbTitle').textContent = `${type} 查询 - ${name}`;
+  const ph = type === 'redis' ? 'redis 命令，如：KEYS *  或  GET foo  或  INFO' : 'SQL，如：SELECT * FROM t LIMIT 100';
+  document.getElementById('dbBody').innerHTML = `
+    <div style="display:flex;gap:6px;margin-bottom:8px">
+      <input id="dbQ" placeholder="${ph}" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-family:ui-monospace,monospace"
+        onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey||'${type}'==='redis'))runDBQuery()">
+      <button class="primary" onclick="runDBQuery()">执行</button>
+    </div>
+    <div class="d-note">${type === 'redis' ? 'Enter 执行' : 'Ctrl/⌘+Enter 执行；SELECT/SHOW 显示结果表，其它语句显示影响行数'}${type !== 'redis' ? '；最多返回 500 行' : ''}</div>
+    <div id="dbResult" style="margin-top:10px"></div>`;
+  openDrawer('dbDrawer');
+  setTimeout(() => document.getElementById('dbQ').focus(), 100);
+}
+
+async function runDBQuery() {
+  const q = document.getElementById('dbQ').value.trim();
+  if (!q) return;
+  const box = document.getElementById('dbResult');
+  box.innerHTML = '<div class="d-note">执行中…</div>';
+  try {
+    const d = await api('POST', `${nodeBase()}/db/${encodeURIComponent(dbConsoleName)}/query`, { query: q });
+    if (d.columns) {
+      const head = d.columns.map(c => `<th>${esc(c)}</th>`).join('');
+      const body = (d.rows || []).map(r => '<tr>' + r.map(c => `<td class="jar" style="max-width:300px" title="${esc(c)}">${esc(c)}</td>`).join('') + '</tr>').join('');
+      box.innerHTML = `<div class="d-note">${(d.rows || []).length} 行${d.truncated ? '（已截断到 500 行）' : ''}</div>
+        <div style="overflow:auto"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    } else {
+      box.innerHTML = `<pre style="background:#0f172a;color:#d1e3f8;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-all">${esc(d.text || JSON.stringify(d))}</pre>`;
+    }
+  } catch (e) {
+    box.innerHTML = `<pre style="background:#0f172a;color:#fca5a5;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-all">${esc(e.message)}</pre>`;
+  }
+}
+
+// ---- JDK 管理 ----
+let jdkList = [], jdkFor = null, jdkErr = null;
+
+async function loadJdks(rerender) {
+  jdkFor = selId;
+  jdkErr = null;
+  const n = nodes.find(x => x.id === selId);
+  if (!n || !n.online) { jdkList = []; return; }
+  try {
+    const d = await api('GET', `${nodeBase()}/jdks`);
+    jdkList = d.jdks || [];
+  } catch (e) { jdkList = []; jdkErr = e.message; }
+  if (rerender || document.getElementById('jdkDrawer').classList.contains('open')) renderJdk();
+}
+
+function openJdk() {
+  const n = nodes.find(x => x.id === selId) || {};
+  document.getElementById('jdkTitle').textContent = `JDK 管理 - ${n.label || n.name || ''}`;
+  openDrawer('jdkDrawer');
+  document.getElementById('jdkBody').innerHTML = '<div class="empty">加载中…</div>';
+  loadJdks(true);
+}
+
+function renderJdk() {
+  const rows = jdkList.map(j => `<tr>
+    <td><strong>${esc(j.name)}</strong></td>
+    <td>${j.has_java ? '<span class="tag ok">可用</span>' : '<span class="tag FAIL">缺 bin/java</span>'}</td>
+    <td>${esc(j.mod_time)}</td>
+    <td class="jar" title="${esc(j.path)}">${esc(j.path)}</td>
+    <td><button class="danger" onclick="delJdk('${esc(j.name)}')">删除</button></td>
+  </tr>`).join('');
+  document.getElementById('jdkBody').innerHTML = `
+    <h3 class="d-sec">上传 / 更新 JDK</h3>
+    <div style="background:var(--bg);border-radius:8px;padding:10px 12px;margin-bottom:14px">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <input id="jdk_name" placeholder="名称，如 jdk8、jdk17"
+          style="width:160px;padding:5px 8px;font-size:12.5px;border:1px solid var(--border);border-radius:6px">
+        <button class="primary" onclick="pickJdk()">选择压缩包并上传</button>
+      </div>
+      <div class="d-note" style="margin:8px 0 0">支持 zip / tar.gz（绿色版 JDK 压缩包，自动剥离顶层目录解压到 agent 数据目录 jdk/名称/）；
+      名称已存在则整体替换（更新 JDK）。装好后在添加/修改服务时即可下拉选择。</div>
+    </div>
+    <h3 class="d-sec">已安装（${jdkList.length}）</h3>
+    ${jdkErr
+      ? agentTooOld(jdkErr)
+      : (rows
+        ? `<table><thead><tr><th>名称</th><th>java</th><th>安装时间</th><th>路径</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+        : '<div class="d-note">暂无，上传一个吧</div>')}`;
+}
+
+function pickJdk() {
+  const name = v('jdk_name');
+  if (!name) { toast('先填 JDK 名称（如 jdk8）', true); return; }
+  const fi = document.getElementById('jdkFile');
+  fi.value = '';
+  fi.click();
+}
+
+document.getElementById('jdkFile').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const name = v('jdk_name');
+  const exists = jdkList.some(j => j.name === name);
+  const mb = (f.size / 1048576).toFixed(1);
+  if (!confirm(`${exists ? '更新' : '安装'} JDK「${name}」？\n上传 ${f.name}（${mb} MB），agent 端解压${exists ? '并整体替换旧版本' : ''}。`)) return;
+  const fd = new FormData();
+  fd.append('name', name);
+  fd.append('file', f);
+  try {
+    const d = await uploadWithProgress(`${nodeBase()}/jdks`, fd, `安装 JDK ${name}`);
+    if (d && d.has_java === false) toast(`已解压，但未找到 bin/java——请确认压缩包结构`, true);
+    else toast(`JDK ${name} ${exists ? '已更新' : '已安装'}`);
+    loadJdks(true);
+  } catch (err) { toast('安装失败: ' + err.message, true); }
+  finally { progHide(); }
+});
+
+async function delJdk(name) {
+  if (!confirm(`删除 JDK「${name}」？（有服务在使用时会被拒绝）`)) return;
+  try {
+    await api('DELETE', `${nodeBase()}/jdks/${encodeURIComponent(name)}`);
+    toast(`已删除 ${name}`);
+    loadJdks(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+// 表单里的 JDK 下拉：选择已上传的 JDK 自动填入路径输入框
+function jdkSelectHtml(inputId) {
+  const opts = jdkList.map(j =>
+    `<option value="${esc(j.path)}">${esc(j.name)}${j.has_java ? '' : '（缺java）'}</option>`).join('');
+  return `<div style="display:flex;gap:6px">
+    <select onchange="if(this.value){document.getElementById('${inputId}').value=this.value}" style="max-width:160px">
+      <option value="">选择已上传…</option>${opts}
+    </select>
+    <input id="${inputId}" placeholder="或手填 JDK 目录，留空用默认" style="flex:1">
+  </div>`;
+}
+
+// ---- Nginx 管理抽屉 ----
+let ngInfo = null, ngFiles = [], ngConfDir = '', ngView = 'main', ngEditPath = null, ngOut = '';
+
+function nodeBase() { return `/api/nodes/${selId}`; }
+
+async function openNginx() {
+  ngView = 'main'; ngEditPath = null; ngOut = '';
+  const n = nodes.find(x => x.id === selId) || {};
+  document.getElementById('ngTitle').textContent = `反向代理 - ${n.label || n.name || ''}`;
+  openDrawer('ngDrawer');
+  document.getElementById('ngBody').innerHTML = '<div class="empty">加载中…</div>';
+  await loadNginx();
+}
+
+async function loadNginx() {
+  try {
+    ngInfo = await api('GET', `${nodeBase()}/nginx`);
+    ngFiles = []; ngConfDir = '';
+    if (ngInfo.configured || ngInfo.conf_ok) {
+      try {
+        const f = await api('GET', `${nodeBase()}/nginx/files`);
+        ngFiles = f.files || [];
+        ngConfDir = f.conf_dir || '';
+      } catch (e) { ngOut = '读取配置目录失败: ' + e.message; }
+    }
+    if (!ngInfo.configured && !ngInfo.conf_ok) ngView = 'setup';
+    ngRender();
+  } catch (e) {
+    document.getElementById('ngBody').innerHTML = agentTooOld(e.message);
+  }
+}
+
+function ngRender(view) {
+  if (view) { ngView = view; }
+  if (ngView === 'setup') { ngRenderSetup(); return; }
+  if (ngView === 'edit') return;
+  const cfg = (ngInfo && ngInfo.config) || {};
+  const isCrest = cfg.type === 'crest';
+  const rows = ngFiles.map(f => `<tr>
+    <td>${esc(f.name)}</td><td>${fmtSize(f.size)}</td><td>${esc(f.mod_time)}</td>
+    <td>${f.editable ? `<button onclick="ngEdit('${esc(f.name)}')">编辑</button>` : ''}
+      <button class="danger" onclick="ngDelFile('${esc(f.name)}')">删除</button></td></tr>`).join('');
+  document.getElementById('ngBody').innerHTML = `
+    <h3 class="d-sec">操作</h3>
+    <div class="d-note">类型: ${esc(cfg.type || 'nginx')} · 程序: ${esc(cfg.bin || '')}${ngInfo && ngInfo.bin_ok ? '' : ' <span style="color:var(--bad)">（未找到，请点右上角"设置"检查路径）</span>'}
+      ${isCrest ? ` · 配置文件: ${esc(cfg.conf_file || '')}${ngInfo && ngInfo.file_ok ? '' : ' <span style="color:var(--bad)">（不存在）</span>'}` : ` · 配置目录: ${esc(ngConfDir || cfg.conf_dir || '')}`}</div>
+    <div style="margin-bottom:10px">
+      <button onclick="ngExec('test')">检测配置 (-t)</button>
+      <button class="primary" onclick="ngReload()">重载 (reload)</button>
+      ${isCrest ? '<button onclick="ngExec(\'status\')">运行状态</button>' : ''}
+      <button onclick="ngExec('version')">版本</button>
+    </div>
+    ${ngOut ? `<pre style="background:#0f172a;color:#d1e3f8;font-size:12px;padding:10px;border-radius:8px;white-space:pre-wrap;word-break:break-all;margin-bottom:12px">${esc(ngOut)}</pre>` : ''}
+    <hr class="d-hr">
+    <h3 class="d-sec">配置目录文件（改完先"检测配置"再"重载"生效）</h3>
+    <div style="margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+      <button onclick="pickNgUp(false)">上传文件</button>
+      <button onclick="pickNgUp(true)">上传文件夹</button>
+      ${upModeSel()}
+      <input id="ng_subdir" placeholder="目标子目录（可选）"
+        style="width:150px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px">
+      <span class="d-note" style="display:inline;margin:0">保持目录结构，同名旧文件自动 .bak</span>
+    </div>
+    ${rows
+      ? `<table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+      : '<div class="d-note">未读取到配置文件</div>'}`;
+}
+
+function pickNgUp(dir) {
+  const el = document.getElementById(dir ? 'ngUpDir' : 'ngUpFiles');
+  el.value = '';
+  el.click();
+}
+
+async function ngUploadFiles(files, isDir) {
+  if (!files.length) return;
+  const subEl = document.getElementById('ng_subdir');
+  const sub = (subEl ? subEl.value.trim() : '').replace(/^[\/\\]+|[\/\\]+$/g, '');
+  const zipMode = isDir && upMode() === 'zip';
+  const names = files.length <= 3 ? files.map(f => f.webkitRelativePath || f.name).join('、') : `${files.length} 个文件`;
+  if (!confirm(`上传 ${names} 到反向代理配置目录${sub ? '/' + sub : ''}？\n${zipMode ? '压缩上传：打包一次传输，目标机器解压覆盖同名文件' : '保持目录结构，同名旧文件自动备份为 .bak'}`)) return;
+  try {
+    if (zipMode) {
+      const d = await zipUpload(`${nodeBase()}/nginx/upload`, files,
+        f => f.webkitRelativePath || f.name, { path: sub }, '配置目录文件夹');
+      toast(`已解压 ${d.extracted} 个文件`);
+    } else {
+      let i = 0;
+      for (const f of files) {
+        i++;
+        const rel = (sub ? sub + '/' : '') + (f.webkitRelativePath || f.name);
+        const fd = new FormData();
+        fd.append('path', rel);
+        fd.append('file', f);
+        await uploadWithProgress(`${nodeBase()}/nginx/upload`, fd, `(${i}/${files.length}) ${rel}`);
+      }
+      toast(`已上传 ${files.length} 个文件`);
+    }
+    loadNginx();
+  } catch (e) { toast('上传失败: ' + e.message, true); }
+  finally { progHide(); }
+}
+
+document.getElementById('ngUpFiles').addEventListener('change', e => ngUploadFiles(Array.from(e.target.files), false));
+document.getElementById('ngUpDir').addEventListener('change', e => ngUploadFiles(Array.from(e.target.files), true));
+
+function ngRenderSetup() {
+  // 用 raw（未补全默认值的原始存储）回填，避免清空后被默认值重新填上
+  const cfg = (ngInfo && (ngInfo.raw || ngInfo.config)) || {};
+  const t = cfg.type === 'crest' ? 'crest' : 'nginx';
+  document.getElementById('ngBody').innerHTML = `
+    <h3 class="d-sec">反向代理设置（保存到该机器的 agent 配置）</h3>
+    <div class="form-grid" style="grid-template-columns:1fr;max-width:none">
+      <div><label>类型</label>
+        <select id="ng_type" onchange="ngTypeChanged()" style="width:100%;padding:6px 8px">
+          <option value="nginx" ${t === 'nginx' ? 'selected' : ''}>nginx</option>
+          <option value="crest" ${t === 'crest' ? 'selected' : ''}>crest（单文件 nginx 兼容反代）</option>
+        </select>
+      </div>
+      <div><label>可执行文件（Windows 如 C:\\nginx\\nginx.exe 或 D:\\crest\\crest.exe；在 PATH 里可只填名字）</label><input id="ng_bin" value="${esc(cfg.bin || '')}"></div>
+      <div class="ng-only" ><label>前缀目录 -p（nginx 专用，留空自动取程序所在目录）</label><input id="ng_prefix" value="${esc(cfg.prefix || '')}"></div>
+      <div class="ng-only"><label>配置目录（留空自动：Windows 取 前缀\\conf，Linux 取 /etc/nginx）</label><input id="ng_conf" value="${esc(cfg.conf_dir || '')}"></div>
+      <div class="cr-only"><label>配置文件路径（crest.yml 或 nginx 语法 .conf；留空取程序目录下的 crest.yml）</label><input id="ng_file" value="${esc(cfg.conf_file || '')}"></div>
+    </div>
+    <button class="primary" onclick="ngSaveSetup()">保存</button>
+    <button onclick="ngView='main';ngRender()">返回</button>
+    <hr class="d-hr">
+    <h3 class="d-sec">程序上传（首次部署：把 nginx / crest 程序传到目标机器）</h3>
+    <div class="d-note">先填好上面的路径并<b>保存</b>，再上传；文件会放到"可执行文件"所在目录${ngInfo && ngInfo.configured ? '' : '（当前尚未保存配置）'}。若程序正在运行，覆盖前请先停止。</div>
+    <button ${ngInfo && ngInfo.configured ? '' : 'disabled'} onclick="pickNgBin(false)">上传程序文件（crest.exe 等单文件）</button>
+    <button ${ngInfo && ngInfo.configured ? '' : 'disabled'} onclick="pickNgBin(true)">上传整个程序文件夹（nginx 目录等）</button>
+    ${upModeSel()}`;
+  ngTypeChanged();
+}
+
+function pickNgBin(dir) {
+  const el = document.getElementById(dir ? 'ngBinDir' : 'ngBinFile');
+  el.value = '';
+  el.click();
+}
+
+// 程序文件上传：单文件放到 bin 目录；文件夹去掉最外层目录名后铺进 bin 目录
+async function ngUploadBin(files, isDir) {
+  if (!files.length) return;
+  const total = files.reduce((a, f) => a + f.size, 0);
+  const zipMode = isDir && upMode() === 'zip';
+  if (!confirm(`上传 ${files.length} 个文件（共 ${(total / 1048576).toFixed(1)} MB）到程序目录？\n若程序正在运行请先停止再上传覆盖。${zipMode ? '\n压缩上传：打包一次传输，目标机器解压。' : ''}`)) return;
+  try {
+    if (zipMode) {
+      const d = await zipUpload(`${nodeBase()}/nginx/upload`, files, stripTopRel,
+        { path: '', dest: 'bin' }, '程序文件夹');
+      toast(`已解压 ${d.extracted} 个文件`);
+    } else {
+      let i = 0;
+      for (const f of files) {
+        i++;
+        const rel = isDir ? stripTopRel(f) : f.name;
+        const fd = new FormData();
+        fd.append('path', rel);
+        fd.append('dest', 'bin');
+        fd.append('file', f);
+        await uploadWithProgress(`${nodeBase()}/nginx/upload`, fd, `(${i}/${files.length}) ${rel}`);
+      }
+      toast(`程序文件已上传（${files.length} 个）`);
+    }
+    await loadNginx();
+    ngRender('setup');
+  } catch (e) { toast('上传失败: ' + e.message, true); }
+  finally { progHide(); }
+}
+
+document.getElementById('ngBinFile').addEventListener('change', e => ngUploadBin(Array.from(e.target.files), false));
+document.getElementById('ngBinDir').addEventListener('change', e => ngUploadBin(Array.from(e.target.files), true));
+document.getElementById('webUpFiles').addEventListener('change', e => webUploadFiles(Array.from(e.target.files), false));
+document.getElementById('webUpDir').addEventListener('change', e => webUploadFiles(Array.from(e.target.files), true));
+
+function ngTypeChanged() {
+  const isCrest = document.getElementById('ng_type').value === 'crest';
+  document.querySelectorAll('.ng-only').forEach(e => e.style.display = isCrest ? 'none' : '');
+  document.querySelectorAll('.cr-only').forEach(e => e.style.display = isCrest ? '' : 'none');
+}
+
+async function ngSaveSetup() {
+  try {
+    const wantType = document.getElementById('ng_type').value;
+    const isCrest = wantType === 'crest';
+    // 只提交当前类型可见的字段，避免隐藏输入框残留另一类型的旧值
+    const res = await api('PUT', `${nodeBase()}/nginx`, {
+      type: wantType,
+      bin: v('ng_bin'),
+      prefix: isCrest ? '' : v('ng_prefix'),
+      conf_dir: isCrest ? '' : v('ng_conf'),
+      conf_file: isCrest ? v('ng_file') : '',
+    });
+    if (res && res.config && res.config.type && res.config.type !== wantType) {
+      toast('目标机器 agent 版本过旧，类型未能保存——请更新该机器的 jarpilot-agent', true);
+      return;
+    }
+    toast('已保存反向代理设置');
+    ngView = 'main'; ngOut = '';
+    await loadNginx();
+    loadNgRow();
+  } catch (e) { toast('保存失败: ' + e.message, true); }
+}
+
+async function ngExec(op) {
+  ngOut = '执行中…'; ngRender();
+  try {
+    const d = await api('POST', `${nodeBase()}/nginx/exec`, { op });
+    ngOut = `$ ${d.command}\n${d.output || ''}\n${d.ok ? '[OK]' : '[失败] ' + (d.error || '')}`;
+  } catch (e) { ngOut = '执行失败: ' + e.message; }
+  ngRender();
+}
+
+async function ngReload() {
+  if (!confirm('确认重载反向代理？\n建议先"检测配置"通过后再重载。')) return;
+  await ngExec('reload');
+}
+
+async function ngDelFile(path) {
+  if (!confirm(`删除反向代理配置目录里的文件 ${path}？此操作不可恢复。`)) return;
+  try {
+    await api('POST', `${nodeBase()}/nginx/delete`, { path });
+    toast(`已删除 ${path}`);
+    loadNginx();
+  } catch (e) { toast('删除失败: ' + e.message, true); }
+}
+
+async function ngEdit(path) {
+  try {
+    const d = await api('POST', `${nodeBase()}/nginx/read`, { path });
+    ngView = 'edit';
+    ngEditPath = path;
+    document.getElementById('ngBody').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong style="font-size:13px">${esc(path)}</strong>
+        <span>
+          <button class="primary" onclick="ngSaveFile()">保存</button>
+          <button onclick="ngEditExec('test')">检测</button>
+          <button onclick="ngSaveTestReload()">保存并重载</button>
+          <button onclick="ngView='main';ngRender()">返回</button>
+        </span>
+      </div>
+      <div id="ngEd"></div>
+      <div id="ngEditOut" class="d-note" style="margin-top:6px">保存后旧文件备份为 .bak；建议"检测"通过后再"保存并重载"</div>`;
+    initCodeEditor('ngEd', d.content, edMode(path));
+  } catch (e) { toast('读取失败: ' + e.message, true); }
+}
+
+async function ngSaveFile() {
+  try {
+    await api('POST', `${nodeBase()}/nginx/write`, { path: ngEditPath, content: editorValue('ngEd') });
+    toast('已保存（旧文件已备份 .bak），检测配置通过后重载生效');
+    return true;
+  } catch (e) { toast('保存失败: ' + e.message, true); return false; }
+}
+
+// 编辑视图内执行 nginx 动作，结果写到 ngEditOut，不重绘（避免退出编辑）
+async function ngEditExec(op) {
+  const out = document.getElementById('ngEditOut');
+  if (out) { out.style.color = ''; out.textContent = '执行中…'; }
+  try {
+    const d = await api('POST', `${nodeBase()}/nginx/exec`, { op });
+    if (out) { out.style.color = d.ok ? 'var(--ok)' : 'var(--bad)'; out.textContent = (d.output || d.error || '') + (d.ok ? ' [OK]' : ' [失败]'); }
+  } catch (e) { if (out) { out.style.color = 'var(--bad)'; out.textContent = e.message; } }
+}
+
+// 保存 → 检测 → 通过才重载（编辑视图内一键完成，不用返回列表）
+async function ngSaveTestReload() {
+  const out = document.getElementById('ngEditOut');
+  if (!(await ngSaveFile())) return;
+  if (out) out.textContent = '正在检测配置…';
+  try {
+    const t = await api('POST', `${nodeBase()}/nginx/exec`, { op: 'test' });
+    if (!t.ok) {
+      if (out) { out.style.color = 'var(--bad)'; out.textContent = '检测未通过，已保存但未重载：\n' + (t.output || t.error || ''); }
+      toast('配置检测未通过，未重载', true);
+      return;
+    }
+    if (!confirm('配置检测通过，确认重载使其生效？')) { if (out) out.textContent = '检测通过，未重载'; return; }
+    const r = await api('POST', `${nodeBase()}/nginx/exec`, { op: 'reload' });
+    if (out) { out.style.color = r.ok ? 'var(--ok)' : 'var(--bad)'; out.textContent = (r.ok ? '已重载生效：\n' : '重载失败：\n') + (r.output || r.error || ''); }
+    toast(r.ok ? '已保存并重载生效' : '重载失败', !r.ok);
+  } catch (e) {
+    if (out) { out.style.color = 'var(--bad)'; out.textContent = e.message; }
+    toast(e.message, true);
+  }
+}
+
+async function restartFromDrawer() {
+  const name = updSvc || logSvc;
+  if (name) act(name, 'restart');
+}
+
+// ---- 页面状态自动刷新（右上角可调频率，浏览器记忆）----
+let pageTimer = null;
+
+function pageRefreshMs() {
+  try { return parseInt(localStorage.getItem('jp_refresh_ms'), 10) || 5000; } catch (e) { return 5000; }
+}
+
+function applyPageRefresh(ms) {
+  if (pageTimer) { clearInterval(pageTimer); pageTimer = null; }
+  if (ms > 0) pageTimer = setInterval(refresh, ms);
+}
+
+function pageRefreshChanged() {
+  const ms = parseInt(document.getElementById('pageRefreshSel').value, 10);
+  try { localStorage.setItem('jp_refresh_ms', ms); } catch (e) {}
+  applyPageRefresh(ms);
+  if (ms > 0) refresh();
+}
+
+(function () {
+  const ms = pageRefreshMs();
+  const sel = document.getElementById('pageRefreshSel');
+  if ([...sel.options].some(o => parseInt(o.value, 10) === ms)) sel.value = String(ms);
+  applyPageRefresh(ms);
+})();
+
+// ESC：编辑视图先返回列表，再按一次关闭抽屉
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const updOpen = document.getElementById('updDrawer').classList.contains('open');
+  if (updOpen) {
+    if (editPath !== null) { editPath = null; renderUpd(); return; }
+    if (editingSpec) { editingSpec = false; renderUpd(); return; }
+    if (editingProxy) { editingProxy = false; renderUpd(); return; }
+  }
+  if (ngView === 'edit' && document.getElementById('ngDrawer').classList.contains('open')) {
+    ngView = 'main';
+    ngRender();
+    return;
+  }
+  closeDrawers();
+});
+
+// 身份：只读账号显示徽标，变更操作会被服务端拒绝
+let myRole = 'admin';
+api('GET', '/api/me').then(d => {
+  svUpgradeRoleReady = !!(d && (d.role === 'admin' || d.role === 'viewer'));
+  if (d && d.role === 'viewer') {
+    myRole = 'viewer';
+    document.getElementById('roleBadge').style.display = '';
+    if (selId === null) { builtFor = null; renderMain(); }
+  }
+  restoreServerUpgradeWatch();
+  renderServerUpgrade();
+  updateLogClearButton();
+}).catch(() => {});
+
+// ---- 操作记录（审计，管理身份可见）----
+let auditOpen = false;
+
+function nodeNameOf(id) {
+  const n = nodes.find(x => x.id === id);
+  return n ? (n.label || n.name) : (id || '').slice(0, 6);
+}
+
+function auditLabel(e) {
+  const p = e.path, m = e.method;
+  const R = [
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/start$/, x => `启动服务 ${x[2]}`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/stop$/, x => `停止服务 ${x[2]}`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/restart$/, x => `重启服务 ${x[2]}`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/jar$/, x => `更新jar → ${x[2]}`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/rollback$/, x => `回滚 ${x[2]}`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/file$/, x => `上传文件 → ${x[2]}`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/files\/write$/, x => `编辑文件（${x[2]}）`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/files\/delete$/, x => `删除文件（${x[2]}）`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/files\/rename$/, x => `重命名文件（${x[2]}）`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/files\/read$/, x => `查看文件（${x[2]}）`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/webdir\/rename$/, x => `重命名前端目录（${x[2]}）`],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)$/, x => m === 'DELETE' ? `删除服务 ${x[2]}` : `修改服务配置 ${x[2]}`],
+    [/^\/api\/nodes\/([^/]+)\/services$/, () => '添加服务'],
+    [/^\/api\/nodes\/([^/]+)\/nginx$/, () => '反向代理设置'],
+    [/^\/api\/nodes\/([^/]+)\/nginx\/exec$/, () => '反代 检测/重载'],
+    [/^\/api\/nodes\/([^/]+)\/nginx\/write$/, () => '反代 编辑配置'],
+    [/^\/api\/nodes\/([^/]+)\/nginx\/read$/, () => '反代 查看配置'],
+    [/^\/api\/nodes\/([^/]+)\/nginx\/upload$/, () => '反代 上传文件'],
+    [/^\/api\/nodes\/([^/]+)\/jdks$/, () => '安装/更新 JDK'],
+    [/^\/api\/nodes\/([^/]+)\/jdks\/([^/]+)$/, x => `删除 JDK ${x[2]}`],
+    [/^\/api\/nodes\/([^/]+)\/label$/, () => '设置节点中文名'],
+    [/^\/api\/nodes\/([^/]+)$/, () => '移除节点'],
+  ];
+  for (const [re, fn] of R) {
+    const x = p.match(re);
+    if (x) return `[${nodeNameOf(decodeURIComponent(x[1]))}] ${fn(x)}`;
+  }
+  return m + ' ' + p;
+}
+
+let auditEntries = [];
+
+function auditRowsHtml(q) {
+  const ql = (q || '').toLowerCase();
+  return auditEntries
+    .map(e => ({ e, label: auditLabel(e) }))
+    .filter(x => !ql || `${x.e.time} ${x.e.role} ${x.e.ip} ${x.label}`.toLowerCase().includes(ql))
+    .map(x => {
+      const st = x.e.status < 400
+        ? `<span class="tag ok">${x.e.status}</span>`
+        : `<span class="tag FAIL">${x.e.status}</span>`;
+      return `<tr><td>${esc(x.e.time)}</td><td>${esc(x.e.role)}</td><td>${esc(x.e.ip)}</td>
+        <td>${esc(x.label)}</td><td>${st}</td></tr>`;
+    }).join('');
+}
+
+function auditFilterChanged() {
+  const tb = document.getElementById('auditTbody');
+  if (tb) tb.innerHTML = auditRowsHtml(document.getElementById('auditFilter').value.trim());
+}
+
+let auditClearBusy = false, auditReadSeq = 0;
+
+async function clearAuditLog() {
+  if (!svUpgradeRoleReady || myRole !== 'admin' || auditClearBusy) return;
+  if (!confirm('确认清空全部操作审计（含轮转记录）？\n\n历史记录无法恢复。清空后仍会保留本次清空操作的审计记录。')) return;
+  auditClearBusy = true; auditReadSeq++;
+  const button = document.getElementById('clearAuditBtn');
+  if (button) button.disabled = true;
+  let cleared = false;
+  try {
+    await api('POST', '/api/audit/clear', {});
+    cleared = true;
+    auditEntries = [];
+    toast('审计记录已清空，本次清空操作已记录');
+  } catch (e) { toast('清空审计失败：' + e.message, true); }
+  finally {
+    auditClearBusy = false;
+    const currentButton = document.getElementById('clearAuditBtn');
+    if (currentButton) currentButton.disabled = false;
+  }
+  if (cleared) await renderAudit();
+}
+
+async function renderAudit() {
+  const ticket = ++auditReadSeq;
+  const arrow = document.getElementById('auditArrow');
+  const wrap = document.getElementById('auditWrap');
+  if (!wrap) return;
+  arrow.textContent = auditOpen ? '▾' : '▸';
+  if (!auditOpen) { wrap.innerHTML = ''; return; }
+  wrap.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const d = await api('GET', '/api/audit?n=100');
+    if (ticket !== auditReadSeq || wrap !== document.getElementById('auditWrap') || !auditOpen) return;
+    auditEntries = d.entries || [];
+    const controls = svUpgradeRoleReady && myRole === 'admin' ? `<button id="clearAuditBtn" class="danger" onclick="clearAuditLog()" ${auditClearBusy ? 'disabled' : ''} style="margin:0 8px 8px 0">清空审计记录</button>` : '';
+    wrap.innerHTML = controls + (auditEntries.length
+      ? `<input id="auditFilter" placeholder="过滤（机器/操作/IP…）" oninput="auditFilterChanged()"
+           style="width:220px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px">
+         <table><thead><tr><th>时间</th><th>身份</th><th>来源 IP</th><th>操作</th><th>结果</th></tr></thead>
+         <tbody id="auditTbody">${auditRowsHtml('')}</tbody></table>
+         <div class="d-note" style="margin-top:6px">最近 100 条；完整记录在控制端数据目录 audit.log（10MB 自动轮转）</div>`
+      : '<div class="d-note">暂无记录</div>');
+  } catch (e) {
+    if (ticket !== auditReadSeq || wrap !== document.getElementById('auditWrap') || !auditOpen) return;
+    wrap.innerHTML = '<div class="d-note" style="color:var(--bad)">' + esc(e.message) + '</div>';
+  }
+}
+
+initBatchUpInput();
+refresh();
+</script>
+</body>
+</html>

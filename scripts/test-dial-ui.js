@@ -1,0 +1,177 @@
+// Run with node scripts/test-dial-ui.js. Set BROWSER_BIN when Chrome/Chromium is not in a standard location.
+// Uses the real page in headless Chrome with a mock HTTP API; no npm packages are needed.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const vm = require('vm');
+const { spawn } = require('child_process');
+
+const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
+
+const browser = process.env.BROWSER_BIN || [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(p => fs.existsSync(p));
+if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
+
+const setup = `<script>
+window.dialTestAPI = { nodeReads: 0, posts: [], reads: [], holdReads: false, holdPosts: false };
+const testResponse = (data, ok = true) => ({ ok, status: ok ? 200 : 500, text: async () => JSON.stringify(data) });
+window.fetch = async (url, options = {}) => {
+  const mock = window.dialTestAPI;
+  if (url === '/api/me') return testResponse({ role: 'admin' });
+  if (url === '/api/nodes') { mock.nodeReads++; return testResponse([]); }
+  if (url === '/api/server/info') return testResponse({ sysinfo: {}, nodes: 0, online: 0 });
+  if (url === '/api/dial' && options.method === 'POST') {
+    if (mock.holdPosts) return new Promise(resolve => mock.posts.push(resolve));
+    return testResponse({ result: 'ok' });
+  }
+  if (url === '/api/dial') {
+    if (mock.holdReads) return new Promise(resolve => mock.reads.push(resolve));
+    return testResponse({ endpoints: ['127.0.0.1:7720'] });
+  }
+  throw new Error('Unexpected API call: ' + url);
+};
+try { localStorage.clear(); } catch (e) {}
+</script>`;
+
+const run = `<script>
+(async () => {
+  const assert = (ok, message) => { if (!ok) throw new Error(message); };
+  const mock = window.dialTestAPI;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const input = () => document.getElementById('dialEp');
+  const type = value => { input().value = value; input().dispatchEvent(new Event('input', { bubbles: true })); };
+  await refresh();
+  dialOpen = true;
+  await renderDial();
+  const original = input();
+  type('192.168.1.50:7720');
+  original.focus();
+  original.setSelectionRange(4, 10, 'backward');
+  const reads = mock.nodeReads;
+  await sleep(5200);
+  assert(mock.nodeReads > reads, 'the real five-second refresh timer did not run');
+  assert(input() === original, 'automatic refresh replaced the input');
+  assert(input().value === '192.168.1.50:7720', 'automatic refresh lost the draft');
+  assert(document.activeElement === original, 'automatic refresh lost focus');
+  assert(input().selectionStart === 4 && input().selectionEnd === 10 && input().selectionDirection === 'backward', 'automatic refresh lost the selection');
+
+  mock.holdReads = true;
+  const older = renderDial(), newer = renderDial();
+  mock.reads.pop()(testResponse({ endpoints: ['newer:7720'] }));
+  await newer;
+  mock.reads.pop()(testResponse({ endpoints: ['older:7720'] }));
+  await older;
+  assert(dialEndpoints[0] === 'newer:7720', 'an old response overwrote newer data');
+  assert(input() === original && document.activeElement === original, 'async response replaced the focused input');
+
+  const detached = renderDial();
+  const oldResponse = mock.reads.pop();
+  builtFor = null;
+  renderMain();
+  assert(input() !== original && input().value === '192.168.1.50:7720', 'remount lost the draft');
+  mock.reads.pop()(testResponse({ endpoints: ['remounted:7720'] }));
+  await sleep(0);
+  oldResponse(testResponse({ endpoints: ['detached:7720'] }));
+  await detached;
+  assert(dialEndpoints[0] === 'remounted:7720', 'detached card response changed current data');
+
+  const failedRead = renderDial();
+  mock.reads.pop()(testResponse({ error: 'temporary failure' }, false));
+  await failedRead;
+  assert(dialEndpoints[0] === 'remounted:7720', 'failed refresh erased the previous list');
+  mock.holdReads = false;
+
+  toggleDial();
+  assert(document.getElementById('dialBody').hidden, 'collapse did not apply immediately');
+  toggleDial();
+  assert(!document.getElementById('dialBody').hidden && input().value === '192.168.1.50:7720', 'reopen lost the draft');
+  mock.holdPosts = true;
+  const failedAdd = addDial();
+  await addDial();
+  assert(mock.posts.length === 1 && document.getElementById('dialAdd').disabled, 'duplicate add was not suppressed');
+  mock.posts.pop()(testResponse({ error: 'add rejected' }, false));
+  await failedAdd;
+  assert(input().value === '192.168.1.50:7720' && dialDraft === input().value, 'failed add cleared the draft');
+  assert(!document.getElementById('dialAdd').disabled, 'failed add left the button disabled');
+
+  const successfulAdd = addDial();
+  mock.posts.pop()(testResponse({ result: 'ok' }));
+  await successfulAdd;
+  assert(input().value === '' && dialDraft === '', 'successful add did not clear its draft');
+  type('first:7720');
+  const concurrentEdit = addDial();
+  type('second:7720');
+  mock.posts.pop()(testResponse({ result: 'ok' }));
+  await concurrentEdit;
+  assert(input().value === 'second:7720' && dialDraft === 'second:7720', 'successful add erased a newer draft');
+  applyPageRefresh(0);
+  if (svTimer) clearInterval(svTimer);
+  document.documentElement.setAttribute('data-dial-test', 'PASS');
+})().catch(error => {
+  document.documentElement.setAttribute('data-dial-test', 'FAIL');
+  const result = document.createElement('pre');
+  result.id = 'dial-test-error';
+  result.textContent = error.stack;
+  document.body.appendChild(result);
+});
+</script>`;
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-dial-ui-'));
+(async () => {
+try {
+  const page = path.join(temp, 'test.html');
+  fs.writeFileSync(page, html.replace('<script>', setup + '<script>').replace('</body>', run + '</body>'));
+  const args = [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
+    '--use-mock-keychain', '--password-store=basic',
+    '--disable-dev-shm-usage', '--user-data-dir=' + path.join(temp, 'profile'),
+    '--dump-dom', '--virtual-time-budget=10000', 'file://' + page,
+  ];
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(browser, args, { detached: process.platform !== 'win32' });
+    let stdout = '', stderr = '', done = false;
+    const finish = error => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const complete = () => {
+        clearTimeout(shutdown);
+        if (error) reject(error);
+        else resolve({ stdout, stderr });
+      };
+      const shutdown = setTimeout(() => {
+        try {
+          if (process.platform === 'win32') child.kill('SIGKILL');
+          else process.kill(-child.pid, 'SIGKILL');
+        } catch (e) {}
+        complete();
+      }, 2000);
+      child.once('close', complete);
+      // Some macOS Chrome helpers retain their pipes after --dump-dom has finished.
+      // Stop only this test's isolated browser process group once the document arrives.
+      try {
+        if (process.platform === 'win32') child.kill();
+        else process.kill(-child.pid, 'SIGTERM');
+      } catch (e) {}
+    };
+    const timer = setTimeout(() => finish(new Error('Browser test timed out: ' + stderr)), 30000);
+    child.stdout.on('data', data => {
+      stdout += data;
+      if (stdout.includes('</html>')) finish();
+    });
+    child.stderr.on('data', data => { stderr += data; });
+    child.on('error', finish);
+    child.on('exit', () => { if (!done && !stdout) finish(new Error(stderr || 'Browser exited without output')); });
+  });
+  if (!result.stdout.includes('data-dial-test="PASS"')) {
+    const failure = result.stdout.match(/<pre id="dial-test-error">([\s\S]*?)<\/pre>/);
+    throw new Error(failure ? failure[1] : result.stderr || 'Browser tests did not complete');
+  }
+  console.log('PASS: JavaScript syntax; five-second refresh preserves draft/focus/selection; stale responses; remount; collapse; failed/successful/concurrent add.');
+} finally {
+  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+})().catch(error => { console.error(error); process.exitCode = 1; });
