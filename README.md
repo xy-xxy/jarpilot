@@ -1,521 +1,826 @@
-# JarPilot
+# 🛠️ JarPilot
 
-Java jar 服务的部署与运维平台，面向**无互联网的局域网**多机环境。每台目标机器装一个 Agent，浏览器打开控制端 Web 面板即可完成服务注册与启停、已有 JAR 登记与进程接管、jar 更新与回滚、配置文件在线编辑、前端静态资源发版、JDK 分发、反向代理（nginx / crest）管理、机器资源监控与操作审计。0.21.0 起，支持交接协议的 Agent 可在升级时保留业务进程，由新版继续监管。
+**离线局域网中的 Java 服务部署与运维平台**
 
-控制端和 Agent 都是单文件 Go 程序，无需安装 Go 或数据库客户端；运行 Java 服务仍需对应版本的 JDK，管理 Tomcat、nginx 或 crest 需准备对应程序。发布构建支持 **Windows 7**+/Linux/macOS；离线安装脚本提供 Windows 和 Linux 版本。
+📌 当前版本 **0.21.0** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
 
-## 架构
+在一台机器部署控制端，每台目标机器运行一个 Agent。通过浏览器即可管理 JAR、查看日志、分发文件、接管已有 Java 进程和升级程序，无需逐台登录操作。
 
+“离线”指运行环境不需要访问互联网，浏览器、控制端和 Agent 之间仍需具备相应的局域网连通性。JarPilot 本身不依赖外部数据库；运行 Java 服务需要准备 JDK，管理 Tomcat、nginx 或 crest 需要准备对应程序。
+
+## 🧭 文档导航
+
+| 开始使用 | 日常运维 | 管理与开发 |
+|---|---|---|
+| [功能与架构](#overview) | [服务配置与已有进程接管](#services) | [在线升级与版本兼容](#upgrades) |
+| [平台、文件与数据目录](#layout) | [JAR、文件和前端发布](#deployments) | [账号权限与安全](#security) |
+| [本机快速体验](#quickstart) | [JDK、Tomcat、反代与数据库](#extensions) | [CLI 与 API 速查](#commands) |
+| [安装为系统服务](#installation) | [日志、清空与审计](#logs) | [备份、恢复与迁移](#backup) |
+| [连接方式与 TLS](#connections) | [配置项参考](#configuration) | [故障排查](#troubleshooting) · [构建与测试](#development) |
+
+<a id="overview"></a>
+
+## ✨ 功能与架构
+
+| 模块 | 提供的功能 |
+|---|---|
+| 🖥️ 节点 | 在线状态、中文备注、搜索、机器资源、离线节点保留与移除 |
+| ☕ 服务 | 注册 JAR、批量启停、崩溃拉起、健康检查、启动顺序、每日定时重启 |
+| 🧩 已有服务 | 登记目标机器上的 JAR 文件，或按 PID 接管已经运行的 `java -jar` 进程 |
+| 📦 发布 | JAR 上传、批量分发、历史版本回滚、配置编辑、前端目录上传 |
+| 🧰 环境 | JDK 分发、多 JDK 选择、Tomcat 注册、nginx / crest 管理 |
+| 🗄️ 数据库 | Agent 本地连接 Redis、MySQL、Oracle，探活及执行查询/命令 |
+| 📝 日志 | 尾部查看、刷新、筛选、编码转换、下载、按文件清空、操作审计 |
+| 🔄 升级 | 控制端在线升级与启动失败回滚；新版 Agent 保留业务进程的交接升级 |
+| 🔐 访问控制 | 管理/只读密码、Agent Token、TLS、来源校验、路径边界和进程身份校验 |
+
+```text
+浏览器 ── HTTP / HTTPS ──▶ 控制端 jarpilot-server
+                              │
+                              ├─ 内嵌 Web 面板、API、上传暂存、节点记录、审计
+                              │
+                 控制连接二选一：
+                 反向：Agent ── WS / WSS ──▶ Server
+                 正向：Server ── TCP / TLS ──▶ Agent
+                              │
+                         目标机器 Agent
+                              ├─ Java 服务监管与进程接管
+                              ├─ 文件、JDK、反代管理
+                              └─ 本机数据库连接与日志
 ```
-┌── 控制端 jarpilot-server（局域网任一台机器，Web 面板内嵌于二进制）
-│     节点注册表(nodes.json) · 上传暂存(uploads/) · 操作审计(audit.log)
-└──┬─  控制通道两种方向（token 认证，断线自动重连）：
-│      · 反向（默认）：Agent 主动 WebSocket 连控制端（目标机器不开端口）——适合 agent 能访问控制端 IP
-│      · 正向（可选）：控制端按 IP 主动拨号连 Agent（TCP，可选 TLS）——无需 Agent 建立 WebSocket 回连
-┌──┴── 每台目标机器 jarpilot-agent（注册为系统服务：Windows 服务/systemd/launchd）
-│  · jar 服务托管：子进程方式启动/停止/崩溃拉起（指数退避）/开机自启
-│  · 健康检查：TCP/HTTP 每 15s；可配连续失败 N 次自动重启
-│  · 文件分发：正向节点复用 TCP 控制连接；反向节点使用 HTTP(S) 拉取；校验 SHA-256
-└  · 数据目录：services/ apps/ logs/ backups/(每服务留5份 JAR) jdk/ run/(进程身份与交接记录)
-```
 
-## 安装
+控制端和 Agent 是两个独立程序。一台机器可以同时运行两者，也可以只运行其中一个。服务路径、JDK 路径、PID 和数据库的 `127.0.0.1` 都以**所选 Agent 所在机器**为准。
 
-将对应操作系统和 CPU 架构的二进制放到固定位置。Windows 可命名为 `jarpilot-server.exe` / `jarpilot-agent.exe`；Linux/macOS 请保留发行文件名（如 `jarpilot-server-linux-amd64`）或使用 `jarpilot-server.bin` / `jarpilot-agent.bin`，并赋予执行权限。系统服务记录当前可执行文件路径，安装后不要随意移动。
+<a id="layout"></a>
 
-下面未写完整路径的 `jarpilot-server` / `jarpilot-agent` 指 PATH 中的命令入口；Unix 可以在另一个 PATH 目录（如 `/usr/local/bin`）建立指向上述真实程序的符号链接，或直接用真实程序完整路径替换命令名。不要在程序所在目录放置与默认数据目录同名的无后缀程序或符号链接。Windows 服务安装和管理请使用管理员终端，Unix 使用合适的服务账户及 `sudo`。
+## 📁 平台、文件与数据目录
 
-### 数据目录与网络
+### 选择正确的发布文件
 
-从 **0.21.0** 起，所有平台都默认把数据放在**真实可执行文件旁边的独立子目录**：控制端为 `jarpilot-server/`，Agent 为 `jarpilot-agent/`。目录根据解析符号链接后的真实程序位置确定，与启动命令所在的工作目录、快捷方式或符号链接位置无关。
+每个目标平台分别提供 `jarpilot-server` 和 `jarpilot-agent`：
 
-| 真实程序位置示例 | 默认数据目录 |
+| 操作系统 | 架构 | 文件后缀示例 |
+|---|---|---|
+| Windows 7 及以上 | amd64 / 386 | `jarpilot-agent-windows-amd64.exe` |
+| Linux | amd64 / arm64 | `jarpilot-server-linux-amd64` |
+| macOS | amd64 / arm64 | `jarpilot-server-darwin-arm64` |
+
+`amd64` 对应常见 x86 64 位机器，`386` 对应 Windows 32 位机器，`arm64` 对应 ARM 64 位机器。JDK 也需匹配业务要求、操作系统和架构；Agent 支持 Windows 7 不代表任意版本 JDK 都支持 Windows 7。
+
+Windows 可将程序改名为 `jarpilot-server.exe` / `jarpilot-agent.exe`。Linux/macOS 请保留平台发行文件名，或改名为 `jarpilot-server.bin` / `jarpilot-agent.bin`，并赋予执行权限。
+
+### 默认目录规则
+
+从 0.21.0 起，默认数据目录位于**解析符号链接后的真实可执行文件所在目录**：
+
+| 真实程序位置 | 默认数据目录 |
 |---|---|
 | `D:\JarPilot\jarpilot-server.exe` | `D:\JarPilot\jarpilot-server` |
 | `D:\JarPilot\jarpilot-agent.exe` | `D:\JarPilot\jarpilot-agent` |
-| `/opt/JarPilot/jarpilot-server-linux-amd64` | `/opt/JarPilot/jarpilot-server` |
-| `/opt/JarPilot/jarpilot-agent.bin` | `/opt/JarPilot/jarpilot-agent` |
-| `/Users/ops/JarPilot/jarpilot-server-darwin-arm64` | `/Users/ops/JarPilot/jarpilot-server` |
+| `/opt/JarPilot/jarpilot-server.bin` | `/opt/JarPilot/jarpilot-server` |
+| `/opt/JarPilot/jarpilot-agent-linux-amd64` | `/opt/JarPilot/jarpilot-agent` |
 
-目录选择优先级为：**显式 `--data-dir` → 环境变量 → 程序旁默认目录**。控制端环境变量为 `JARPILOT_SERVER_HOME`，Agent 为 `JARPILOT_HOME`。CLI 会将选中的目录转为绝对路径；如果传入相对路径，则以执行命令时的工作目录解析。安装系统服务时，绝对路径会写入服务启动参数，后续启动不会因工作目录变化而改用别处。
+目录选择顺序：**`--data-dir` → 环境变量 → 程序旁默认目录**。
 
-Linux/macOS 的真实程序若名为 `/opt/JarPilot/jarpilot-server`，就会与默认目录 `/opt/JarPilot/jarpilot-server` 冲突。程序会明确报错，不会自动改名或覆盖文件；请在安装前将程序命名为 `.bin`/发行文件名，或显式选择其他 `--data-dir`。程序目录需对运行账户可写，否则应指定可写的数据目录。
+- 控制端环境变量：`JARPILOT_SERVER_HOME`。
+- Agent 环境变量：`JARPILOT_HOME`。
+- CLI 将选中的目录转为绝对路径；显式传入的相对路径按当前工作目录解析。
+- 安装系统服务时会保存绝对 `--data-dir`；重启和在线升级继续使用该目录。
 
-**旧安装不会自动迁移。** 已安装服务中原有的 `--data-dir` 继续生效，在线升级也保留原数据目录；旧版使用的 `%ProgramData%`、`/opt/jarpilot`、`/usr/local/jarpilot` 等目录不会被移动或删除。管理旧安装时，`token`、`join`、`svc` 等命令也应显式传原来的 `--data-dir`，避免无参数 CLI 按新默认值创建另一套配置。需要迁移时，先备份并停止相应进程，再按新的绝对路径调整服务启动参数及配置中的应用/JDK路径。
+> 💡 Unix 下的无后缀程序 `jarpilot-server` 会与同级数据文件夹 `jarpilot-server/` 同名。请使用 `.bin` 或发行文件名。PATH 中的命令可以是在**另一个目录**建立的符号链接。
 
-同一个数据目录只允许一个 Agent 运行，通过 `.agent.lock` 文件锁防止重复接管。锁文件存在本身不代表进程仍在运行；若提示目录已被占用，应核实旧实例，不要删除锁文件或另开 Agent 绕过检查。
+旧服务和旧数据目录不会自动迁移。旧版注册的 `--data-dir` 继续有效；使用 CLI 管理旧安装时，也应显式传旧目录，避免意外初始化另一套配置。
 
-| 用途 | 连接方向 | 默认端口 |
-|---|---|---|
-| Web 面板与 API | 浏览器 → 控制端 | TCP 7700，可配置 HTTP 或 HTTPS |
-| 反向控制与文件下载 | Agent → 控制端 | 同一 HTTP(S) 端口；控制使用 WS/WSS |
-| 正向控制与文件传输 | 控制端 → Agent 建立连接 | 示例 TCP 7720，配置 `control_listen` 后才启用；文件复用此连接 |
-| 本机 CLI | CLI → 本机 Agent | `127.0.0.1:7717` |
-
-从 0.19.0 起，两端均为新版时，正向节点的控制命令和文件分发共用同一条 TCP 连接。只需允许控制端主动连接 Agent，无需再开放 Agent 到控制端的 HTTP 回连；浏览器仍需访问控制端 Web 服务。反向模式继续通过 HTTP(S) 拉取文件。项目没有内置 SSH 文件传输功能。
-
-### 控制端
-
-```bash
-jarpilot-server install         # 注册系统服务并初始化 server.yaml（需管理员/sudo）
-# 先编辑 server.yaml，设置 ui_password 和所需 TLS 配置
-jarpilot-server token           # 查看 Agent 接入令牌
-jarpilot-server start
-# 浏览器打开 http://<server-IP>:7700
-```
-
-调试可用 `jarpilot-server run` 前台运行。配置 `server.yaml` 位于数据目录下，修改后需重启控制端：
-
-```yaml
-listen_addr: 0.0.0.0:7700
-token: <agent 接入令牌，首次启动自动生成>
-ui_password: 管理密码        # 可选；设置后面板需登录，可执行全部操作
-viewer_password: 只读密码    # 可选；只能查看状态/日志，任何变更被拒（403）
-# 生产环境启用 HTTPS；Agent 使用 wss:// 连接，证书和私钥需同时配置
-tls_cert_file: /etc/jarpilot/server.crt
-tls_key_file: /etc/jarpilot/server.key
-# 反向节点下载文件时可选的 HTTP(S) 基址（代理或多网卡场景）
-public_url: https://jarpilot.example.com:7700
-# 浏览器 WebSocket 和 API 变更请求的来源校验；代理后可列出外部来源
-allowed_origins: [https://jarpilot.example.com]
-```
-
-连接安全：生产环境应使用 HTTPS/WSS，避免通过明文 HTTP/WS 传输管理密码、令牌和部署文件。Agent 配置 `tls_ca_file` 指向私有 CA 时会校验证书；未配置时使用系统 CA。正向 TCP 控制监听应仅绑定管理网卡并设置 `control_allow` 白名单，避免直接暴露到公网。正向连接也可以启用 TLS，配置方法见下文。
-
-### Windows 首次安装示例
-
-例如把对应平台的两个程序放入 `D:\JarPilot`。配置和日志会分别位于各自的数据目录中：
+### 目录结构
 
 ```text
 D:\JarPilot\
 ├─ jarpilot-server.exe
-├─ jarpilot-agent.exe
 ├─ jarpilot-server\
-│  ├─ server.yaml
-│  ├─ logs\
-│  └─ uploads\
+│  ├─ server.yaml               控制端配置与密码
+│  ├─ nodes.json                历史节点及备注
+│  ├─ dial_agents.json          面板添加的正向拨号地址
+│  ├─ uploads\                  上传暂存
+│  ├─ logs\                     运行日志、升级日志
+│  ├─ audit.log                 操作审计；可能有 audit.log.1
+│  └─ server-upgrade.json       控制端升级状态及恢复路径
+├─ jarpilot-agent.exe
 └─ jarpilot-agent\
-   ├─ agent.yaml
-   ├─ services\
-   ├─ apps\
-   ├─ backups\
-   └─ logs\
+   ├─ agent.yaml                Agent 配置
+   ├─ node_id                   节点身份
+   ├─ dbconns.yaml              数据库连接（配置后生成）
+   ├─ services\                 服务 YAML 定义
+   ├─ apps\                     面板默认部署目录
+   ├─ backups\                  各服务的 JAR 备份
+   ├─ jdk\                      分发的 JDK（按需创建）
+   ├─ logs\                     Agent、服务和升级日志
+   ├─ run\                      进程身份与升级交接记录
+   └─ .agent.lock               同数据目录单实例锁
 ```
 
-在控制端机器的**管理员命令提示符（cmd）**运行：
+程序和数据目录都应放在固定、可写的位置。系统服务记录安装时的程序路径，安装后不要直接移动二进制。
+
+<a id="quickstart"></a>
+
+## 🚀 本机快速体验
+
+下面以 Linux amd64 发布文件为例，不注册系统服务；macOS 替换为对应 `darwin-*` 文件。所有命令都从项目目录执行，使用两个终端。
+
+**终端一：初始化控制端。**
+
+```bash
+chmod +x ./dist/jarpilot-server-linux-amd64 ./dist/jarpilot-agent-linux-amd64
+./dist/jarpilot-server-linux-amd64 token --data-dir /tmp/jarpilot-demo-server
+```
+
+记录输出的 Token，编辑 `/tmp/jarpilot-demo-server/server.yaml`，把 `listen_addr` 改为 `127.0.0.1:7700`，保留生成的 Token，然后启动：
+
+```bash
+./dist/jarpilot-server-linux-amd64 run --data-dir /tmp/jarpilot-demo-server
+```
+
+**终端二：配置并运行 Agent。**
+
+```bash
+./dist/jarpilot-agent-linux-amd64 join ws://127.0.0.1:7700 \
+  --token '替换为上一步的Token' --data-dir /tmp/jarpilot-demo-agent
+
+./dist/jarpilot-agent-linux-amd64 run --data-dir /tmp/jarpilot-demo-agent
+```
+
+浏览器打开 [本机面板](http://127.0.0.1:7700)，确认左侧出现节点。首次安装不要求有 JDK；启动 JAR 之前再配置 JDK 即可。
+
+这组示例使用本机 HTTP。部署到其他机器时，按后文设置访问密码、连接方向及所需 TLS。
+
+<a id="installation"></a>
+
+## 📥 安装为系统服务
+
+安装只注册服务；先完成配置，再执行 `start`。Windows 使用管理员终端，Unix 使用有权限的账户或 `sudo`。控制端服务名为 `jarpilot-server`，Agent 服务名为 `jarpilot-agent`。
+
+### 🪟 Windows 手动安装
+
+将匹配架构的程序放到 `D:\JarPilot`。在控制端机器的管理员 **cmd** 中执行：
 
 ```bat
 "D:\JarPilot\jarpilot-server.exe" install --data-dir "D:\JarPilot\jarpilot-server"
-rem 编辑 D:\JarPilot\jarpilot-server\server.yaml，设置管理密码及所需 TLS 配置
+rem 编辑 D:\JarPilot\jarpilot-server\server.yaml，设置 ui_password 和所需 TLS 配置
 "D:\JarPilot\jarpilot-server.exe" token --data-dir "D:\JarPilot\jarpilot-server"
 "D:\JarPilot\jarpilot-server.exe" start --data-dir "D:\JarPilot\jarpilot-server"
 ```
 
-在目标机器的管理员 cmd 运行以下命令，并替换控制端地址、令牌和 CA 文件位置。只安装 Agent 时不需要复制控制端程序：
+在目标机器的管理员 cmd 中执行。下面假设控制端已启用 HTTPS，证书由 `server-ca.crt` 对应 CA 签发：
 
 ```bat
 "D:\JarPilot\jarpilot-agent.exe" install --data-dir "D:\JarPilot\jarpilot-agent"
-"D:\JarPilot\jarpilot-agent.exe" join wss://jarpilot.example.com:7700 --token "替换为接入令牌" --tls-ca-file "D:\JarPilot\server-ca.crt" --data-dir "D:\JarPilot\jarpilot-agent"
+"D:\JarPilot\jarpilot-agent.exe" join wss://jarpilot.example.com:7700 --token "替换为Token" --tls-ca-file "D:\JarPilot\server-ca.crt" --data-dir "D:\JarPilot\jarpilot-agent"
 "D:\JarPilot\jarpilot-agent.exe" start --data-dir "D:\JarPilot\jarpilot-agent"
 ```
 
-示例显式传递数据目录以方便核对；没有环境变量覆盖时，省略该参数会选择相同目录。系统已信任证书时可以省略 `--tls-ca-file`。安装只注册系统服务，配置完成后才执行 `start`。
+系统已信任该 CA 时可省略 `--tls-ca-file`；使用明文测试环境时地址改为 `ws://...` 并去掉 CA 参数。只安装 Agent 的机器无需放置控制端程序。
 
-### 最小可用配置
+### 🐧 Linux / 🍎 macOS 手动安装
 
-下面使用 Linux/macOS 的临时目录，在同一台机器上验证反向连接。它不安装系统服务，也不要求写入系统目录。先在一个终端初始化并启动控制端：
-
-```bash
-# 初始化配置并显示令牌；把令牌填入后续 join 命令
-jarpilot-server token --data-dir /tmp/jarpilot-demo-server
-# 编辑 /tmp/jarpilot-demo-server/server.yaml，将 listen_addr 改为 127.0.0.1:7700
-jarpilot-server run --data-dir /tmp/jarpilot-demo-server
-```
-
-另开一个终端：
+例如将程序固定放在 `/opt/JarPilot`，命名为 `.bin`。macOS 可换成 `/usr/local/JarPilot` 等固定位置：
 
 ```bash
-jarpilot-agent join ws://127.0.0.1:7700 --token '<上一步令牌>' --data-dir /tmp/jarpilot-demo-agent
-jarpilot-agent run --data-dir /tmp/jarpilot-demo-agent
+chmod +x /opt/JarPilot/jarpilot-server.bin /opt/JarPilot/jarpilot-agent.bin
+
+sudo /opt/JarPilot/jarpilot-server.bin install --data-dir /opt/JarPilot/jarpilot-server
+# 编辑 server.yaml，设置密码和 TLS
+sudo /opt/JarPilot/jarpilot-server.bin token --data-dir /opt/JarPilot/jarpilot-server
+sudo /opt/JarPilot/jarpilot-server.bin start --data-dir /opt/JarPilot/jarpilot-server
 ```
 
-浏览器打开 `http://127.0.0.1:7700` 查看节点。`join` 会创建数据目录并写入 `agent.yaml`；不需要提前手工建文件。跨机器部署时将回环地址替换为控制端可达地址，并设置管理密码和 HTTPS/WSS。
+目标机器安装 Agent：
 
-`agent.yaml` 的最小内容如下。`server_url` 可以写 `host:port`，程序会补成 `ws://host:port/ws/agent`；也接受 `http://` / `https://` 并转换为 WS/WSS。
+```bash
+sudo /opt/JarPilot/jarpilot-agent.bin install --data-dir /opt/JarPilot/jarpilot-agent
+sudo /opt/JarPilot/jarpilot-agent.bin join wss://jarpilot.example.com:7700 \
+  --token '替换为Token' --tls-ca-file /etc/jarpilot/server-ca.crt \
+  --data-dir /opt/JarPilot/jarpilot-agent
+sudo /opt/JarPilot/jarpilot-agent.bin start --data-dir /opt/JarPilot/jarpilot-agent
+```
+
+后文简写的 `jarpilot-server` / `jarpilot-agent` 代表 PATH 中的命令入口；也可以换成上述真实程序的完整路径。
+
+### 📦 Agent 离线安装包
+
+`dist/packages/` 提供 Windows amd64/386、Linux amd64/arm64 四个 Agent 安装包。解压后：
+
+1. 可在 `install.conf` 填写 `SERVER_URL` 和 `TOKEN`；留空时脚本会提示输入。
+2. 可把绿色 JDK 解压到包内 `jdk/`，确保直接存在 `jdk/bin/java` 或 `jdk\bin\java.exe`。
+3. Windows 右键 `install.bat`，以管理员身份运行；Linux 执行 `sudo ./install.sh`。
+
+| 平台 | 实际程序 | 数据目录 | 命令入口 |
+|---|---|---|---|
+| Windows | `C:\jarpilot\jarpilot-agent.exe` | `C:\jarpilot\jarpilot-agent` | 程序完整路径 |
+| Linux | `/opt/jarpilot/jarpilot-agent.bin` | `/opt/jarpilot/jarpilot-agent` | `/usr/local/bin/jarpilot-agent` 符号链接 |
+
+脚本用于首次安装，遇到已有服务、配置、冲突入口或 JDK 时会停止提示，不自动迁移旧数据。脚本支持地址、Token 和可选 JDK；私有 CA、纯正向连接及自定义目录建议按手动安装流程配置。
+
+控制端和 macOS 使用二进制手动安装；当前没有它们的离线安装脚本包。包内说明：[Linux](deploy/README-linux.txt)、[Windows](deploy/README-windows.txt)。
+
+### 🧹 卸载
+
+```bash
+jarpilot-agent uninstall --data-dir /实际Agent数据目录
+jarpilot-server uninstall --data-dir /实际Server数据目录
+```
+
+也可运行 Agent 包内的卸载脚本。卸载移除系统服务，保留程序和数据。**正常停止、重启或卸载 Agent 会停止受管业务**，与专用的“保留进程升级”不同。
+
+<a id="connections"></a>
+
+## 🔌 连接方式与 TLS
+
+### 选择连接方向
+
+| 对比 | 反向 WS/WSS | 正向 TCP/TLS |
+|---|---|---|
+| 谁建立连接 | Agent → Server | Server → Agent |
+| 适用网络 | Agent 能访问控制端 | 控制端能访问 Agent，Agent 无法主动回连 |
+| 控制端入口 | HTTP(S) 服务上的 `/ws/agent` | 面板“主动连接节点”或 `dial_agents` |
+| Agent 配置 | `server_url`、`token` | `control_listen`、`token`，建议 `control_allow` |
+| 文件传输 | Agent 经 HTTP(S) 下载 | 复用同一条 TCP 连接分块传输 |
+| TLS | WSS + HTTPS | Agent 证书 + 控制端 `dial_tls` |
+
+默认端口：控制端 `7700`；Agent 本机 API `127.0.0.1:7717`；正向监听端口由用户指定，文档用 `7720`。
+
+### 反向连接
 
 ```yaml
-server_url: ws://192.168.1.10:7700
-token: <server.yaml 中的 token>
+# agent.yaml
 node_name: order-01
+server_url: wss://jarpilot.example.com:7700
+token: "替换为控制端Token"
+tls_ca_file: /etc/jarpilot/server-ca.crt
 ```
 
-控制端日志写入 `logs/server.log`，Agent 日志写入 `logs/agent.log`。服务定义位于 Agent 数据目录的 `services/`，上传暂存位于控制端的 `uploads/`；控制端启动时清理上传遗留文件。启动日志不再输出接入令牌，使用 `jarpilot-server token` 查看；`install` 和 `token` 命令的终端输出包含令牌，请妥善保管。
-
-### 配置项参考
-
-控制端 `server.yaml`：
-
-| 配置项 | 说明 |
-|---|---|
-| `listen_addr` | Web/API 监听地址，默认 `0.0.0.0:7700`。只在本机使用时建议填 `127.0.0.1:7700`。 |
-| `public_url` | 反向节点 HTTP(S) 文件下载的可选基址，例如 `https://jarpilot.example.com:7700`；留空从 Agent 的 `server_url` 推导。可带代理路径前缀，不含账号、查询参数或片段。正向 TCP 文件分发不使用此项。 |
-| `token` | Agent 控制通道令牌。留空会自动生成；不要写进脚本仓库或聊天记录。 |
-| `ui_password` | 管理密码。设置后使用 HTTP Basic Auth 登录，用户名不参与角色判断。 |
-| `viewer_password` | 只读密码，只允许 GET 请求；变更请求返回 403。 |
-| `tls_cert_file` / `tls_key_file` | 同时设置后启用 HTTPS/WSS，最低协议版本为 TLS 1.2；只配置一项会导致控制端启动失败。 |
-| `allowed_origins` | 浏览器 WebSocket 与 API 变更请求的额外来源白名单。空值只接受同源浏览器来源；代理后填外部完整来源，例如 `https://console.example.com`，不含路径或末尾 `/`。 |
-| `dial_agents` | 正向连接地址列表，例如 `192.168.1.20:7720`。 |
-| `dial_tls` | 为正向连接启用 TLS；启用后 Agent 必须配置服务端证书。 |
-| `dial_tls_ca_file` | 正向 TLS 的 CA 文件。自签名证书必须填对应 CA；该项不能单独使用。 |
-
-Agent `agent.yaml`：
-
-| 配置项 | 说明 |
-|---|---|
-| `server_url` / `token` | 反向 WebSocket 地址和控制端令牌。使用 HTTPS 时把地址写成 `wss://...`。仅正向控制时 `server_url` 可留空，仍必须填写非空 `token`。 |
-| `node_name` | 面板显示的机器名，默认使用操作系统主机名。 |
-| `listen_addr` | Agent 本地 API 地址，默认 `127.0.0.1:7717`；除非有明确需求，不要绑定到 `0.0.0.0`。 |
-| `control_listen` | 开启正向控制监听，例如 `192.168.1.20:7720`；留空关闭。 |
-| `control_allow` | 正向连接来源白名单，支持单个 IP 和 CIDR，例如 `[192.168.1.10, 192.168.1.0/24]`。 |
-| `control_tls_cert_file` / `control_tls_key_file` | 正向 TLS 服务端证书和私钥；必须同时设置。 |
-| `tls_ca_file` | Agent 连接 HTTPS/WSS 控制端时使用的额外 CA；留空使用系统 CA。 |
-| `java_home` | 所有服务的默认 JDK；服务级 `java_home` 优先。 |
-| `nginx` | 反代配置对象：`type`（`nginx` / `crest`）、`bin`、`prefix`、`conf_dir`、`conf_file`，也可在面板中设置。 |
-
-`agent.yaml`、`server.yaml`、服务定义和 `dbconns.yaml` 可能包含令牌、数据库密码或环境变量。Unix 上保存和加载时会将文件权限设为 `0600`（仅属主可读写），包括旧版本已存在的 `0644` 文件；执行账户需要有修改文件权限的能力。Windows 的实际保护依赖目录 ACL，请把数据目录限制给运行账户和管理员。TLS 私钥由运维人员另外保护，程序不会替你设置私钥权限。
-
-### 正向连接与 TLS
-
-正向模式下，Agent 监听端口，控制端主动拨号。先在 Agent 上准备服务端证书，再在 `agent.yaml` 中配置：
+控制端启用 HTTPS/WSS：
 
 ```yaml
+# server.yaml，合并到现有配置中，保留原 token
+tls_cert_file: /etc/jarpilot/server.crt
+tls_key_file: /etc/jarpilot/server.key
+```
+
+HTTP/WS 环境使用 `ws://...`，不设置证书。Agent 的 `server_url` 也接受 `host:port`、`http://`、`https://`，会补齐 WS/WSS 地址及 `/ws/agent` 路径。
+
+### 正向连接
+
+目标 Agent：
+
+```yaml
+# agent.yaml
+node_name: order-01
+server_url: ""
+token: "替换为控制端Token"
 control_listen: 192.168.1.20:7720
-token: <与控制端一致的令牌>
-control_allow: [192.168.1.10]
+control_allow:
+  - 192.168.1.10
+```
+
+控制端：
+
+```yaml
+# server.yaml，保留原有其它配置
+dial_agents:
+  - 192.168.1.20:7720
+```
+
+也可在主页展开“主动连接节点”并添加地址。输入内容不会被页面周期刷新清空。Agent 端可通过 CLI 写入监听配置：
+
+```bash
+jarpilot-agent listen 192.168.1.20:7720 --token '替换为Token' \
+  --allow 192.168.1.10 --data-dir /实际Agent数据目录
+```
+
+`listen` 不会清空已有 `server_url`。希望只使用正向连接时，应手动清空该项并重启 Agent。`control_allow` 支持 IP 和 CIDR，空白名单表示不按来源 IP 限制，但仍需 Token。
+
+### 正向 TLS
+
+在上述正向配置中加入：
+
+```yaml
+# agent.yaml
 control_tls_cert_file: /etc/jarpilot/agent.crt
 control_tls_key_file: /etc/jarpilot/agent.key
 ```
 
-控制端配置：
-
 ```yaml
-dial_agents: [192.168.1.20:7720]
+# server.yaml
 dial_tls: true
 dial_tls_ca_file: /etc/jarpilot/agent-ca.crt
 ```
 
-正向 TLS 会校验证书链和地址主机名，不会在证书验证失败时退回明文。若使用 IP 连接，证书的 SAN 必须包含该 IP。`dial_tls` 对此控制端的所有正向拨号生效，不能逐节点混用明文和 TLS。`dial_tls_ca_file` 是控制端验证 Agent 证书的 CA；`tls_ca_file` 是 Agent 验证控制端 HTTPS/WSS 证书的 CA，两者用途不同。
+HTTPS/WSS 和正向 TLS 均要求 TLS 1.2 或更新协议，验证证书链和目标主机名，不在失败时退回明文。使用 IP 连接时，证书 SAN 必须包含该 IP。
 
-修改配置后重启两端；在 Agent 日志看到“控制端已连入（正向）”且面板显示节点在线后再执行操作。`jarpilot-agent listen ...` 只写监听地址、令牌和来源白名单，不提供 TLS 证书选项，纯正向部署请直接编辑上述 YAML。若原先配置了 `server_url`，`listen` 不会清空它；希望仅正向连接时需手动清空并重启。
+`dial_tls` 对该控制端的**所有正向拨号**生效，不能逐节点混用明文/TLS。证书路径修改后需重启对应程序。`tls_ca_file` 是 Agent 验证 Server 的 CA；`dial_tls_ca_file` 是 Server 验证 Agent 的 CA，二者用途不同。
 
-### 文件传输、HTTP 地址与版本兼容
+### 文件传输与反向代理
 
-**正向 TCP 模式（两端 0.19.0 或更新版本）**：Agent 上报控制连接文件传输能力，控制端为每个任务授权文件传输，Agent 通过现有 TCP 会话分块读取上传暂存文件，每块最多 256 KiB，并检查总大小与 SHA-256。JAR、普通文件/压缩目录、JDK、反代文件及单台/批量 Agent 升级均使用此链路。`server_url` 可留空，不需要 `public_url` 或 Agent → 控制端 HTTP 回连；开启正向 TLS 后，同一连接中的文件块也会加密。
+正向文件传输每块最多 256 KiB，按连接和任务授权，验证总大小和 SHA-256；无需 Agent → Server HTTP 回连。断线会使本次传输失败，不自动改用 HTTP，也不支持断点续传。
 
-传输中连接断开会使本次任务失败，不会退回 HTTP，也不提供断点续传。节点重新上线后需重新上传并检查部署结果。这里的“正向”指由控制端建立连接；TCP 会话本身仍支持双向传输。
+反向文件下载默认从 `server_url` 推导 HTTP(S) 基址，控制端可用以下配置覆盖：
 
-**反向 WS/WSS 模式**：文件继续由 Agent 通过 HTTP(S) 拉取。配置 `public_url` 时优先使用该地址；否则从 Agent 的 `server_url` 把 WS/WSS 转为 HTTP/HTTPS。地址不使用浏览器的 `Host` 或代理转发头。经过反向代理、多网卡或外部域名访问时，可把 `public_url` 设置为 Agent 实际可达的基址。
-
-若代理使用路径前缀，例如 `https://ops.example.com/jarpilot`，需把 `/jarpilot/api/files/...` 正确转发到控制端的 `/api/files/...`。HTTPS 证书必须匹配下载地址；私有 CA 配在 Agent 的 `tls_ca_file` 中。HTTP 下载携带接入 token 并拒绝重定向，请直接填写最终地址；仅配置 HTTP→HTTPS 跳转会使下载失败。
-
-**版本要求**：普通正向文件传输要求 Agent 具备 0.19.0 引入的 TCP 文件能力；旧正向节点不会自动改用 HTTP。Agent 自身在线升级另要求 0.21.0 的进程交接能力：旧 Agent 首次需在维护窗口更新到 0.21.0，不能把“支持 TCP 上传”当作“支持保留进程升级”。反向节点保留原 HTTP(S) 传输机制；如需使用 `public_url`，两端都应使用支持该字段的版本。
-
-### 面板登录、来源和权限
-
-- 未设置 `ui_password` 与 `viewer_password` 时面板免密，适合隔离的临时测试网；生产环境必须至少设置管理密码。
-- 管理密码和只读密码通过 HTTP Basic Auth 传输，必须配合 HTTPS 使用。用户名不参与授权判断，密码决定角色。
-- `allowed_origins` 同时用于浏览器 WebSocket 和 API 变更请求的来源校验，后者结合 `Origin`、`Referer`、`Sec-Fetch-Site` 拒绝跨站请求。普通 CLI 未发送这些浏览器头时仍可使用相应认证；Web API 使用 UI 密码，Agent 控制通道和文件下载使用 token。
-- 若仅设置 `viewer_password`，面板没有可用的管理身份；两种密码应不同。只读身份也不能读取审计记录，部分通过 POST 实现的读取操作同样不可用。
-- 修改、删除、上传、启动、停止、重启、数据库查询等操作会写入 `audit.log`；审计记录包含角色、来源 IP、请求路径和结果。
-- 普通控制端 API 请求体上限为 4 MiB；上传请求总大小上限为 2 GiB（含 multipart 开销）。暂存文件位于控制端 `uploads/`，请求处理结束后清理。磁盘需同时容纳暂存文件、解压结果和目标端备份。
-
-### 文件和压缩包操作规则
-
-服务文件的相对路径以服务工作目录（没有工作目录时为 JAR 所在目录）为根；`web:N` 作用域以 `web_dirs` 中从 0 开始的第 N 项为根。Web 目录和反代配置操作要求相对路径并拒绝含 `..` 的路径；服务根作用域保留显式绝对路径能力，便于管理员操作已有部署目录，因此管理权限相当于获得 Agent 运行账户可访问的文件操作能力。服务相对路径与压缩包成员还会检查符号链接是否越出根目录。相对路径使用 `/` 分隔；路径校验会拒绝 Windows 设备名、驱动器相对路径等危险名称。在线编辑限制为 1 MiB，较大的日志请使用日志尾部查看。
-
-JAR 更新流程是“下载并校验 SHA-256 → 停止正在运行的服务 → 复制旧 JAR 为备份 → 删除旧目标并重命名新文件 → 恢复原运行状态或按选项启动”。每个服务保留最近 5 份 JAR 备份。替换不是原子操作：删除之后的重命名失败可能使目标 JAR 暂时不存在，启动失败也不会自动恢复旧版。此时根据错误信息检查目标、临时文件和备份，再使用“历史版本”回滚或手工恢复；首次部署没有旧 JAR 可回滚。
-
-普通文件覆盖通常生成同名 `.bak`，目录压缩上传则直接解压覆盖同名文件，不逐个生成备份，也不保证失败时整目录恢复。需要完整回退时，发版前先备份目标目录。JDK 支持 zip/tar.gz，多版本分别命名；压缩包入口会检查相对路径，ZIP 中的符号链接会被跳过。
-
-### 目标机器（离线安装包，推荐）
-
-`VERSION=0.21.0 ./package.sh` 先编译再生成 `dist/packages/` 下 Windows amd64/386 和 Linux amd64/arm64 的 Agent 安装包；不会生成控制端安装包或 macOS 安装脚本。可预置控制端信息：`VERSION=0.21.0 SERVER_URL=ws://IP:7700 TOKEN=xx ./package.sh`。这种包包含令牌，应按敏感资料传递。将包完整解压到目标机器：
-
-1. （可选）编辑 `install.conf` 预填控制端地址与令牌
-2. （可选）把绿色版 JDK 解压进包内 `jdk/` 目录（安装时自动配置）
-3. Windows 右键 `install.bat` 管理员运行；Linux `sudo ./install.sh`
-
-包内 JDK 目录应直接包含 `jdk/bin/java`（Windows 为 `jdk\bin\java.exe`），不要再多套一层版本目录。0.21.0 安装脚本使用以下路径，并在每次 CLI 调用时显式传递对应数据目录：
-
-| 平台 | 真实程序 | 数据目录 | CLI 入口 |
-|---|---|---|---|
-| Linux | `/opt/jarpilot/jarpilot-agent.bin` | `/opt/jarpilot/jarpilot-agent` | `/usr/local/bin/jarpilot-agent` 符号链接 |
-| Windows | `C:\jarpilot\jarpilot-agent.exe` | `C:\jarpilot\jarpilot-agent` | 直接运行该 `.exe` |
-
-可选 JDK 复制到该数据目录的 `jdk/`，例如 Linux 的 `/opt/jarpilot/jarpilot-agent/jdk`、Windows 的 `C:\jarpilot\jarpilot-agent\jdk`。安装脚本面向首次安装；检测到已有服务、配置或会冲突的旧入口时会停止并提示处理，不会自动迁移旧数据或覆盖旧 JDK。已有安装优先采用对应升级流程；继续使用旧数据目录时显式传入原 `--data-dir`。
-
-网络和认证正确后，启动的机器会出现在面板。安装脚本只配置控制端地址、token 和可选 JDK；私有 CA、正向 TLS、自定义数据目录请使用手动安装流程，先配置再启动：`install` → `join wss://IP:7700 --token xx --tls-ca-file CA.pem [--java-home 目录]` → `start`。CA 和证书需提前复制到运行账户可读的固定位置。macOS 使用对应二进制手动安装为 launchd 服务。
-
-卸载使用 `jarpilot-agent uninstall` 或包内卸载脚本；它会停止受管服务并移除 Agent 系统服务，保留数据目录。`jarpilot-server uninstall` 同样保留控制端数据。
-
-## 面板功能
-
-**主页**（点左上角标题返回）：控制端所在机器的 CPU/内存/磁盘/运行时长（阈值变色计量条，采集频率可调默认 3s）+ 服务端信息，可打开**控制端日志**查看运行/升级日志；管理身份可使用**升级控制端**，并展开**操作记录**（谁、何时、从哪个 IP、做了什么、结果，支持关键字过滤；完整记录在 `audit.log`，10MB 轮转）；有 agent 版本不一致的在线机器时显示**批量升级 Agent** 卡片（勾选多台、一次上传、逐台下发，混合平台需分批）。
-
-**节点页**（左侧选机器；异常服务时节点名旁显示 ⚠）：
-
-- 机器信息栏：CPU/内存/磁盘计量条 + 系统运行时长（Windows/Linux 有 CPU%，采集频率可调）
-- **JDK 管理**：上传 zip/tar.gz 绿色版 JDK（自动剥顶层目录解压、多版本共存、同名替换即更新、被引用时拒删）
-- **导出/导入配置**：一键下载该机器全部服务定义（JSON）；在新机器"导入配置"批量恢复（同名覆盖），迁移闭环
-- **Agent 远程升级**：上传同平台、支持交接协议的新版 Agent，保存进程身份与运行状态，再重启 Agent 并接管仍在运行的原 PID。旧版 Agent 会提示首次迁移需维护；运行环境不能保证子进程存活时拒绝升级。详见“Agent 升级与业务进程交接”。
-- **添加已有服务**：可只登记目标机器已有的 JAR 文件，也可先读取 PID、确认身份后接管正在运行的 `java -jar` 进程；两种模式都不会在保存时另启一个业务进程。
-- 服务表格上方**全部启动 / 全部停止 / 全部重启**批量按钮（逐个执行、汇总结果）；表格可按服务名/状态/内存/时长/重启次数**点列头排序**；所有操作按钮带防双击保护
-- 节点中文名（✎）、离线节点保留与移除（✕）、服务状态刷新频率（右上角）
-
-**数据库连接**（节点页，配了才显示，每类可多条）：Redis / MySQL / Oracle 连接管理——添加连接、探活（连通/延迟/版本）、查询控制台（redis 命令行；mysql/oracle SQL，SELECT/SHOW 出表格、其它出影响行数）。**连接由该节点的 agent 本地发起**，只允许 localhost 访问的库也能连；驱动纯 Go 无 cgo。
-
-**Tomcat**（节点页"＋ 添加 Tomcat"）：填 CATALINA_HOME/JDK/端口/JVM 参数，一键生成用 catalina run 托管的受管服务，进服务列表后有全套启停/崩溃拉起/日志/健康检查；war 包经该服务"修改→前端文件"上传到 webapps。
-
-**服务列表**：状态/PID/**内存占用**/运行时长/重启次数/健康(含检查目标)/JAR/前端目录；启动·停止(确认)·重启(确认)·日志·修改·删除；按钮随状态置灰。**添加服务**：可直接上传 jar 与多个配置文件、下拉选择已上传 JDK、健康检查与自动重启策略（含"健康连续失败 N 次自动重启"）。
-
-**日志抽屉**：实时刷新（频率可选默认 3s，停在底部自动跟随）、行号、ERROR 红/WARN 黄、**关键字过滤高亮**、行数 200~3000、当前/轮转文件切换、编码自动识别（UTF-8/GBK 混排不乱码）、下载（带 BOM），管理员可确认后**清空日志**。抽屉可拖拽调宽。
-
-### 清空日志
-
-管理员打开对应日志抽屉，选择文件及当前/轮转版本，再点击“清空日志”并确认。支持范围如下：
-
-| 日志来源 | 清空范围 |
-|---|---|
-| 受管服务 | 当前 `<服务名>.log` 或轮转 `.log.1`；从服务文件列表打开的 `.log`、`.out`、`.err` 及其轮转日志也可清空。 |
-| Agent | `agent.log`、`agent-upgrade.log`，以及选中的 `.1` 轮转文件。 |
-| nginx / crest | 反向代理日志列表中选中的日志文件。 |
-| 控制端 | 主页“控制端日志”中的 `server.log`、`server-upgrade.log`，以及选中的 `.1` 轮转文件。 |
-| 操作审计 | 主页操作记录中的“清空审计记录”同时清空 `audit.log` 和 `audit.log.1`；随后仍会记录本次清空操作。 |
-
-**清空针对整个所选文件，不受关键字过滤、显示行数或当前滚动位置限制。** 历史内容无法恢复，需要保留时先下载或备份。操作在原文件上截断内容，不删除、重建文件，也不要求重启服务；运行进程已打开的文件句柄保留，之后仍可继续写日志，因此清空后马上出现新日志是正常现象。
-
-文件日志只清空所选文件，审计清空则固定包含当前与轮转记录。操作绑定日志抽屉打开时的节点及所选文件，切换主页面节点不会让原抽屉的请求改指另一台机器。清空请求均为管理员 POST，受浏览器来源校验和操作审计保护；viewer 没有清空权限。后端限制日志路径和文件类型，拒绝符号链接、多硬链接、非普通文件及日志范围外的目标，保护 JAR 和常见配置文件。
-
-**修改抽屉**（一个抽屉完成整套发版）：
-
-| 区块 | 能力 |
-|---|---|
-| 服务配置 | 中文名/JVM 参数/程序参数/JDK/健康检查/自启策略等，保存后重启生效 |
-| jar 包 | 上传新版自动「停 → 备份 → 换 → 起」；**可勾选同时部署到其它机器的同名服务**（逐台结果）；历史版本一键回滚 |
-| 文件（jar 同目录） | 上传/在线编辑(.bak)/重命名/删除；任意文件（含超 1MB 的 logback 滚动日志）可"查看"= tail 到日志抽屉（支持实时/过滤/编码） |
-| 前端文件 | 目录可多个、可在此添加/移除；**上传文件夹**（压缩上传=打包一次传输解压，或逐个上传）；整目录重命名（发版备份旧版）；文件列表可收起、可编辑/删除 |
-| 反向代理 | 就地编辑代理配置 → 检测 → 重载 |
-
-**反向代理**（服务列表独立一行，类型 nginx / crest）：路径设置（含程序本体上传，首次部署可整个 nginx 文件夹传上去）；配置目录文件列表/编辑/上传（支持文件夹与子目录）；检测(-t)/重载/版本，crest 另有运行状态。只执行配置好的程序的固定动作，不开放任意命令。
-
-## 添加已有 JAR 服务（0.21.0 起）
-
-管理员选择在线节点后点击**添加已有服务**。节点需上报已有服务能力；旧 Agent 会显示升级提示，viewer 无权读取进程或登记服务。
-
-| 方式 | 操作与结果 |
-|---|---|
-| 已有 JAR 文件（只登记） | 填写目标机器上已存在的 JAR 绝对路径、服务名、JDK、参数和工作目录，然后“只登记，不启动”。不上传文件、不查找或接管现存进程；日后点击启动才由 Agent 创建进程。即使勾选以后自动启动，本次保存也不会立即启动。 |
-| 接管运行中的 JAR | 填写 PID，点击“读取进程”，核对回填信息和实际环境后“确认接管并保存”。仅支持明确通过 `java/javaw -jar` 启动的进程，接管保留当前 PID，不重启或复制该进程。 |
-
-读取进程使用管理员 `POST /api/nodes/<id>/existing-service/inspect`，只查询元数据，返回 PID、进程身份、JAR、JDK、工作目录和参数；保存使用 `POST /api/nodes/<id>/existing-service`。提交时再次核验进程身份和真实 JAR 文件，PID 被复用、程序变化、无法读取完整信息或同一进程已由其他服务接管时会拒绝操作，需要重新读取确认。进程身份不只是一串 PID，因此不能把以前的查询结果长期复用。
-
-接管前需注意：
-
-- 环境变量不会从原进程自动完整复制，请按原启动方式核对并填写；JVM 参数和程序参数按每行一个参数编辑，参数内部空格保留。填入的 JDK、工作目录、环境与参数用于之后由 Agent 启动/重启，不会修改当前运行中的 JVM。
-- 接管不会更改原进程的 stdout/stderr 文件描述符，也不会把已有日志输出转移到 Agent 默认日志文件。请继续从原日志位置查看；若输出仍指向原控制台或启动器，该外部依赖仍存在。
-- Windows 通过系统接口及 PowerShell/WMI 读取命令行，通常无法取得原工作目录。使用相对 `-jar app.jar` 且工作目录无法核实时会拒绝接管，不能仅靠猜测填写目录绕过。使用绝对 JAR 路径时，也必须填写实际的绝对工作目录并核对配置。
-- 原 systemd/Windows 服务、脚本或其他守护程序可能仍认为该进程归它管理。交接前应安排好原管理器的自动拉起与停止行为，避免两边同时重启出第二个进程；不要为了取消旧管理器而直接杀掉待接管的业务。无法安全解除原管理关系时，应安排维护迁移。
-
-“只登记”不负责发现相同 JAR 是否已被外部脚本启动；若业务本来就在运行，应使用 PID 接管，或确认原进程已停止后再点击 Agent 的启动按钮。
-
-## Agent 升级与业务进程交接（0.21.0 起）
-
-通过节点“升级 Agent”或主页批量入口上传可信的同 OS/架构 Agent 二进制。**当前 Agent 与目标二进制都必须支持进程交接协议 1**；控制端检查节点能力，Agent 检查文件 SHA-256、Go 构建产品/平台和 `_agent-upgrade-probe` 返回的协议。不能通过这个流程降级到不支持交接的旧版。
-
-确认后，Agent 暂停监管变更并保存当前进程身份与状态，独立辅助程序等待旧 Agent 退出，再以同一个数据目录启动新版。仍存活的业务进程保持 PID 和既有日志输出，由新版验证身份后重新监管；本次升级前手动启动的服务即使 `auto_start=false` 也会继续被接管，手动停止的服务即使 `auto_start=true` 也不会因这次升级被额外拉起。服务正处于启动、退避或停止过程、身份无法核实、记录无法可靠保存时会拒绝升级，等待状态稳定后重试。
-
-这是 Agent 自升级专用交接。**普通 `jarpilot-agent stop`、`restart`、卸载及单服务停止/重启仍会停止相应业务**；修改 Agent 配置后执行的常规重启也不是保留进程升级。
-
-### 运行环境要求
-
-| 运行方式 | 保留业务的要求 |
-|---|---|
-| 直接运行正式 Agent 二进制 | 支持；新版由辅助进程脱离原控制台启动，使用原数据目录。Windows 还需满足下方 Job Object 检查。 |
-| Linux systemd 系统服务 | 需 root、`systemctl`、`systemd-run`，并确认当前 PID 属于 `jarpilot-agent.service`。必须生效 `KillMode=process`；现有服务单元未配置时会写入专用 `99-jarpilot-preserve-children.conf` drop-in、执行 `daemon-reload` 并重新核验，不能确认则拒绝升级，不退回停止 JAR 的旧流程。 |
-| macOS launchd 系统服务 | 需 root 和 `launchctl`，磁盘配置与当前已加载的 `system/jarpilot-agent` 都须启用 `AbandonProcessGroup=true`，且 PID 对应当前 Agent。旧配置不满足时拒绝升级；首次需在维护窗口停止业务、用新版重新注册/加载服务。仅编辑 plist 不会立即改变已加载配置。 |
-| Windows 标准系统服务 | 当前 Agent 不能受 Job Object 绑定；无法确认或检测到 Job Object 时拒绝升级，避免父进程退出牵连业务。使用标准 SCM 服务并具备启动服务和替换文件权限。 |
-
-不支持的系统服务管理方式、非 root 的 systemd/launchd 用户服务，以及无法确认子进程存活条件的环境，应使用维护升级。独立 helper 不会停止业务进程；系统服务模式下 Linux 使用独立 systemd 任务、macOS 使用独立 launchd 任务，Windows 使用独立进程组。
-
-### 首次迁移、运行记录与故障处理
-
-**旧 Agent 首次升级到 0.21.0 需要维护迁移，不能承诺首次无停机。** 旧版本没有完整进程记录和交接能力，新控制端会拒绝其单台/批量在线升级。先备份配置与数据，按原方式停止旧 Agent，在目标机替换匹配平台的二进制，保留原 `--data-dir`，核对系统服务保护配置后启动；若要纳入原本由其他方式启动的 JAR，再使用“添加已有服务”。此后才可使用保留进程升级。
-
-`run/<服务名>.json` 保存本机 PID、启动身份等运行记录，`run/.agent-handoff.json` 保存本次交接清单。它们用于**同一机器上的恢复**，不是可移植的服务定义，不能随配置导出克隆到另一台机器。恢复时发现记录损坏、身份不匹配或 PID 被复用，会阻止接管和重复启动。不要删除 `run/` 记录后直接点击启动，也不要通过删除 `.agent.lock` 绕过实例保护；先核实真实 PID、JAR 与运行状态，再处理恢复记录。
-
-升级 helper 日志位于 `logs/agent-upgrade.log`，Agent 本身日志为 `logs/agent.log`；旧二进制保留在 `<Agent程序路径>.old-<任务ID>`。辅助程序启动失败时会尝试恢复旧程序与监管，不会通过停止业务来兜底。新版 Agent 自身无法启动时，业务可能仍在运行但暂时失去监管，应核实实际进程、查看日志和旧版备份，再恢复具备交接能力的 Agent 与原数据目录。不要把“升级已受理”“原 PID 还在”或“节点重新上线”当作业务健康保证；最终还需检查版本、服务状态、日志和健康检查。
-
-## 控制端在线升级（0.20.0 起）
-
-管理员在主页的控制端信息区点击**升级控制端**，选择匹配当前控制端操作系统和 CPU 架构的 `jarpilot-server` 原始二进制，再确认升级。例如 Linux amd64 控制端上传 `dist/jarpilot-server-linux-amd64`；Windows 上传对应 `.exe`。不要选择 Agent 二进制、zip 或 tar.gz 安装包。文件由浏览器上传到当前控制端，不需要控制端访问互联网或在线下载站点。
-
-开始前保存页面中尚未提交的配置，等正在执行的部署/上传任务结束，并备份控制端数据。控制端会检查文件的 Go 构建信息、产品路径、OS/架构、`--version`、升级探针协议（`_upgrade-probe` 协议 1）以及复制时的大小和 SHA-256，再由辅助进程完成替换。校验可发现文件损坏、平台或程序选错，不能代替发行签名验证，请使用可信构建。
-
-上传完成后显示“已受理”只表示升级任务已创建，HTTP `202` **不代表升级成功**。面板按本次任务 ID 查询状态，控制端重启期间会短暂无法连接；新版成功监听 HTTP/TLS 并通过就绪确认后，页面才显示成功并自动刷新。等待超过 2 分钟只表示尚未确认结果，应刷新检查状态或查看日志，不要反复提交同一升级。一次只允许一个控制端升级任务。
-
-**此次仅重启控制端**：Agent 及其正在运行的业务服务继续运行，控制连接会断开并自动重连；正在进行的管理操作或文件传输可能失败，需上线后检查结果。控制端沿用原数据目录和配置，不需要重新加入节点。即使升级到 0.21.0 改变了新安装的默认目录，在线升级仍使用原 `DataDir`，不会迁移到二进制旁边。
-
-### 支持的运行方式与首次升级
-
-| 当前控制端运行方式 | 在线升级要求 |
-|---|---|
-| 直接执行已构建的 `jarpilot-server run` | 支持；运行账户需能写二进制所在目录和数据目录。升级后新版由辅助进程在后台启动，原前台命令结束，不再依附原控制台会话，保留数据目录与工作目录（包括相对路径证书的解析位置）。 |
-| Windows 系统服务 | 支持；服务运行账户需具有停止/启动服务及替换程序的权限。 |
-| Linux systemd 服务 | 支持 root 运行的系统服务；需要可用的 `systemd-run` 和 `systemctl`。辅助进程在独立服务中运行，不支持 systemd 用户服务。 |
-| macOS launchd 服务 | 支持 root 运行的系统服务；需要可用的 `launchctl`，不支持用户级 LaunchAgent。 |
-| `go run` 临时程序或其他未支持的服务管理方式 | 不支持；页面会显示原因。先部署正式二进制或使用手动升级。 |
-
-这里的系统服务指通过 `jarpilot-server install` 注册的 `jarpilot-server` 服务；使用自定义服务名或其它进程管理器时，请采用对应管理器的手动升级流程。
-
-0.19.0 及更旧控制端没有这个入口，**首次需手动升级到 0.20.0 或更新版本（当前为 0.21.0）**：停止控制端、保留并备份数据目录、用匹配平台的新二进制覆盖原程序位置，再以原系统服务或显式指定原 `--data-dir` 启动；不必卸载/重装服务，也不需重启 Agent。不要让原本依赖旧默认目录的前台进程直接省略 `--data-dir`，否则会按新版规则选择另一目录。之后可通过面板上传支持升级协议的 0.20.0 或更新构建。缺少该协议的旧版本不能作为在线升级目标，因此不能用这个入口降级到 0.19.0。
-
-### 升级状态、备份与失败恢复
-
-- 私有升级记录位于控制端数据目录的 `server-upgrade.json`，包含任务状态及程序、暂存、备份路径；升级日志为 `logs/server-upgrade.log`，日常启动错误还可查看 `logs/server.log`。
-- 新文件和辅助程序暂存在当前二进制所在目录。旧二进制备份名为 `<当前二进制路径>.old-<32 位十六进制任务 ID>`，例如 `/opt/bin/jarpilot-server.old-...`；成功升级后保留旧版供恢复。它不在 Agent 的 `backups/` 中，也不替代配置备份。
-- 新版无法完成启动/就绪确认时，辅助进程会尝试恢复旧二进制并重新启动；面板区分“已回滚”和“升级失败”。**二进制回滚不保证撤销新版可能做过的数据或配置迁移**。
-- 若自动恢复仍失败，先查看升级记录与日志，确认辅助进程已结束，停止控制端服务或对应前台进程。按记录中的 `target` / `backup` 路径恢复保留的旧程序，并使用原数据目录重新启动。若记录为“已回滚”，先确认正式路径已恢复，不要盲目再次覆盖。数据恢复使用升级前的备份。
-
-管理员也可通过 `GET /api/server/upgrade/status` 查询结果；`POST /api/server/upgrade` 接收 multipart 字段 `file`。两者沿用控制端认证，升级 POST 受浏览器来源校验与审计保护，viewer 无权操作或查询。状态响应不公开内部二进制路径。日志、私有记录和旧版备份应由运维账户管理。
-
-## Agent CLI（目标机器本地）
-
-```
-jarpilot-agent install|uninstall|start|stop|restart|status   # 自身系统服务
-jarpilot-agent join <ws://IP:7700> --token xx [--java-home 目录] [--control-listen 0.0.0.0:7720]
-                 [--tls-ca-file CA.pem] [--control-tls-cert-file cert.pem --control-tls-key-file key.pem]
-jarpilot-agent listen <192.168.1.20:7720> --token xx --allow 192.168.1.10
-jarpilot-agent svc add <名称> --jar <路径> [--label 中文名] [--jvm-opts "..."] [--args "..."]
-                 [--env K=V] [--check 8080|http://...] [--max-retries N] [--start]
-jarpilot-agent svc list
-jarpilot-agent svc status|start|stop|restart|rm <名称>
-jarpilot-agent svc logs <名称> [-n 行数]
-jarpilot-agent svc apply -f spec.yaml
+```yaml
+public_url: https://ops.example.com/jarpilot
+allowed_origins:
+  - https://ops.example.com
 ```
 
-常用命令示例：
+`public_url` 必须是 Agent 可达的最终地址，不含账号、查询参数或片段。若带 `/jarpilot` 前缀，代理需将文件请求正确转发到控制端 `/api/files/...`。HTTP 文件下载拒绝重定向，不能只依赖 HTTP → HTTPS 跳转。
 
-```bash
-# 写入连接参数，然后安装并启动系统服务（安装/启动需管理员权限）
-jarpilot-agent join wss://192.168.1.10:7700 --token '<控制端令牌>' --tls-ca-file /etc/jarpilot/ca.crt
-jarpilot-agent install
-jarpilot-agent start
+TLS 在代理上终止时，将外部浏览器来源加入 `allowed_origins`。这不是启用跨域 API 的 CORS 配置；它用于 WebSocket 和变更请求的来源校验。代理还需正确转发 WebSocket、上传请求，并允许足够的上传大小和处理时间。
 
-# 添加一个受管 JAR 服务
-jarpilot-agent svc add order-api --jar /opt/apps/order-api.jar \
-  --java-home /opt/jdk17 --check http://127.0.0.1:8080/health --start
+<a id="configuration"></a>
 
-# 查看服务日志和当前状态
-jarpilot-agent svc logs order-api -n 200
-jarpilot-agent svc status order-api
+## ⚙️ 配置项参考
 
-# 使用 YAML 精确指定参数数组（尤其是单个参数内部含空格的情况）
-jarpilot-agent svc apply -f /opt/apps/specs/order-api.yaml
-jarpilot-agent svc restart order-api
-```
+配置中涉及的路径位于**配置所属机器**。`server.yaml`、`agent.yaml` 的手工修改通常需要重启对应程序；面板保存的服务定义主要影响下一次业务启动。
 
-`join` 会把控制端地址、令牌和可选 TLS CA 写入 `agent.yaml`；令牌中包含 shell 特殊字符时请使用引号。运行中的 Agent 不会自动重载该文件，需执行 `restart`。`listen` 不会自动添加控制端拨号地址；仍需在 `server.yaml` 的 `dial_agents` 中配置，或在面板的“主动连接节点”卡片添加。`svc` 命令通过本机 API 执行，因此 Agent 必须已经运行；服务定义修改在下次启动/重启时生效。
+### Server：`server.yaml`
 
-Agent 本地 API 供 CLI 和调试使用，默认只监听 `127.0.0.1:7717`。配置非空 `token` 后，本地 API 要求请求携带匹配的 `X-JarPilot-Token`；新版 CLI 会从 `agent.yaml` 自动读取并发送，无需手工添加。未配置 token 时只接受回环来源，且 HTTP `Host` 必须为 `localhost` 或回环 IP，保留本机独立运行方式。
-
-本地 API 拒绝带 `Origin`、`Referer` 或 `Sec-Fetch-Site` 浏览器请求头的请求，不用于直接给网页调用。应保持回环监听；这条本地 API 是 HTTP，token 认证不会为其提供加密。控制端的 UI 密码不用于本地 API。
-
-### HTTP API 速查
-
-控制端 Web API 默认在 `http(s)://<listen_addr>` 提供。设置密码后，示例中的请求需要附带 Basic Auth：
-
-```bash
-curl --cacert /etc/jarpilot/server-ca.crt -u 'admin:<ui_password>' 'https://jarpilot.example.com:7700/api/nodes'
-curl --cacert /etc/jarpilot/server-ca.crt -u 'admin:<ui_password>' -X POST 'https://jarpilot.example.com:7700/api/nodes/<node-id>/services/<name>/start'
-curl --cacert /etc/jarpilot/server-ca.crt -u 'viewer:<viewer_password>' 'https://jarpilot.example.com:7700/api/nodes/<node-id>/services'
-```
-
-将 URL 中的节点 ID、服务名、域名和密码占位符替换为实际值；服务证书必须匹配 URL 的主机名。使用系统已信任的 CA 时可省略 `--cacert`。只读账号可以读取节点、服务和日志，但不能上传文件、修改配置、执行数据库查询或启停服务。Agent 拉取控制端暂存文件使用独立的 `X-JarPilot-Token` 请求头，不使用 UI 密码。
-
-### 排障顺序
-
-1. **节点不在线**：核对 `agent.yaml` 的 `server_url`、token 与 `jarpilot-server token` 输出，使用实际服务的 `--data-dir`。日志可查看连接或认证失败，但不会打印 token。HTTPS/WSS 场景检查证书 SAN、CA 文件和系统时间。
-2. **正向连接失败**：确认 Agent 的 `control_listen` 绑定了控制端可达的管理网卡，防火墙放行端口，`control_allow` 包含控制端 IP；启用 TLS 时确认两端的 TLS 配置成对出现。
-3. **节点在线但上传失败**：正向模式先确认两端为 0.19.0 或更新版本、Agent 支持 TCP 文件能力，并检查控制连接是否中断；重连后需重新上传。反向模式检查 Agent 能否访问 `public_url` 或 `server_url` 对应的 HTTP(S) 地址，以及 CA、证书 SAN、端口；HTTP 301/302 表示应填写跳转后的最终地址。两种模式都应检查控制端 `uploads/` 与目标磁盘空间、SHA-256 校验、备份/替换/启动错误。
-4. **服务启动后反复重启**：先执行 `svc logs` 查看真实启动错误，再检查 `java_home`、`workdir`、环境变量、健康检查目标和 `restart_after_fails`。
-5. **面板返回 401/403**：401 表示没有提供正确的 Basic Auth；403 通常表示使用了只读密码执行变更，或浏览器来源不在 `allowed_origins`。
-6. **Agent 升级或恢复被拒绝**：查看节点能力、系统服务保护配置和 `logs/agent-upgrade.log` / `logs/agent.log`。涉及 PID 或 `run/` 记录错误时先核实业务仍在哪个进程运行，不要删除记录后盲目重启。
-
-### 数据备份与迁移
-
-停止两端后做一致性备份；停止 Agent 会停止该机的受管服务，请安排维护窗口。至少保留以下内容：
-
-| 位置 | 应备份的内容 |
+| 字段 | 默认/含义 |
 |---|---|
-| 控制端数据目录 | `server.yaml`、`nodes.json`、`dial_agents.json`、`audit.log` 及轮转记录；按需保留 `logs/` 和 `server-upgrade.json` 升级记录。`uploads/` 是可清理的暂存区。 |
-| Agent 数据目录 | `agent.yaml`、`node_id`、`dbconns.yaml`、`services/`、`apps/`、`backups/`、`jdk/`；按需保留 `logs/`。 |
-| 数据目录之外 | 服务定义指向的 JAR、工作目录、配置文件、`web_dirs`、外部 JDK、Tomcat/反代程序与配置，以及 TLS 证书/私钥和 CA 文件。 |
+| `listen_addr` | `0.0.0.0:7700`；Web、API、反向 WS 和文件下载入口 |
+| `token` | 首次为空时自动生成；Agent 接入及反向文件下载的共享令牌 |
+| `ui_password` | 管理密码；与只读密码都为空时面板免密 |
+| `viewer_password` | 只读密码；不能执行变更、查询审计或控制端升级状态 |
+| `tls_cert_file` / `tls_key_file` | 同时配置启用 HTTPS/WSS |
+| `public_url` | 反向文件下载可选基址；正向 TCP 文件传输不使用 |
+| `allowed_origins` | 额外可信浏览器来源，完整来源不带路径/尾部 `/` |
+| `dial_agents` | 预置的正向拨号 `host:port` 列表 |
+| `dial_tls` | 正向拨号统一使用 TLS，默认关闭 |
+| `dial_tls_ca_file` | 额外 CA 文件；需要同时启用 `dial_tls` |
 
-导出/导入配置只迁移服务定义 JSON，不包含应用文件、JDK、数据库连接或证书。新机器需要另行复制这些文件并调整绝对路径、运行账户权限及端口。恢复同一节点时保留 `node_id`；克隆为独立新节点时不要复制 `node_id`，让新 Agent 生成唯一 ID，避免两个进程争用同一节点身份。
+查看 Token：`jarpilot-server token --data-dir /实际Server数据目录`。日常启动日志不输出 Token；安装和 `token` 命令的终端输出会包含 Token。
 
-`run/` 和 `.agent.lock` 是本机运行恢复资料，不属于跨机器迁移内容。对仍有业务 PID 存活的原机器做恢复时，应保留并核验对应运行记录；不要用旧备份中的 PID 记录覆盖当前状态，也不要把这些记录移到新机器让 Agent 尝试接管。
+### Agent：`agent.yaml`
 
-JAR 的 5 份历史版本不是完整灾备；数据库数据需使用对应数据库的备份工具。备份中可能包含 token、数据库密码、服务环境变量和私钥，需限制访问并保留安全副本。恢复后先检查配置与证书，再启动 Agent，验证节点上线、服务日志、健康检查和文件分发。
+| 字段 | 默认/含义 |
+|---|---|
+| `node_name` | 默认机器主机名 |
+| `listen_addr` | 本机 API 默认 `127.0.0.1:7717` |
+| `server_url` | 反向控制端地址；纯正向可留空 |
+| `token` | 与控制端一致；连接控制端或开放正向控制时应非空 |
+| `control_listen` | 正向控制监听地址；空则关闭 |
+| `control_allow` | 正向来源 IP/CIDR 白名单 |
+| `control_tls_cert_file` / `control_tls_key_file` | 正向监听的 TLS 证书和私钥，必须成对 |
+| `tls_ca_file` | 连接 HTTPS/WSS 控制端时的额外 CA，空则用系统 CA |
+| `java_home` | Agent 默认 JDK，可由服务级设置覆盖 |
+| `nginx` | 反代对象：`type`、`bin`、`prefix`、`conf_dir`、`conf_file` |
 
-服务定义 yaml（`services/<名称>.yaml`，`exec` 字段可托管任意非 jar 进程，如把 crest 注册为受管服务）：
+JDK 查找顺序：**服务 `java_home` → Agent `java_home` → `JAVA_HOME` → PATH 中的 java**。
+
+<a id="services"></a>
+
+## ☕ 服务配置与已有进程接管
+
+### 添加和管理受管服务
+
+节点页“添加服务”支持上传新 JAR，也能填写已有 JAR 路径。可以选择只添加或添加并启动。服务名仅允许字母、数字、`_`、`.`、`-`，并以字母或数字开头；中文名称填写在备注中。
+
+服务表展示状态、PID、内存、运行时长、重启次数、健康检查和部署路径，支持排序、筛选、批量启停。删除服务会先停止进程，保留日志；不是“不停机解除接管”。
+
+| 状态 | 含义 |
+|---|---|
+| `stopped` | 已停止 |
+| `starting` | 正在启动 |
+| `running` | 业务进程运行中；不等同于健康检查一定成功 |
+| `backoff` | 进程退出后等待再次启动 |
+| `failed` | 无重启策略或达到失败次数限制 |
+
+### 完整服务定义示例
+
+服务定义保存在 Agent 的 `services/<名称>.yaml`：
 
 ```yaml
 name: order-api
 label: 订单服务
-jar: D:\apps\order-api.jar
-java_home: D:\JarPilot\jarpilot-agent\jdk\jdk8 # 留空: agent 默认 → JAVA_HOME → PATH
-workdir: D:\apps                              # 省略时使用 JAR 所在目录
+jar: /opt/apps/order/order-api.jar
+java_home: /opt/jdk17
+workdir: /opt/apps/order
 jvm_opts: ["-Xms256m", "-Xmx1g"]
 args: ["--spring.profiles.active=prod"]
-env: { TZ: Asia/Shanghai }
-web_dirs: [D:\web\order-ui\dist]               # 前端目录（可多个）
+env:
+  TZ: Asia/Shanghai
+web_dirs:
+  - /opt/web/order-ui/dist
 auto_start: true
-restart: { enabled: true, max_retries: 10, backoff_seconds: 3 }   # 稳定运行5分钟后计数清零
-start_order: 1               # 自动启动顺序（小的先），start_delay_seconds: 10 = 启动后等10秒再起下一个
-daily_restart: "03:30"       # 每天 03:30 自动重启（留空关闭）
+start_order: 1
+start_delay_seconds: 10
+daily_restart: "03:30"
+restart:
+  enabled: true
+  max_retries: 10
+  backoff_seconds: 3
 health_check:
-  type: tcp            # tcp | http
-  target: "8080"       # 端口或完整 URL
+  type: http
+  target: http://127.0.0.1:8080/actuator/health
+  timeout_seconds: 3
   startup_grace_seconds: 15
-  restart_after_fails: 3   # 健康连续失败 3 次自动重启；0=关闭
+  restart_after_fails: 3
 ```
 
-## 构建 / 测试 / 发布
+Windows 路径示例：`jar: 'D:\apps\order-api.jar'`、`java_home: 'D:\jdk17'`。JAR 和前端目录应填写绝对路径。`exec: [程序, 参数...]` 可以替代 `java -jar` 托管其它程序，只有可信管理员应使用。
 
-必须用 **Go 1.20.x**（Go ≥1.21 产物不支持 Windows 7）；代码保持 Go 1.20 语言兼容：
+- `auto_start` 决定普通 Agent 启动时是否自动拉起；不代表每次保存后立即启动。
+- `start_order` 越小越先启动；`start_delay_seconds` 是启动后的等待，不是依赖健康就绪检查。
+- `daily_restart` 按 Agent 本机时间触发。
+- 健康检查支持 TCP 和 HTTP，正常检查间隔约 15 秒；`restart_after_fails: 0` 关闭健康失败自动重启。
+- `max_retries: 0` 表示不限重试；稳定运行后会重置连续失败计数。
+
+### 🧩 添加已有服务：登记文件
+
+节点页点击“添加已有服务”，选择已有 JAR 文件：
+
+1. 填目标机上的绝对 JAR 路径和唯一服务名。
+2. 核对 JDK、工作目录、JVM 参数、应用参数与环境变量。
+3. 保存后状态为 `stopped`，不会自动启动；需要时再点“启动”。
+
+该入口默认不开启自动启动和崩溃重启。即使勾选开机自启，本次“登记”操作也不会启动程序。若 JAR 已在运行，应使用下一种模式，避免重复启动。
+
+### 🔗 添加已有服务：接管运行进程
+
+1. 选择运行中 JAR，输入目标机 PID，点击“读取进程”。
+2. Agent 核对真实 Java/Javaw 程序、启动身份和启动器的 `-jar` 参数。
+3. 核对读取到的 JAR、工作目录、JDK 和参数；补齐需要的环境变量。
+4. 确认接管。保存时再次校验身份与 JAR 文件，避免 PID 复用或对象变化。
+
+接管保留当前 PID 和原有日志输出，不会重启业务或把原 stdout/stderr 重定向到 Agent 日志。原进程不是使用明确 `-jar` 启动、权限不足或无法核实时，会拒绝接管。
+
+已有服务表单的 JVM/应用参数按**每行一个参数**填写，包含空格的参数无需拆开。原环境变量不会完整自动恢复，需要核对；下次通过 Agent 启动时使用保存的配置。
+
+Windows 无法读取原进程工作目录时，需要填写实际绝对工作目录；原始 `-jar` 是相对路径且无法核实目录时，不能接管。外部进程的停止不会假定其进程组由 Agent 创建，避免连带终止原 shell。
+
+> 🔎 若原程序还有系统服务、守护程序或定时脚本负责自动拉起，请先协调原管理机制，避免两个管理器重复启动。停用外部管理器时也要确认它是否会同时停止业务进程。
+
+<a id="deployments"></a>
+
+## 📦 JAR、文件和前端发布
+
+### JAR 更新与回滚
+
+在服务“修改”抽屉上传新 JAR，可勾选其它节点的同名服务进行批量分发。每个节点分别报告结果，不是跨节点事务。
+
+```text
+接收文件 → 校验 SHA-256 → 停止原运行服务 → 备份旧 JAR
+         → 替换 JAR → 原先运行则恢复启动，或按启动选项启动
+```
+
+每个服务保留最近 5 份 JAR 备份。历史版本回滚会备份当前 JAR、恢复选中版本，随后启动服务；原先停止的服务也会被启动。
+
+替换采用删除旧目标再重命名，**不是原子事务**。替换或启动失败时不会自动完成业务回滚；检查错误、临时文件、备份和业务状态后，选择历史版本或手工恢复。首次部署没有旧 JAR 备份。
+
+### 配置文件与前端目录
+
+| 操作 | 行为 |
+|---|---|
+| 单文件上传/在线编辑 | 通常先生成同名 `.bak`，再覆盖 |
+| 前端文件夹上传 | 可在浏览器打包 ZIP 后解压，也可逐文件上传 |
+| 压缩目录上传 | 覆盖同名文件，不逐个创建 `.bak`，不保证失败时恢复整个目录 |
+| 重命名前端目录 | 可将 `dist` 改为备份名；服务定义中的目录配置不会自动修改 |
+| 查看大文件 | 日志抽屉读取尾部；在线读取编辑限制为 1 MiB |
+
+服务文件相对路径以 `workdir` 为根，未配置则用 JAR 所在目录。`web:0`、`web:1` 对应 `web_dirs` 的第 1、2 个目录。相对路径使用 `/`，拒绝路径穿越、危险设备名及越界符号链接；Web 和反代文件接口限定在配置的操作目录内。
+
+服务根作用域保留管理员显式绝对路径读写能力，因此管理权限不是仅限于一个应用目录的沙箱。发布前端或配置前，需要完整恢复能力时请自行备份目标目录。
+
+<a id="extensions"></a>
+
+## 🧰 JDK、Tomcat、反代与数据库
+
+### ☕ JDK 管理
+
+节点页上传绿色 JDK 的 `.zip`、`.tar.gz` 或 `.tgz`，填写名称，如 `jdk8`、`jdk17`。程序会剥离共同顶层目录，并安装到 Agent 数据目录 `jdk/<名称>/`。
+
+服务可在面板选择已安装 JDK，也可填写机器上现成的 JDK 路径。删除被 Agent 默认配置或服务 `java_home` 引用的 JDK 会被拒绝。**同名安装会替换原目录，不同于受保护的删除操作**；更新正在使用的 JDK 前，应先停止相关业务或用新名称安装并切换。
+
+### 🐈 Tomcat
+
+“添加 Tomcat”填写目标机上的 `CATALINA_HOME`、JDK、端口和 JVM 参数。面板创建使用 `catalina run` 的受管服务，并把 `webapps` 配为前端目录，便于上传 WAR。Tomcat 本体需提前放到目标机。
+
+### 🌐 nginx / crest
+
+节点的反向代理管理支持配置路径、配置文件编辑/上传、程序上传、检测、重载、启停和日志。`type: nginx` 使用 `prefix` 和默认 `conf/`；`type: crest` 使用 `conf_file`，配置目录默认取该文件所在目录。
+
+文件保存后应先检测，再重载。反代操作只执行配置程序的固定动作；单独通过反代“启动”拉起的程序，不自动获得普通受管服务的崩溃重启策略。需要完整监管时，应另行注册为受管进程。
+
+### 🗄️ Redis / MySQL / Oracle
+
+在节点页添加连接，再进行探活或查询。数据库连接由该节点 Agent 发起，所以 `127.0.0.1` 指 Agent 本机，可访问只允许本机连接的数据库。
+
+MySQL/Oracle 支持 SQL 查询及影响行数反馈，查询结果最多返回 500 行；Redis 支持命令输入。查询不局限于只读操作，实际权限由配置的数据库账号决定。编辑连接时留空密码默认保留原值；勾选“修改密码”后留空才表示清空。
+
+### 📤 配置导入/导出
+
+节点页可以导出全部服务定义 JSON，再导入另一节点；同名定义会覆盖。它不打包 JAR、JDK、数据库连接、环境外的文件或 TLS 私钥。导入后应逐一核对新机器路径；更新运行中服务的定义不会立即重启当前进程。
+
+<a id="logs"></a>
+
+## 📝 日志、清空与审计
+
+日志抽屉支持自动刷新、关键字筛选、高亮、当前/轮转切换、UTF-8/GBK 编码选择，以及下载尾部最多 10000 行。下载是所选文件的尾部快照，不是完整历史备份。
+
+| 来源与入口 | 可选文件/清空范围 |
+|---|---|
+| 服务行“日志” | Agent `logs/<服务名>.log`、`.log.1` |
+| 服务文件列表“查看” | 服务目录中的文件尾部；清空仅允许 `.log/.out/.err` 及允许的轮转名称 |
+| 节点“Agent 日志” | `agent.log`、`agent-upgrade.log` 及所选 `.1` |
+| 反向代理日志 | 反代日志目录中所选文件；清空限制为可识别的日志名称 |
+| 主页“控制端日志” | `server.log`、`server-upgrade.log` 及所选 `.1` |
+| 主页“操作记录” | 审计最近记录；清空同时处理 `audit.log` 与 `audit.log.1` |
+
+管理员点击“清空日志”并确认后，清空**整个选中文件**，不受筛选词、显示行数或滚动位置影响。操作截断原文件，不删除重建，保留打开的文件句柄；业务可以继续写日志，所以清空后立即出现新内容是正常的。
+
+清空拒绝非普通文件、符号链接、多硬链接，以及 JAR、常见配置/程序文件等不允许的目标。缺失日志不会被清空操作创建。清空审计后，仍会记录本次清空动作。
+
+服务 stdout/stderr 日志在**下一次打开启动日志文件时**检查 50 MiB 阈值并轮转为 `.1`；不是所有日志都实时按 50 MiB 滚动。审计在追加时按 10 MiB 阈值轮转。Agent/Server 自身及升级日志没有相同的自动轮转保证，需定期检查磁盘。
+
+接管外部 JAR 后，输出仍在它原来的日志位置；不会自动出现在新的 `<服务名>.log` 中。可通过服务目录日志查看，或按原日志系统管理。
+
+<a id="upgrades"></a>
+
+## 🔄 在线升级与版本兼容
+
+在线升级指**从浏览器上传匹配平台的可信二进制**，不需要机器联网下载。完整性、平台及程序探针校验不能替代发行签名验证。升级前保存页面编辑、备份配置，并等待正在执行的发布任务结束。
+
+### 升级控制端
+
+入口：主页 → 控制端信息 → **升级控制端**。
+
+1. 上传当前 OS/架构的 `jarpilot-server` 裸二进制，不选 Agent 或压缩包。
+2. 校验产品、平台、版本、升级协议、大小和 SHA-256。
+3. 独立辅助进程停止旧控制端、备份、替换并启动新版。
+4. 新版成功监听 HTTP/TLS 并完成就绪确认后，页面报告成功并刷新。
+
+HTTP `202` 仅表示已受理。页面按任务 ID 查询，重启期间允许短暂断连；等待 2 分钟仍未确认时，应查看状态和日志。新版启动失败会尝试自动恢复旧二进制并重新启动；二进制回滚不保证撤销新版的数据迁移。
+
+**控制端升级不重启 Agent 和 JAR**，节点会自动重连；正在进行的管理请求或文件传输可能失败，需要检查结果。
+
+| 运行方式 | 支持条件 |
+|---|---|
+| 正式二进制 `run` | 可写程序与数据目录；新版改由 helper 后台启动，保留数据目录和工作目录 |
+| Windows 系统服务 | 可停止/启动已注册的 `jarpilot-server` 服务并替换程序 |
+| Linux systemd | root 系统服务，需要 `systemd-run`、`systemctl`；helper 在独立 unit 中运行 |
+| macOS launchd | root 系统服务，需要 `launchctl`；helper 独立运行 |
+| `go run`、未支持的管理方式 | 不支持，页面显示原因 |
+
+系统服务是通过 `jarpilot-server install` 注册的服务；自定义服务名或其它进程管理器应按相应方式手动升级。
+
+升级后实际启动方式：
+
+```text
+前台模式：<原程序路径> run --data-dir <原数据目录>（后台运行）
+服务模式：helper 执行 start --data-dir <原数据目录>，由服务管理器按原配置拉起
+```
+
+状态文件：`server-upgrade.json`；日志：`logs/server-upgrade.log`；旧版备份：`<原程序路径>.old-<任务ID>`。若自动恢复失败，按状态文件记录的目标/备份路径处理，先确认辅助程序和服务状态，避免同时运行两个实例。
+
+### 升级 Agent，保留 JAR 运行
+
+入口：节点“升级 Agent”，或主页“批量升级 Agent”。当前 Agent 和上传目标必须支持 **0.21.0 引入的进程交接协议**。
+
+```text
+校验新 Agent 和运行环境 → 记录进程身份、状态 → 暂停旧监管
+→ 保留业务进程并退出旧 Agent → 新 Agent 按 PID＋创建身份恢复监管
+```
+
+升级保留运行中的 PID、日志句柄及手动启停状态：手动启动的非自启服务继续运行，手动停止的自启服务不会因这次升级被拉起。交接期间暂不能执行业务变更操作。业务自身崩溃或健康失败仍可能导致退出/重启，保留进程升级不是业务健康保证。
+
+| 环境 | 保留进程升级要求 |
+|---|---|
+| 前台正式程序 | 由独立 helper 后台启动新版，沿用原数据目录 |
+| Linux 服务 | root systemd 的实际 `jarpilot-agent.service`；确认 `KillMode=process` 生效，必要时建立专用 drop-in 并重载 |
+| macOS 服务 | 磁盘和已加载 launchd 配置均具备 `AbandonProcessGroup=true`；仅改文件未重载不算生效 |
+| Windows | 不受会随父进程退出影响业务的 Job Object 绑定；无法确认时拒绝 |
+
+普通 `stop`、`restart` 和卸载 Agent **仍会停止业务**。新安装的系统服务带相应保护配置；旧安装首次迁移需要维护窗口，不能承诺旧版首次升级也保持 PID。
+
+Agent 新程序未能重新上线时，业务可能仍在运行但暂时失去监管。检查 `logs/agent-upgrade.log`、运行日志和 `.old-*` 备份，核实进程身份后恢复 Agent；不要直接删除 `run/` 或锁文件并启动第二套业务。Agent 升级不提供与控制端完全相同的启动失败自动回滚保证。
+
+### 旧版本迁移
+
+| 当前情况 | 处理方式 |
+|---|---|
+| 控制端低于 0.20.0 | 首次手动换到当前版，之后才有在线升级入口 |
+| 已支持控制端在线升级 | 上传当前平台 Server；原 `--data-dir` 保留 |
+| Agent 尚无 0.21.0 交接能力 | 控制端拒绝单台/批量在线升级；安排维护，停止旧 Agent 后替换并恢复原数据目录 |
+| 正向 Agent 尚无 TCP 文件能力 | 先升级 Agent；不会自动回退 HTTP |
+| 旧系统默认数据目录 | 原服务参数继续有效，手工 CLI 也显式传旧 `--data-dir` |
+
+升级协议依赖实际能力，不应只根据文件名判断。控制端在线升级不能上传缺少升级协议的旧构建；Agent 保留进程升级同样拒绝缺少交接协议的新文件。
+
+<a id="security"></a>
+
+## 🔐 账号权限与安全
+
+| 身份/通道 | 认证与权限 |
+|---|---|
+| 管理面板 | HTTP Basic Auth，密码匹配 `ui_password`；用户名不决定角色 |
+| 只读面板 | 密码匹配 `viewer_password`；只允许 GET，审计和控制端升级状态另限管理员 |
+| Agent 控制连接 | Token；正向还可限制来源 IP/CIDR |
+| 反向文件下载 | `X-JarPilot-Token` 请求头 |
+| Agent 本机 API | 有 Token 时要求相同请求头；CLI 自动从配置读取并发送 |
+
+两个面板密码都为空时为免密管理模式；仅设置只读密码则没有可用的管理身份。管理与只读密码应不同。部分“读取”操作使用 POST，因此只读账号也不能执行，例如在线编辑读文件、读取待接管进程、数据库探活/查询。
+
+浏览器变更请求检查 `Origin`、`Referer`、`Sec-Fetch-Site`；Agent 本机 API 拒绝这些浏览器来源头。未配置本机 API Token 时，仅允许回环来源和 `localhost`/回环 Host。默认保留 `127.0.0.1:7717`，不要把本机接口当作公网管理入口。
+
+管理密码和 Token 在明文 HTTP/WS/TCP 上不具备传输保密性。跨机器部署应按网络边界设置 HTTPS/WSS、正向 TLS、防火墙及白名单。持有管理权限可以配置可执行程序、数据库连接和文件路径，权限相当于 Agent 运行账户能够执行的操作。
+
+Unix 加载/保存敏感配置会收紧为 `0600`，运行账户需要有修改权限；Windows 仍依赖目录 ACL。TLS 私钥的权限由部署者管理。上传普通 API 请求体上限为 4 MiB，multipart 上传总请求上限为 2 GiB（含表单开销）。
+
+<a id="commands"></a>
+
+## 🧭 CLI 与 API 速查
+
+### CLI
+
+以下省略程序完整路径；旧安装或自定义目录请在每条命令中加 `--data-dir`。
+
+| 对象 | 命令 |
+|---|---|
+| 控制端自身 | `install`、`uninstall`、`start`、`stop`、`restart`、`run`、`token` |
+| Agent 自身 | `install`、`uninstall`、`start`、`stop`、`restart`、`status`、`run` |
+| Agent 接入 | `join <地址> --token ...`、`listen <地址> --token ... --allow ...` |
+| 受管服务 | `svc add`、`list`、`status`、`start`、`stop`、`restart`、`rm`、`logs`、`apply` |
 
 ```bash
-go install golang.org/dl/go1.20.14@latest && go1.20.14 download
-./build.sh          # dist/ 12 个平台二进制（agent+server × win amd64/386, linux amd64/arm64, mac）
-VERSION=0.21.0 ./package.sh  # 4 个 Agent 离线安装包（bat 转 GBK+CRLF；版本同时用于二进制和包名）
-go1.20.14 test ./...   # 单元测试
-go1.20.14 test -race ./internal/agent ./internal/server  # 支持 race 的开发主机上执行
-GO=go1.20.14 ./scripts/e2e.sh  # 1 个反向、1 个纯正向 Agent；需要 Bash、curl、Python 3
-GO=go1.20.14 E2E_TLS=1 ./scripts/e2e.sh  # 正向 TLS 联调，另需支持 -addext 的 openssl
-node scripts/test-dial-ui.js  # 拨号输入框真实浏览器回归，需要本机 Chrome/Chromium
-node scripts/test-server-update-ui.js  # 控制端升级入口、状态轮询与回滚显示的浏览器回归
-node scripts/test-existing-service-ui.js  # 已有JAR登记/进程接管、参数回填与刷新保护
-node scripts/test-log-clear-ui.js  # 日志清空确认、权限、文件选择与切换节点保护
-python3 scripts/test-data-dirs.py --go /绝对路径/go1.20.14  # 隔离验证默认目录、环境变量/参数优先级与同名冲突
-GO=go1.20.14 python3 scripts/test-agent-preserve-upgrade.py  # 真实JAR接管与保留PID升级；macOS/Linux，需本机JDK
-GO=go1.20.14 python3 scripts/test-server-upgrade.py  # 隔离进程中的真实替换/重启/回滚（macOS/Linux）
-GO=go1.20.14 E2E_TLS=1 python3 scripts/test-server-upgrade.py  # 同时验证 HTTPS/WSS，另需 openssl
+# Agent 必须已运行，svc 命令经本机 API 管理服务
+jarpilot-agent svc add order-api --jar /opt/apps/order/order-api.jar \
+  --java-home /opt/jdk17 --jvm-opts '-Xms256m -Xmx1g' \
+  --check http://127.0.0.1:8080/health --start
+jarpilot-agent svc list
+jarpilot-agent svc status order-api
+jarpilot-agent svc logs order-api -n 200
+jarpilot-agent svc restart order-api
+jarpilot-agent svc apply -f /opt/configs/order-api.yaml
 ```
 
-端到端脚本启动一个反向 Agent 和一个 `server_url` 为空的纯正向 Agent，覆盖 1 MiB 文件的 TCP 多块传输、批量 JAR 更新、前端压缩目录和 JDK 分发；`E2E_TLS=1` 临时生成证书并通过正向 TLS 执行。拨号输入框回归脚本需要 Node.js 和 Chrome/Chromium，无需安装 npm 包；浏览器不在默认位置时设置 `BROWSER_BIN`。脚本使用真实 5 秒刷新验证草稿、焦点、光标与选区保留，以及异步响应和重复提交行为。
+`svc apply` 创建或更新定义；`svc rm` 先停止再删除定义。`svc add --jvm-opts` / `--args` 使用空白拆分，包含空格或空参数的复杂配置请用 YAML 数组或已有服务表单的逐行参数。完整选项用 `--help` 查询。
 
-`test-agent-preserve-upgrade.py` 在隔离目录启动真实 JAR、Agent 和控制端，验证已有 JAR 接管以及纯正向 TCP 下的保留 PID 升级，不注册或操作本机系统服务；缺少可用 JDK 时报告跳过。日志清空、已有服务和控制端升级的 UI 脚本同样使用本机 Chrome/Chromium，分别检查确认/权限、文件及节点选择、表单和状态刷新行为。
+### 控制端 API
 
-构建机器首次准备 Go 工具链与模块依赖需要联网或导入已有缓存；运行环境不需要连接互联网。离线构建前先在准备机下载匹配的工具链和 `go mod download` 所需依赖。构建脚本支持 `GO=/绝对路径/go1.20.14` 和 `VERSION=<版本>`；本次发布版本为 `0.21.0`，构建共 12 个二进制（Agent/Server 各 6 个平台目标）和 4 个 Agent 安装包，打包时可显式传 `VERSION` 保持包名与二进制一致。`package.sh` 会清空并重建 `dist/packages/`。
+`{node}` 为节点 ID，`{name}` 为服务名，动态路径段应 URL 编码。常用接口：
 
-发布前完成相应测试，再使用 Go 1.20.14 执行 `./package.sh` 重建全部平台二进制和离线包。两端优先使用同一构建版本；Agent 自升级、旧版首次迁移与控制端升级的兼容要求分别见上文，不能只根据版本不一致提示直接替换文件。
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/me`、`/api/nodes`、`/api/server/info` | 身份、节点、控制端信息 |
+| GET / POST | `/api/nodes/{node}/services` | 列表 / 添加定义 |
+| GET / PUT / DELETE | `/api/nodes/{node}/services/{name}` | 查看 / 更新 / 删除服务 |
+| POST | `/api/nodes/{node}/services/{name}/start`、`stop`、`restart` | 业务启停 |
+| POST | `/api/nodes/{node}/existing-service/inspect` | `{"pid":1234}`，检查现有 Java 进程 |
+| POST | `/api/nodes/{node}/existing-service` | `{"spec":{...},"pid":1234,"identity":"读取返回值"}`；登记文件用 PID 0 |
+| POST | `/api/nodes/{node}/services/{name}/jar`、`file` | multipart JAR / 文件上传 |
+| GET / POST | `/api/nodes/{node}/services/{name}/backups` / `rollback` | 备份列表 / 回滚 |
+| GET | `/api/nodes/{node}/services/{name}/logs` | 服务日志，支持 `lines`、`prev`、`file`、`encoding` |
+| POST | `/api/nodes/{node}/services/{name}/logs/clear` | 清所选日志，JSON `file`、`prev` |
+| GET / POST | `/api/server/logs` / `/api/server/logs/clear` | 控制端日志读取 / 清空 |
+| GET / POST | `/api/audit` / `/api/audit/clear` | 管理员审计读取 / 清空 |
+| POST | `/api/nodes/{node}/agent`、`/api/agents/upgrade` | Agent 单台 / 批量升级 |
+| POST / GET | `/api/server/upgrade` / `/api/server/upgrade/status` | 控制端升级 / 查询结果 |
+| GET / POST | `/api/dial` | 列出 / 添加正向拨号 |
+| POST | `/api/dial/remove` | 移除拨号，JSON `endpoint` |
+
+读节点示例，curl 会提示输入管理密码：
+
+```bash
+curl --user admin --cacert /etc/jarpilot/server-ca.crt \
+  'https://jarpilot.example.com:7700/api/nodes'
+```
+
+上传 JAR 示例（替换节点 ID、服务名和本机文件路径）：
+
+```bash
+curl --user admin --cacert /etc/jarpilot/server-ca.crt \
+  -F 'targets=另一个节点ID' -F 'file=@/tmp/order-api.jar' \
+  'https://jarpilot.example.com:7700/api/nodes/节点ID/services/order-api/jar?restart=1'
+```
+
+上传为流式 multipart，**`path`、`scope`、`targets`、`name` 等字段应放在 `file` 之前**。批量结果要检查每项 `ok/error`，不能仅依据 HTTP 状态认定全部节点成功。
+
+<a id="backup"></a>
+
+## 💾 备份、恢复与迁移
+
+| 对象 | 需要备份的内容 |
+|---|---|
+| 控制端 | `server.yaml`、`nodes.json`、`dial_agents.json`、需要留存的审计及日志 |
+| Agent | `agent.yaml`、`node_id`、`services/`、`dbconns.yaml`、JAR 备份与所需日志 |
+| 应用资源 | 实际 JAR、配置、`web_dirs`、JDK、Tomcat、反代程序及配置，可能在数据目录之外 |
+| TLS | 证书、CA、私钥及其原路径/权限 |
+
+服务定义导出不能替代整机部署资料备份。备份含 Token、数据库密码或环境变量，应限制访问。数据库数据另按数据库自身的备份流程处理。
+
+恢复同一节点时保留 `node_id`；克隆成新机器时让 Agent 生成新 ID，避免顶替原节点。**不要把 `run/`、`.agent.lock`、升级就绪标记当作跨机迁移资料**；这些记录关联本机进程身份。
+
+普通停止 Agent 会停止业务，计划冷备份时应安排相应窗口。发生进程记录异常时，先检查真实 PID 和旧实例；不要删记录后盲目启动第二份业务。手动迁移目录还需修改系统服务中的 `--data-dir` 以及配置中的应用/JDK/证书路径。
+
+<a id="troubleshooting"></a>
+
+## 🆘 故障排查
+
+| 现象 | 优先检查 |
+|---|---|
+| 节点不上线 | Token、连接方向、地址/端口、防火墙、Agent 日志 |
+| 正向连接失败 | `control_listen` 是否正确绑定，`control_allow` 是否包含 Server 实际来源 IP |
+| TLS 校验失败 | 证书 SAN、CA 配置、系统时间；确认 TLS 开关和对应端点一致 |
+| 面板 401 / 403 | 密码、只读权限、来源校验；代理外部来源是否加入 `allowed_origins` |
+| `http:///api/files/...` | 旧版纯正向下载问题；更新两端，新版正向文件复用 TCP，不靠空 `server_url` 拼地址 |
+| 上传 413 / 失败 | 普通请求 4 MiB、上传总请求 2 GiB 限制，代理限制、磁盘空间和两端错误日志 |
+| 找不到原配置 | 检查实际 `--data-dir`；旧目录不会自动迁移，新默认目录不等于旧服务目录 |
+| 默认目录已是文件 | Unix 程序与数据目录同名；使用 `.bin`/发行名或显式 `--data-dir` |
+| Agent 目录被占用 | 检查旧 Agent；同目录锁阻止两个实例，不要删锁绕过 |
+| JAR 启动失败/反复重启 | JDK、参数、工作目录、环境、端口、健康检查、原管理器是否也在拉起 |
+| 无法接管 PID | PID/创建身份是否变化、真实 Java、明确 `-jar`、JAR 文件及工作目录是否可核实 |
+| 接管后日志空白 | 原进程仍写原 stdout/stderr 或原应用日志，没有自动改写输出位置 |
+| Agent 升级被拒 | 旧版无交接协议、服务处于不稳定状态，或系统进程保护条件不足 |
+| Agent 升级后未上线 | 先看业务是否仍在运行，再查 `agent-upgrade.log`、运行记录和备份，恢复监管 |
+| 控制端升级超时 | 查 `server-upgrade.json`、`server-upgrade.log`、证书/监听错误及回滚状态 |
+| 清空日志后仍有内容 | 运行进程继续写入属正常；确认清的是当前还是 `.1`，审计会留本次操作 |
+| 清空被拒 | 文件是否为配置、链接、多硬链接、非普通文件或范围外路径 |
+| 安装脚本拒绝已有配置 | 脚本保护旧安装；使用原程序和原 `--data-dir` 管理，不要覆盖已有配置 |
+
+<a id="development"></a>
+
+## 🧪 构建、测试与开发
+
+### 工具链与构建
+
+使用 **Go 1.20.x，推荐 1.20.14**，保留 Windows 7 兼容性。构建使用纯 Go、关闭 CGO；目标机运行 JarPilot 无需安装 Go。
+
+联网准备机安装工具链并下载依赖：
+
+```bash
+go install golang.org/dl/go1.20.14@latest
+go1.20.14 download
+go1.20.14 mod download
+```
+
+离线构建机需提前导入匹配工具链和模块缓存。构建及打包：
+
+```bash
+GO=go1.20.14 VERSION=0.21.0 ./build.sh
+GO=go1.20.14 VERSION=0.21.0 ./package.sh
+```
+
+`package.sh` 自身会调用 `build.sh`，通常只运行打包命令即可。`GO` 可设为工具链绝对路径。产物为：
+
+| 目录 | 内容 |
+|---|---|
+| `dist/` | Server、Agent 各 6 个平台目标，共 12 个二进制 |
+| `dist/packages/` | Windows amd64/386 ZIP；Linux amd64/arm64 tar.gz，共 4 个 Agent 安装包 |
+
+打包会重建 `dist/packages/`。默认包不预填接入信息；可通过 `SERVER_URL`、`TOKEN` 预置，预置包含凭据，应按敏感资料保管。Windows 包内批处理和说明会转为 GBK + CRLF。
+
+### 验证命令
+
+```bash
+go1.20.14 test ./...
+go1.20.14 test -race ./internal/agent ./internal/server
+go1.20.14 vet ./...
+
+GO=go1.20.14 ./scripts/e2e.sh
+GO=go1.20.14 E2E_TLS=1 ./scripts/e2e.sh
+python3 scripts/test-data-dirs.py --go go1.20.14
+GO=go1.20.14 python3 scripts/test-agent-preserve-upgrade.py
+GO=go1.20.14 python3 scripts/test-server-upgrade.py
+GO=go1.20.14 E2E_TLS=1 python3 scripts/test-server-upgrade.py
+
+node scripts/test-dial-ui.js
+node scripts/test-existing-service-ui.js
+node scripts/test-log-clear-ui.js
+node scripts/test-server-update-ui.js
+```
+
+| 测试 | 依赖与验证范围 |
+|---|---|
+| Go 单测/竞态 | 支持对应工具链/竞态检测的开发主机 |
+| `e2e.sh` | macOS/Linux、Bash、curl、Python 3；一个反向和一个纯正向 Agent，文件/发布/日志链路 |
+| TLS E2E | 另需支持 `-addext` 的 OpenSSL |
+| 数据目录脚本 | Python 3、Go；真实 CLI 默认目录、参数优先级、符号链接和冲突保护 |
+| Agent 保留进程升级 | macOS/Linux、Python 3、Go、可用 JDK；真实 JAR、PID、日志与启停/崩溃恢复 |
+| 控制端升级脚本 | macOS/Linux、Python 3、Go；真实替换、重启、错误程序拒绝和启动失败回滚 |
+| UI 脚本 | Node.js、Chrome/Chromium；可用 `BROWSER_BIN` 指定浏览器，无需 npm 依赖 |
+
+测试在隔离目录运行，不为测试注册真实系统服务。跨平台构建成功不等同于在每个目标操作系统上做过运行验证，部署前仍需在自己的目标环境验收。
+
+### 代码目录与更多资料
+
+```text
+cmd/jarpilot-agent/       Agent 入口
+cmd/jarpilot-server/      控制端入口
+internal/agent/           监管、部署、进程接管、数据库、本机 API 和 CLI
+internal/server/          Web/API、节点连接、审计、在线升级
+internal/server/web/     内嵌单页界面
+internal/proto/          控制与文件传输协议
+internal/datadir/        程序旁数据目录规则
+internal/securefile/     敏感配置文件权限
+deploy/                  离线安装/卸载脚本和包内说明
+scripts/                 联调与浏览器回归脚本
+```
+
+📚 [版本记录](CHANGELOG.md) · 🇨🇳 [中文发布说明](RELEASE_NOTES_CN.md) · 🇬🇧 [English release notes](RELEASE_NOTES_EN.md) · 🐧 [Linux 安装包说明](deploy/README-linux.txt) · 🪟 [Windows 安装包说明](deploy/README-windows.txt) · 🧑‍💻 [仓库开发约定](AGENTS.md)
