@@ -59,6 +59,7 @@ type NodeView struct {
 	ID               string          `json:"id"`
 	Name             string          `json:"name"`
 	Label            string          `json:"label,omitempty"`
+	GroupID          string          `json:"group_id"`
 	OS               string          `json:"os"`
 	Arch             string          `json:"arch"`
 	Version          string          `json:"version"`
@@ -69,11 +70,19 @@ type NodeView struct {
 	Services         json.RawMessage `json:"services"`
 	PreserveUpgrade  bool            `json:"preserve_upgrade,omitempty"`
 	ExistingServices bool            `json:"existing_services,omitempty"`
+	WebBackups       bool            `json:"web_backups,omitempty"`
+	BackupDelete     bool            `json:"backup_delete,omitempty"`
 }
 
 type Hub struct {
 	mu             sync.Mutex
 	nodes          map[string]*nodeEntry
+	groups         map[string]string   // Controller-owned group ID -> display name.
+	nodeGroups     map[string]string   // Includes hidden historical node assignments.
+	nodeOrders     map[string][]string // Group ID -> manually ordered stable node IDs.
+	groupOrder     []string            // Custom group IDs; empty means name order, root is implicit.
+	groupStatePath string
+	groupLoadErr   error
 	token          string
 	statePath      string
 	allowedOrigins []string
@@ -81,11 +90,12 @@ type Hub struct {
 }
 
 func NewHub(token, statePath string, origins ...[]string) *Hub {
-	h := &Hub{nodes: map[string]*nodeEntry{}, token: token, statePath: statePath}
+	h := &Hub{nodes: map[string]*nodeEntry{}, groups: map[string]string{}, nodeGroups: map[string]string{}, nodeOrders: map[string][]string{}, token: token, statePath: statePath}
 	if len(origins) > 0 {
 		h.allowedOrigins = append([]string(nil), origins[0]...)
 	}
 	h.loadState()
+	h.loadNodeGroups()
 	return h
 }
 
@@ -142,6 +152,8 @@ func (h *Hub) RemoveNode(id string) error {
 		return fmt.Errorf("节点在线，无法移除（先在目标机器停止 agent）")
 	}
 	delete(h.nodes, id)
+	// Keep its group metadata: nodes.json and node_groups.json are independent
+	// files, and a reconnect of this stable node ID should restore its assignment.
 	h.saveStateLocked()
 	return nil
 }
@@ -238,6 +250,7 @@ func (h *Hub) registerConn(node proto.NodeInfo, conn *agentConn, remoteIP string
 	old := h.nodes[node.ID]
 	h.nodes[node.ID] = &nodeEntry{info: node, lastSeen: time.Now(), conn: conn,
 		services: existingServices(old), label: existingLabel(old), remoteIP: remoteIP}
+	h.appendRegisteredNodeOrderLocked(node.ID)
 	h.saveStateLocked()
 	h.mu.Unlock()
 	log.Printf("节点上线: %s (%s, %s/%s) 来自 %s", node.Name, node.ID, node.OS, node.Arch, remoteIP)
@@ -343,13 +356,19 @@ func (h *Hub) Nodes() []NodeView {
 	out := make([]NodeView, 0, len(h.nodes))
 	for _, e := range h.nodes {
 		out = append(out, NodeView{
-			ID: e.info.ID, Name: e.info.Name, Label: e.label, OS: e.info.OS, Arch: e.info.Arch,
+			ID: e.info.ID, Name: e.info.Name, Label: e.label, GroupID: h.nodeGroups[e.info.ID], OS: e.info.OS, Arch: e.info.Arch,
 			Version: e.info.Version, DataDir: e.info.DataDir, IP: nodeIP(e),
 			Online: e.conn != nil, LastSeen: e.lastSeen, Services: e.services,
-			PreserveUpgrade: e.info.PreserveUpgrade, ExistingServices: e.info.ExistingServices,
+			PreserveUpgrade: e.info.PreserveUpgrade, ExistingServices: e.info.ExistingServices, WebBackups: e.info.WebBackups, BackupDelete: e.info.BackupDelete,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name == out[j].Name {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Name < out[j].Name
+	})
+	h.applyNodeOrderLocked(out)
 	return out
 }
 

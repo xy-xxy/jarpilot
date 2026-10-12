@@ -13,6 +13,9 @@ import (
 )
 
 type Manager struct {
+	jarFilesMu        sync.Mutex // Serializes JAR update, rollback, listing and backup deletion.
+	webFilesMu        sync.Mutex // Serializes web snapshots and file mutations across connectors.
+	webBackupReceipts map[string]webBackupReceipt
 	opMu              sync.Mutex
 	mu                sync.Mutex
 	cfg               *AgentConfig

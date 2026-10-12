@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -213,12 +214,12 @@ func (c *Connector) NginxDeleteFile(p proto.FilePathPayload) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(target)
+	fi, err := os.Lstat(target)
 	if err != nil {
 		return nil, fmt.Errorf("文件不存在: %s", p.Path)
 	}
-	if fi.IsDir() {
-		return nil, fmt.Errorf("不支持删除目录")
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("只能删除普通配置文件，不支持目录、符号链接或特殊文件")
 	}
 	if err := os.Remove(target); err != nil {
 		return nil, fmt.Errorf("删除失败: %w", err)
@@ -232,14 +233,18 @@ func (c *Connector) NginxSet(p NginxConfig) (map[string]any, error) {
 		return nil, fmt.Errorf("未知反向代理类型 %q", t)
 	}
 	c.cfgMu.Lock()
-	c.cfg.Nginx = &NginxConfig{
+	candidate := *c.cfg
+	candidate.Nginx = &NginxConfig{
 		Type:     t,
 		Bin:      strings.TrimSpace(p.Bin),
 		Prefix:   strings.TrimSpace(p.Prefix),
 		ConfDir:  strings.TrimSpace(p.ConfDir),
 		ConfFile: strings.TrimSpace(p.ConfFile),
 	}
-	err := SaveAgentConfig(c.paths.AgentConfig(), c.cfg)
+	err := SaveAgentConfig(c.paths.AgentConfig(), &candidate)
+	if err == nil {
+		c.cfg.Nginx = candidate.Nginx
+	}
 	c.cfgMu.Unlock()
 	if err != nil {
 		return nil, err
@@ -294,6 +299,27 @@ func (c *Connector) NginxFiles() (map[string]any, error) {
 	return map[string]any{"files": files, "conf_dir": root}, nil
 }
 
+func (c *Connector) NginxFileTree(p proto.FilePathPayload) (map[string]any, error) {
+	if p.Scope != "" {
+		return nil, fmt.Errorf("反向代理配置目录树不接受前端文件范围")
+	}
+	ng, err := c.nginxResolved()
+	if err != nil {
+		return nil, err
+	}
+	out, err := listDirectoryTree(ng.ConfDir, p, false)
+	if err != nil {
+		if p.Path == "" && errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("配置目录不存在: %s", ng.ConfDir)
+		}
+		return nil, err
+	}
+	// Preserve the resolved display path used by NginxGet/NginxFiles. Filesystem
+	// containment uses the canonical root inside listDirectoryTree instead.
+	out["conf_dir"], out["dir"] = ng.ConfDir, ng.ConfDir
+	return out, nil
+}
+
 func (c *Connector) nginxFilePath(rel string) (string, error) {
 	if rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, "..") {
 		return "", fmt.Errorf("非法路径 %q（仅限配置目录内）", rel)
@@ -310,9 +336,12 @@ func (c *Connector) NginxRead(p proto.FilePathPayload) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(target)
+	fi, err := os.Lstat(target)
 	if err != nil {
 		return nil, fmt.Errorf("文件不存在: %s", p.Path)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("只能读取普通配置文件，不支持目录、符号链接或特殊文件")
 	}
 	if fi.Size() > maxEditSize {
 		return nil, fmt.Errorf("文件超过 1MB，不支持在线编辑")

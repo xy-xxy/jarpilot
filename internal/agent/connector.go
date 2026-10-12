@@ -171,7 +171,7 @@ func (c *Connector) session(url string) error {
 			ID: c.nodeID, Name: name,
 			OS: runtime.GOOS, Arch: runtime.GOARCH,
 			Version: Version, DataDir: c.paths.Base, IP: localIP(),
-			PreserveUpgrade: true, ExistingServices: true,
+			PreserveUpgrade: true, ExistingServices: true, WebBackups: true, BackupDelete: true,
 		},
 	}); err != nil {
 		return err
@@ -505,7 +505,19 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		log.Printf("nginx 配置已更新: %+v", p)
 		return json.Marshal(out)
 	case proto.ActionNginxFiles:
-		out, err := c.NginxFiles()
+		var p proto.FilePathPayload
+		if len(msg.Payload) > 0 {
+			if err := json.Unmarshal(msg.Payload, &p); err != nil {
+				return nil, err
+			}
+		}
+		var out map[string]any
+		var err error
+		if p.Tree {
+			out, err = c.NginxFileTree(p)
+		} else {
+			out, err = c.NginxFiles()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -584,13 +596,38 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 	case proto.ActionListFiles:
 		var p proto.FilePathPayload
 		if len(msg.Payload) > 0 {
-			_ = json.Unmarshal(msg.Payload, &p)
+			if err := json.Unmarshal(msg.Payload, &p); err != nil {
+				return nil, err
+			}
+		}
+		if p.Tree {
+			out, err := c.ListFileTree(msg.Name, p)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(out)
 		}
 		files, err := c.ListFiles(msg.Name, p.Scope)
 		if err != nil {
 			return nil, err
 		}
 		return json.Marshal(map[string]any{"files": files})
+	case proto.ActionWebBackup, proto.ActionWebBackups:
+		var p proto.FilePathPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		var out map[string]any
+		var err error
+		if msg.Action == proto.ActionWebBackup {
+			out, err = c.PrepareWebBackup(msg.Name, p.Scope)
+		} else {
+			out, err = c.ListWebBackups(msg.Name, p.Scope)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
 	case proto.ActionRenameDir:
 		var p proto.RenameDirPayload
 		if err := json.Unmarshal(msg.Payload, &p); err != nil {
@@ -645,6 +682,17 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 			return nil, err
 		}
 		log.Printf("在线编辑已保存 %s %s", msg.Name, p.Path)
+		return json.Marshal(out)
+	case proto.ActionDeleteBackup:
+		var p proto.DeleteBackupPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.DeleteBackup(msg.Name, p)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("已删除备份 %s scope=%q file=%s", msg.Name, p.Scope, p.File)
 		return json.Marshal(out)
 	case proto.ActionBackups:
 		infos, err := c.ListBackups(msg.Name)

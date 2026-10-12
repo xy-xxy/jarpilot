@@ -12,24 +12,47 @@
     --ok: #16a34a; --bad: #dc2626; --warn: #d97706;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; }
+  html, body { height: 100%; width: 100%; }
   body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); font-size: 14px;
-    display: flex; flex-direction: column; overflow: hidden; }
-  header { flex: 0 0 auto; background: var(--panel); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; align-items: center; gap: 12px; }
-  header h1 { font-size: 17px; }
+    display: flex; flex-direction: column; overflow: hidden; height: 100vh; height: 100dvh; }
+  header { flex: 0 0 auto; background: var(--panel); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; max-height: 40vh; overflow: auto; }
+  header h1 { font-size: 17px; white-space: nowrap; }
   header .sub { color: var(--muted); font-size: 13px; }
-  .layout { display: flex; flex: 1 1 auto; min-height: 0; }
+  .header-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  #summary { overflow-wrap: anywhere; }
+  .sidebar-toggle, .sidebar-shade { display: none; }
+  .layout { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; position: relative; }
   .sidebar { width: 250px; flex: 0 0 auto; border-right: 1px solid var(--border); background: var(--panel); padding: 10px; overflow-y: auto; }
   .node { padding: 10px 12px; border-radius: 8px; cursor: pointer; margin-bottom: 6px; border: 1px solid transparent; }
   .node:hover { background: var(--bg); }
   .node.sel { border-color: var(--accent); background: #eff4ff; }
-  .node .nm { font-weight: 600; display: flex; align-items: center; gap: 8px; }
-  .node .meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .node .nm { font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+  .node .meta { color: var(--muted); font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
+  .node-group { margin-bottom: 10px; min-width: 0; }
+  .node-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-bottom: 5px; }
+  .node-group-toggle { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; text-align: left; font-weight: 600; padding: 6px 4px; border-color: transparent; }
+  .node-group-name { min-width: 0; overflow-wrap: anywhere; }
+  .node-group-count { color: var(--muted); font-size: 11px; font-weight: 400; flex-shrink: 0; }
+  .node-group-actions { display: flex; gap: 2px; }
+  .node-group-actions button { padding: 3px 5px; margin: 0; }
+  .node-group-note { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; padding: 4px; }
+  .node-move-btn { margin: 0 0 0 auto; padding: 2px 5px; font-size: 11px; font-weight: 400; }
+  .node-drag-handle, .node-group-drag-handle { flex: 0 0 auto; padding: 2px 4px; margin: 0; color: var(--muted); cursor: grab; font-size: 12px; }
+  .node-drag-handle:active, .node-group-drag-handle:active { cursor: grabbing; }
+  .node.node-dragging { opacity: .55; }
+  .node.node-drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+  .node.node-drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
+  .node-group.group-dragging { opacity: .55; }
+  .node-group.group-drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+  .node-group.group-drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
+  #nodeGroupEditor { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 8px; margin: 6px 0 10px; min-width: 0; }
+  #nodeGroupEditor strong, #nodeGroupEditor label { display: block; font-size: 12px; margin-bottom: 6px; overflow-wrap: anywhere; }
+  #nodeGroupEditor input, #nodeGroupEditor select { width: 100%; min-width: 0; max-width: 100%; padding: 5px; margin: 0 0 8px; }
   .rmnode { margin-left: auto; color: var(--muted); cursor: pointer; padding: 0 4px; font-weight: 400; }
   .rmnode:hover { color: var(--bad); }
   .ednode { color: var(--muted); cursor: pointer; padding: 0 3px; font-weight: 400; font-size: 12px;
     opacity: 0; transition: opacity .15s; }
-  .node:hover .ednode { opacity: 1; }
+  .node:hover .ednode, .node:focus-within .ednode { opacity: 1; }
   .ednode:hover { color: var(--accent); }
   .sibar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 30px; margin: 10px 0 12px;
     padding: 10px 16px; background: var(--bg); border-radius: 10px; font-size: 12.5px; }
@@ -42,15 +65,53 @@
   .sit-m span { display: block; height: 100%; border-radius: 3px; min-width: 2px; transition: width .3s; }
   .node .lbl { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 2px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #9ca3af; }
+  .dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; display: inline-block; background: #9ca3af; }
   .dot.on { background: var(--ok); }
   .main { flex: 1; padding: 20px; overflow: auto; min-width: 0; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
-  .card h2 { font-size: 15px; margin-bottom: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; min-width: 0; max-width: 100%; }
+  .card h2 { font-size: 15px; margin-bottom: 12px; overflow-wrap: anywhere; flex-wrap: wrap; }
+  .card input, .card select, .card textarea, .d-body input, .d-body select, .d-body textarea { min-width: 0; max-width: 100%; }
+  .responsive-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  .responsive-toolbar > * { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   td.jar { color: var(--muted); font-size: 12px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  .service-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  .service-toolbar > * { max-width: 100%; }
+  .service-toolbar input { min-width: 0; }
+  .service-order-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+  #svcOrderHint { white-space: normal; overflow-wrap: anywhere; }
+  .service-table-scroll, .table-scroll { width: 100%; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  #dialRows { max-width: 100%; overflow-x: auto; }
+  #serviceTable { table-layout: fixed; }
+  #serviceTable td { overflow: hidden; text-overflow: ellipsis; }
+  #serviceTable tbody > tr:nth-child(odd) > td { background: var(--panel); }
+  #serviceTable tbody > tr:nth-child(even) > td { background: #f3f6fa; }
+  #serviceTable th { position: relative; padding-right: 16px; }
+  #serviceTable .svc-col-resizer { position: absolute; top: 0; right: 0; width: 9px; height: 100%; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; cursor: col-resize; z-index: 2; }
+  .svc-col-resizer::after { content: ''; position: absolute; top: 20%; bottom: 20%; left: 4px; border-left: 1px solid var(--border); }
+  .svc-col-resizer:hover::after, .svc-col-resizer:focus::after { border-color: var(--accent); border-left-width: 2px; }
+  body.service-column-resizing, body.service-column-resizing * { cursor: col-resize !important; user-select: none !important; }
+  #serviceTable .svc-check-column { width: 38px; min-width: 38px; padding: 8px 6px; text-align: center; }
+  #serviceTable .svc-check-column input { width: 16px; height: 16px; vertical-align: middle; cursor: pointer; }
+  #serviceTable tbody > tr.svc-selected > td { background: #eff6ff; }
+  .service-selection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+  #svcSelectedCount { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  #serviceTable .svc-name { min-width: 150px; max-width: 280px; white-space: normal; overflow-wrap: anywhere; }
+  .svc-title { display: flex; align-items: center; gap: 6px; }
+  .svc-title > span { min-width: 0; }
+  .svc-label { display: block; color: var(--muted); font-size: 12px; }
+  .svc-title .svc-drag-handle { flex: none; }
+  #serviceTable .svc-actions { min-width: 180px; max-width: 260px; white-space: normal; }
+  #serviceTable .svc-actions button { margin-top: 2px; margin-bottom: 2px; }
+  .svc-drag-handle { cursor: grab; touch-action: none; user-select: none; min-width: 24px; min-height: 24px; }
+  .svc-drag-handle:active { cursor: grabbing; }
+  .svc-drag-handle:disabled { cursor: not-allowed; }
+  #serviceTable tr.svc-dragging { opacity: .45; background: #eff4ff; }
+  #serviceTable tbody > tr.svc-dragging > td { background: #eff4ff; }
+  #serviceTable tr.svc-drop-before > td { box-shadow: inset 0 3px 0 var(--accent); }
+  #serviceTable tr.svc-drop-after > td { box-shadow: inset 0 -3px 0 var(--accent); }
   .tag { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; }
   .tag.running { background: #dcfce7; color: var(--ok); }
   .tag.stopped { background: #f3f4f6; color: var(--muted); }
@@ -67,12 +128,17 @@
   select { border: 1px solid var(--border); background: var(--panel); border-radius: 6px;
     padding: 3px 6px; font-size: 12px; margin-right: 4px; color: var(--text); cursor: pointer; }
   .empty { color: var(--muted); padding: 30px; text-align: center; }
-  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(220px, 1fr)); gap: 10px 16px; margin-bottom: 12px; max-width: 960px; }
+  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin-bottom: 12px; max-width: 960px; min-width: 0; }
+  .form-grid > *, fieldset { min-width: 0; }
+  .form-grid input, .form-grid select, .form-grid textarea { max-width: 100%; }
+  .form-grid textarea { resize: vertical; }
   .form-grid label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
   .form-grid input { width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
   .form-grid input[type="checkbox"] { width: auto; margin: 0; padding: 0; }
-  .form-grid .chk { display: flex; align-items: center; gap: 6px; padding-top: 18px; }
-  .form-grid .chk label { margin: 0; white-space: nowrap; }
+  .form-grid .chk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 18px; }
+  .jdk-select { display: flex; flex-wrap: wrap; gap: 6px; }
+  .jdk-select > input { min-width: 140px; }
+  .form-grid .chk label { margin: 0; }
   .sind { font-size: 10px; color: var(--accent); margin-left: 2px; }
   th.sortable { cursor: pointer; user-select: none; }
   th.sortable:hover { color: var(--accent); }
@@ -92,36 +158,39 @@
   .fb-clear:hover { color: var(--bad); }
   /* 抽屉 */
   .drawer-bg { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 15; display: none; }
-  .drawer { position: fixed; top: 0; right: 0; width: min(680px, 94vw); height: 100vh;
+  .drawer { position: fixed; top: 0; right: 0; width: min(680px, 94vw); max-width: 100vw; height: 100vh; height: 100dvh;
     background: var(--panel); z-index: 16; transform: translateX(105%); transition: transform .25s ease;
     display: flex; flex-direction: column; box-shadow: -8px 0 24px rgba(0,0,0,.15); }
   .drawer.open { transform: translateX(0); }
   .d-resize { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 17; }
   .d-resize:hover, .d-resize.active { background: var(--accent); opacity: .35; }
   body.resizing { cursor: ew-resize; user-select: none; }
-  .d-head { padding: 13px 18px; border-bottom: 1px solid var(--border); display: flex;
-    justify-content: space-between; align-items: center; flex-shrink: 0; }
-  .d-head strong { font-size: 14px; }
-  .d-body { flex: 1; overflow: auto; padding: 16px 18px; }
-  .d-sec { font-size: 13px; margin: 14px 0 8px; }
+  .d-head { padding: 13px 18px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px 12px;
+    justify-content: space-between; align-items: center; flex-shrink: 0; max-height: 50%; overflow: auto; }
+  .d-head strong { font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+  .d-head > span { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 2px; min-width: 0; max-width: 100%; }
+  .d-head input, .d-head select { min-width: 0; max-width: 100%; }
+  .d-head button { flex-shrink: 0; }
+  .d-body { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 16px 18px; }
+  .d-sec { font-size: 13px; margin: 14px 0 8px; overflow-wrap: anywhere; }
   .d-sec:first-child { margin-top: 0; }
   .d-note { color: var(--muted); font-size: 12px; word-break: break-all; margin-bottom: 8px; }
   .d-hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
-  .logpre { flex: 1; overflow: auto; margin: 0; padding: 14px 10px; font-size: 12px; line-height: 1.5;
+  .logpre { flex: 1; min-height: 0; min-width: 0; overflow: auto; margin: 0; padding: 14px 10px; font-size: 12px; line-height: 1.5;
     background: #0f172a; color: #d1e3f8; font-family: ui-monospace, Menlo, Consolas, monospace; }
   .lgl { display: flex; }
   .lgl .no { flex: none; width: 46px; text-align: right; padding-right: 10px; color: #526683; user-select: none; }
-  .lgl .tx { flex: 1; white-space: pre-wrap; word-break: break-all; min-height: 18px; }
+  .lgl .tx { flex: 1; white-space: pre-wrap; word-break: break-all; min-width: 0; min-height: 18px; }
   .lgl.err .tx { color: #fca5a5; }
   .lgl.warn .tx { color: #fcd34d; }
   .lgl mark { background: #facc15; color: #111827; border-radius: 2px; padding: 0 1px; }
   /* 带行号的代码编辑器 */
   .ced { display: flex; border: 1px solid #1e293b; border-radius: 8px; overflow: hidden;
-    height: calc(100vh - 250px); background: #0f172a;
+    height: max(180px, calc(100vh - 250px)); background: #0f172a;
     font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.5; }
   .ced-gut { flex: none; width: 46px; overflow: hidden; margin: 0; padding: 10px 8px 10px 0;
     text-align: right; color: #526683; background: #0b1222; user-select: none; font: inherit; line-height: inherit; }
-  .ced-wrap { position: relative; flex: 1; }
+  .ced-wrap { position: relative; flex: 1; min-width: 0; }
   .ced-hl, .ced-ta { position: absolute; inset: 0; margin: 0; padding: 10px 12px;
     font: inherit; line-height: inherit; white-space: pre; tab-size: 4; }
   .ced-hl { color: #d1e3f8; overflow: hidden; pointer-events: none; }
@@ -141,14 +210,58 @@
   .p-fill.indet { animation: indet 1.2s infinite linear; transition: none; }
   @keyframes indet { from { margin-left: -30%; } to { margin-left: 100%; } }
   #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #111827; color: #fff;
-    padding: 9px 18px; border-radius: 8px; font-size: 13px; display: none; z-index: 31; }
+    padding: 9px 18px; border-radius: 8px; font-size: 13px; display: none; z-index: 31; max-width: calc(100vw - 24px); max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
+  @media (max-width: 1100px) {
+    .sidebar { width: 210px; }
+    .main { padding: 14px; }
+    .card { padding: 14px; }
+    th, td { padding: 8px; }
+    .sibar { gap: 10px 18px; padding: 10px; }
+  }
+  @media (max-width: 768px) {
+    header { padding: 10px 12px; gap: 8px; }
+    header h1 { font-size: 16px; }
+    .sidebar-toggle { display: inline-flex; align-items: center; gap: 5px; margin: 0; padding: 6px 8px; }
+    .sidebar { position: absolute; top: 0; bottom: 0; left: 0; width: min(280px, 85vw); z-index: 13; transform: translateX(-100%); visibility: hidden; box-shadow: 5px 0 18px rgba(0,0,0,.12); }
+    body.sidebar-open .sidebar { transform: none; visibility: visible; }
+    body.sidebar-open .sidebar-shade { display: block; position: absolute; inset: 0; z-index: 12; background: rgba(0,0,0,.25); }
+    .main { width: 100%; padding: 12px; }
+    .ednode { opacity: 1; }
+    .card { padding: 12px; margin-bottom: 12px; }
+    .form-grid { grid-template-columns: minmax(0, 1fr); }
+    .form-grid .chk { padding-top: 4px; }
+    .d-head, .d-body { padding: 12px; }
+    .d-head > span { width: 100%; }
+    .d-resize { width: 8px; }
+    .service-toolbar { gap: 8px 4px; }
+  }
+  @media (max-width: 480px) {
+    .header-actions { width: 100%; margin-left: 0; }
+    #summary { font-size: 12px; }
+    .main { padding: 8px; }
+    .card { padding: 10px; }
+    .sibar { gap: 10px; }
+    .sit { min-width: 120px; }
+    .sit-m { width: 120px; }
+    .drawer { width: 100vw; }
+    .d-head { gap: 8px; }
+    .d-head strong { width: 100%; }
+    .d-head button, .d-head select { padding-top: 5px; padding-bottom: 5px; }
+    #prog { bottom: 60px; width: calc(100vw - 24px); }
+    #toast { bottom: 12px; width: max-content; }
+  }
+  @media (max-height: 480px) {
+    header { padding-top: 6px; padding-bottom: 6px; }
+    .d-head { padding-top: 8px; padding-bottom: 8px; }
+  }
 </style>
 </head>
 <body>
 <header>
+  <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-controls="nodeSidebar" aria-expanded="false" onclick="toggleSidebar()">☰ 节点</button>
   <h1 style="cursor:pointer" title="返回主页" onclick="goHome()"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzI1NjNlYiIvPjxwYXRoIGQ9Ik0zLjQgMjAgTDIxIDEyIEwzLjQgNCBWMTAgTDE0LjUgMTIgTDMuNCAxNCBaIiBmaWxsPSIjZmZmIi8+PC9zdmc+" width="22" height="22" style="vertical-align:-5px;margin-right:6px;border-radius:5px">JarPilot 控制台</h1>
   <span class="sub" id="summary">加载中…</span>
-  <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
+  <span class="header-actions">
     <span id="roleBadge" style="display:none;background:#fef3c7;color:var(--warn);padding:2px 10px;border-radius:10px;font-size:12px">只读模式</span>
     <span class="sub">状态刷新</span>
     <select id="pageRefreshSel" onchange="pageRefreshChanged()" title="机器/服务状态的自动刷新频率">
@@ -162,15 +275,44 @@
   </span>
 </header>
 <div class="layout">
-  <div class="sidebar">
-  <input id="nodeSearch" placeholder="搜索机器…" oninput="renderNodes()"
+  <div class="sidebar-shade" onclick="toggleSidebar(false)"></div>
+  <div class="sidebar" id="nodeSidebar">
+  <input id="nodeSearch" placeholder="搜索机器、IP、分组…" oninput="renderNodes()"
     style="width:100%;padding:5px 8px;font-size:12.5px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px">
+  <button id="newNodeGroupBtn" type="button" onclick="openNodeGroupEditor('create')" hidden style="margin-bottom:6px">新建分组</button>
+  <button id="resetNodeGroupOrderBtn" type="button" onclick="submitNodeGroupOrder([])" hidden style="margin-bottom:6px">恢复分组顺序</button>
+  <div id="nodeGroupError" class="node-group-note" role="status" hidden></div>
+  <form id="nodeGroupEditor" hidden onsubmit="event.preventDefault();saveNodeGroupEditor()">
+    <strong id="nodeGroupEditorTitle"></strong>
+    <div id="nodeGroupNameField"><label for="nodeGroupNameInput">分组名称</label><input id="nodeGroupNameInput" autocomplete="off"></div>
+    <div id="nodeMoveGroupField" hidden><label for="nodeMoveGroupSelect">目标分组</label><select id="nodeMoveGroupSelect"></select></div>
+    <div style="display:flex;flex-wrap:wrap;gap:4px"><button id="nodeGroupSaveBtn" type="submit" class="primary">保存</button><button id="nodeGroupCancelBtn" type="button" onclick="closeNodeGroupEditor()">取消</button></div>
+    <div id="nodeGroupMessage" class="node-group-note" role="status" style="color:var(--bad)"></div>
+  </form>
+  <div id="nodeOrderHint" class="node-group-note" role="status" hidden></div>
   <div id="nodeList"></div>
 </div>
   <div class="main" id="main"><div class="empty">左侧选择一台机器</div></div>
 </div>
 
 <div class="drawer-bg" id="drawerBg" onclick="closeDrawers()"></div>
+
+<div class="drawer" id="serviceDrawer" role="dialog" aria-modal="true" aria-labelledby="serviceDrawerTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'serviceDrawer')"></div>
+  <div class="d-head"><strong id="serviceDrawerTitle">添加服务</strong>
+    <span><button onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body">
+    <div id="serviceDrawerTabs" class="responsive-toolbar" style="margin-bottom:14px">
+      <button id="serviceTabAdd" type="button" onclick="toggleAdd(true)">新建 JAR 服务</button>
+      <button id="serviceTabExisting" type="button" onclick="toggleExistingService(true)">添加服务</button>
+      <button id="serviceTabTomcat" type="button" onclick="toggleTomcat(true)">添加 Tomcat</button>
+    </div>
+    <div id="addWrap" hidden></div>
+    <div id="existingWrap" hidden></div>
+    <div id="tcWrap" hidden></div>
+  </div>
+</div>
 
 <div class="drawer" id="logDrawer">
   <div class="d-resize" onmousedown="startResize(event, 'logDrawer')"></div>
@@ -309,42 +451,444 @@ function fmtSize(n) {
   return n + ' B';
 }
 
-async function refresh() {
+let nodeGroups = [], nodeGroupsError = '', nodeGroupsLoading = false, nodeGroupsRead = 0, nodeGroupsAppliedRead = 0, nodeGroupsReadEpoch = 0, nodeGroupsLoaded = false;
+let nodeGroupEditor = null, nodeGroupWriteBusy = false, nodesReadTicket = 0, nodesAppliedRead = 0, nodesReadEpoch = 0, nodeDrag = null, nodeOrderSaving = false, nodeOrderSyncing = false, nodeOrderNeedsRefresh = false;
+let nodeGroupDrag = null, nodeGroupOrderSaving = false, nodeGroupOrderSyncing = false, nodeGroupOrderNeedsRefresh = false;
+const nodeGroupsCollapsed = (() => {
+  try { const values = JSON.parse(localStorage.getItem('jp_node_groups_collapsed') || '[]'); return new Set(Array.isArray(values) ? values.filter(value => typeof value === 'string') : []); }
+  catch (e) { return new Set(); }
+})();
+
+function nodeGroupsAdmin() { return svUpgradeRoleReady && myRole === 'admin'; }
+
+async function refreshNodeGroups(force = false) {
+  if ((nodeGroupsLoading || nodeGroupOrderSyncing) && !force) return false;
+  const ticket = ++nodeGroupsRead, epoch = nodeGroupsReadEpoch;
+  let applied = false;
+  nodeGroupsLoading = true;
   try {
-    nodes = await api('GET', '/api/nodes');
+    const result = await api('GET', '/api/node-groups');
+    if (!result || !Array.isArray(result.groups)) throw new Error('分组数据格式不正确');
+    if (epoch !== nodeGroupsReadEpoch) return false;
+    if (ticket < nodeGroupsAppliedRead) return true;
+    nodeGroupsAppliedRead = ticket; applied = true; nodeGroupsLoaded = true; nodeGroupOrderNeedsRefresh = false;
+    nodeGroups = result.groups.filter(group => group && typeof group.id === 'string' && group.id && typeof group.name === 'string');
+    nodeGroupsError = '';
+    return true;
+  } catch (e) {
+    if (epoch === nodeGroupsReadEpoch && ticket >= nodeGroupsAppliedRead) { nodeGroupsError = e.message; applied = true; }
+    return false;
+  } finally {
+    if (ticket === nodeGroupsRead) nodeGroupsLoading = false;
+    if (epoch === nodeGroupsReadEpoch && (applied || ticket === nodeGroupsRead)) renderNodes();
+  }
+}
+
+function storeNodeGroupCollapsed() {
+  try { localStorage.setItem('jp_node_groups_collapsed', JSON.stringify([...nodeGroupsCollapsed])); } catch (e) {}
+}
+
+function updateNodeGroupOptions(initial) {
+  if (!nodeGroupEditor || nodeGroupEditor.mode !== 'move') return;
+  const select = document.getElementById('nodeMoveGroupSelect'), value = initial === undefined ? select.value : initial;
+  const signature = JSON.stringify(nodeGroups.map(group => [group.id, group.name]));
+  if (select.dataset.groups !== signature || initial !== undefined) {
+    const oldLabel = select.selectedOptions.length ? select.selectedOptions[0].textContent : '原分组';
+    select.innerHTML = '<option value="">未分组（根目录）</option>' + nodeGroups.map(group => `<option value="${esc(group.id)}">${esc(group.name)}</option>`).join('');
+    if (value && !nodeGroups.some(group => group.id === value)) {
+      const option = document.createElement('option'); option.value = value; option.textContent = oldLabel + '（已不可用，请重新选择）'; option.disabled = true; select.appendChild(option);
+    }
+    select.value = value;
+    select.dataset.groups = signature;
+  }
+}
+
+function renderNodeGroupControls() {
+  const admin = nodeGroupsAdmin();
+  document.getElementById('newNodeGroupBtn').hidden = !admin;
+  document.getElementById('newNodeGroupBtn').disabled = nodeGroupWriteBusy;
+  const reset = document.getElementById('resetNodeGroupOrderBtn');
+  reset.hidden = !admin; reset.disabled = !!nodeGroupOrderUnavailable(); reset.title = nodeGroupOrderUnavailable() || '恢复自定义分组的默认名称顺序；根目录始终在顶部';
+  const error = document.getElementById('nodeGroupError');
+  error.hidden = !nodeGroupsError;
+  error.textContent = nodeGroupsError ? '读取分组失败：' + nodeGroupsError + '。已知分组保留，其余机器显示在未分组中。' : '';
+  const form = document.getElementById('nodeGroupEditor');
+  form.hidden = !admin || !nodeGroupEditor;
+  ['nodeGroupSaveBtn', 'nodeGroupCancelBtn', 'nodeGroupNameInput', 'nodeMoveGroupSelect'].forEach(id => { document.getElementById(id).disabled = nodeGroupWriteBusy || !admin; });
+  document.getElementById('nodeGroupSaveBtn').textContent = nodeGroupWriteBusy ? '正在保存…' : '保存';
+  if (nodeGroupEditor) updateNodeGroupOptions();
+}
+
+function openNodeGroupEditor(mode, id = '') {
+  if (!nodeGroupsAdmin()) { toast('仅管理账号可管理节点分组。', true); return; }
+  if (nodeGroupWriteBusy) { toast('分组修改正在进行，请稍候。', true); return; }
+  const group = nodeGroups.find(item => item.id === id), node = nodes.find(item => item.id === id);
+  if (mode === 'rename' && !group || mode === 'move' && !node) return;
+  nodeGroupEditor = { mode, id };
+  document.getElementById('nodeGroupEditorTitle').textContent = mode === 'create' ? '新建分组' : mode === 'rename' ? '重命名分组' : '移动机器：' + (node.label || node.name || id);
+  document.getElementById('nodeGroupNameField').hidden = mode === 'move';
+  document.getElementById('nodeMoveGroupField').hidden = mode !== 'move';
+  document.getElementById('nodeGroupNameInput').value = mode === 'rename' ? group.name : '';
+  document.getElementById('nodeGroupMessage').textContent = '';
+  if (mode === 'move') updateNodeGroupOptions(node.group_id || '');
+  renderNodeGroupControls();
+  const input = document.getElementById(mode === 'move' ? 'nodeMoveGroupSelect' : 'nodeGroupNameInput');
+  input.focus(); input.scrollIntoView({ block: 'nearest' });
+}
+
+function closeNodeGroupEditor() {
+  if (nodeGroupWriteBusy) return;
+  nodeGroupEditor = null; renderNodeGroupControls();
+}
+
+function invalidateNodeGroupReads() {
+  nodeGroupsReadEpoch++; nodesReadEpoch++;
+  // Requests from the previous generation may never complete; do not let their
+  // loading flag suppress reads for the state after a successful mutation.
+  nodeGroupsLoading = false;
+}
+
+async function saveNodeGroupEditor() {
+  if (!nodeGroupsAdmin()) { toast('仅管理账号可管理节点分组。', true); return; }
+  if (!nodeGroupEditor || nodeGroupWriteBusy) return;
+  const target = nodeGroupEditor, name = document.getElementById('nodeGroupNameInput').value.trim(), groupId = document.getElementById('nodeMoveGroupSelect').value;
+  const fail = message => { document.getElementById('nodeGroupMessage').textContent = message; toast(message, true); };
+  if (target.mode !== 'move' && !name) { fail('请填写分组名称。'); document.getElementById('nodeGroupNameInput').focus(); return; }
+  if (target.mode === 'move' && (groupId && !nodeGroups.some(group => group.id === groupId))) { fail('目标分组已不可用，请重新选择。'); return; }
+  if (target.mode === 'move' && !nodes.some(node => node.id === target.id)) { fail('目标机器已不在列表中，请重新选择。'); return; }
+  nodeGroupWriteBusy = true; invalidateNodeGroupReads(); renderNodes();
+  try {
+    const path = target.mode === 'create' ? '/api/node-groups' : target.mode === 'rename' ? '/api/node-groups/' + encodeURIComponent(target.id) + '/rename' : '/api/nodes/' + encodeURIComponent(target.id) + '/group';
+    const result = await api('POST', path, target.mode === 'move' ? { group_id: groupId } : { name });
+    if (target.mode === 'create' && result && result.group && !nodeGroups.some(group => group.id === result.group.id)) nodeGroups.push(result.group);
+    if (nodeGroupEditor === target) nodeGroupEditor = null;
+    toast(target.mode === 'move' ? '机器分组已更新' : target.mode === 'create' ? '分组已创建' : '分组名称已更新');
+    invalidateNodeGroupReads();
+    await Promise.all([refreshNodeGroups(true), refresh()]);
+  } catch (e) { invalidateNodeGroupReads(); if (nodeGroupEditor === target) fail('保存失败：' + e.message); }
+  finally { nodeGroupWriteBusy = false; renderNodes(); }
+}
+
+async function deleteNodeGroup(id) {
+  if (!nodeGroupsAdmin()) { toast('仅管理账号可管理节点分组。', true); return; }
+  if (nodeGroupWriteBusy) return;
+  const group = nodeGroups.find(item => item.id === id);
+  if (!group) return;
+  const count = nodes.filter(node => node.group_id === id).length;
+  if (!confirm(`删除分组“${group.name}”？\n组内 ${count} 台机器将返回未分组（根目录），不会删除机器或影响正在运行的服务。`)) return;
+  nodeGroupWriteBusy = true; invalidateNodeGroupReads(); renderNodes();
+  try {
+    await api('POST', '/api/node-groups/' + encodeURIComponent(id) + '/delete', {});
+    nodeGroups = nodeGroups.filter(item => item.id !== id); nodeGroupsCollapsed.delete(id); storeNodeGroupCollapsed();
+    toast('分组已删除，机器已返回未分组');
+    invalidateNodeGroupReads();
+    await Promise.all([refreshNodeGroups(true), refresh()]);
+  } catch (e) { invalidateNodeGroupReads(); toast('删除分组失败：' + e.message, true); }
+  finally { nodeGroupWriteBusy = false; renderNodes(); }
+}
+
+function nodeOrderMembers(groupId) {
+  return nodes.filter(node => (node.group_id || '') === groupId).map(node => node.id);
+}
+
+function nodeOrderUnavailable(groupId) {
+  const known = new Set(nodeGroups.map(group => group.id));
+  return !nodeGroupsAdmin() ? '仅管理账号可调整机器顺序。'
+    : document.getElementById('nodeSearch').value.trim() ? '搜索期间不能调整顺序，请先清空搜索。'
+    : nodeGroupWriteBusy ? '分组修改或排序正在保存，请稍候。'
+    : nodeOrderNeedsRefresh ? '尚未读到控制端最新顺序，请先刷新后重试。'
+    : groupId && !known.has(groupId) ? '分组信息已变化，请刷新后重试。'
+    : !groupId && nodes.some(node => node.group_id && !known.has(node.group_id)) ? '分组信息未同步完整，暂不能调整根目录顺序。' : '';
+}
+
+function updateNodeOrderHint() {
+  const hint = document.getElementById('nodeOrderHint');
+  hint.hidden = !nodeGroupsAdmin();
+  hint.textContent = nodeGroupOrderSaving ? '正在保存分组顺序…' : nodeOrderSaving ? '正在保存机器顺序…' : document.getElementById('nodeSearch').value.trim()
+    ? '搜索期间不能调整顺序，请先清空搜索。'
+    : '拖动 ⋮⋮ 或按 Alt+↑/↓ 调整顺序。';
+}
+
+function clearNodeDropMarks() {
+  document.querySelectorAll('#nodeList .node-drop-before,#nodeList .node-drop-after').forEach(row => row.classList.remove('node-drop-before', 'node-drop-after'));
+}
+
+function finishNodeDrag(render = true) {
+  if (!nodeDrag) return;
+  nodeDrag = null; clearNodeDropMarks();
+  document.querySelectorAll('#nodeList .node-dragging').forEach(row => row.classList.remove('node-dragging'));
+  if (render) renderNodes();
+}
+
+function startNodeDrag(event) {
+  const handle = event.currentTarget, id = handle.dataset.nodeId, group = handle.dataset.groupId;
+  const reason = nodeOrderUnavailable(group), order = nodeOrderMembers(group);
+  if (reason || handle.disabled || order.length < 2 || !order.includes(id)) { event.preventDefault(); if (reason) toast(reason, true); return; }
+  finishNodeGroupDrag(false);
+  nodeDrag = { id, group, order };
+  handle.closest('.node').classList.add('node-dragging');
+  event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-jarpilot-node', id);
+  event.dataTransfer.setData('text/plain', id);
+}
+
+function nodeDragOver(event) {
+  if (!nodeDrag || nodeOrderUnavailable(nodeDrag.group)) return;
+  const row = event.target.closest('.node[data-node-id]');
+  clearNodeDropMarks();
+  if (!row || row.dataset.groupId !== nodeDrag.group || row.dataset.nodeId === nodeDrag.id) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'move';
+  const bounds = row.getBoundingClientRect();
+  row.classList.add(event.clientY < bounds.top + bounds.height / 2 ? 'node-drop-before' : 'node-drop-after');
+}
+
+async function submitNodeOrder(group, order, focusId, snapshot) {
+  const reason = nodeOrderUnavailable(group);
+  if (reason) { toast(reason, true); return; }
+  if (snapshot && JSON.stringify(nodeOrderMembers(group)) !== JSON.stringify(snapshot)) {
+    toast('分组成员或机器顺序已变化，请刷新后重新排序。', true); await refresh(); return;
+  }
+  const selected = selId, name = group ? (nodeGroups.find(item => item.id === group) || {}).name || group : '根目录';
+  nodeGroupWriteBusy = true; nodeOrderSaving = true; nodesReadEpoch++;
+  renderNodes();
+  let error = null;
+  try {
+    await api('POST', '/api/node-groups/order', { group_id: group, node_ids: order });
+  } catch (e) { error = e; }
+  // Read the authoritative order on both success and failure; never leave a local guess applied.
+  nodesReadEpoch++; nodeOrderSyncing = true;
+  const refreshed = await refresh(true);
+  nodeOrderSyncing = false; nodeOrderNeedsRefresh = !refreshed;
+  nodeGroupWriteBusy = false; nodeOrderSaving = false; renderNodes();
+  if (error) toast('保存“' + name + '”顺序失败：' + error.message + (refreshed ? '。已刷新控制端实际顺序，请重试。' : '。读取最新顺序失败，请刷新后重试。'), true);
+  else toast((order.length ? '已保存“' + name + '”的机器顺序' : '“' + name + '”已恢复默认名称顺序') + (refreshed ? '' : '；读取最新顺序失败，请刷新。'), !refreshed);
+  const active = document.activeElement;
+  if (focusId && selected === selId && (active === document.body || active && active.matches('.node-drag-handle'))) {
+    const handle = [...document.querySelectorAll('.node-drag-handle')].find(button => button.dataset.nodeId === focusId && button.dataset.groupId === group);
+    if (handle && !handle.disabled) handle.focus({ preventScroll: true });
+  }
+}
+
+async function dropNode(event) {
+  if (!nodeDrag) return;
+  event.preventDefault(); event.stopPropagation();
+  const drag = nodeDrag, row = event.target.closest('.node[data-node-id]');
+  const group = event.target.closest('.node-group');
+  const after = row && event.clientY >= row.getBoundingClientRect().top + row.getBoundingClientRect().height / 2;
+  finishNodeDrag(false);
+  if (!row || row.dataset.groupId !== drag.group) {
+    renderNodes(); if (group && group.dataset.groupId !== drag.group) toast('只能在同一分组内排序；跨组请使用机器旁的“分组”按钮。', true); return;
+  }
+  if (row.dataset.nodeId === drag.id) { renderNodes(); return; }
+  const order = drag.order.filter(id => id !== drag.id), at = order.indexOf(row.dataset.nodeId);
+  if (at < 0) { renderNodes(); return; }
+  order.splice(at + (after ? 1 : 0), 0, drag.id);
+  if (JSON.stringify(order) === JSON.stringify(drag.order)) { renderNodes(); return; }
+  await submitNodeOrder(drag.group, order, drag.id, drag.order);
+}
+
+async function nodeOrderKey(event) {
+  if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+  event.preventDefault(); event.stopPropagation();
+  const handle = event.currentTarget, group = handle.dataset.groupId, id = handle.dataset.nodeId, reason = nodeOrderUnavailable(group);
+  if (reason || handle.disabled) { if (reason) toast(reason, true); return; }
+  const snapshot = nodeOrderMembers(group), index = snapshot.indexOf(id), next = index + (event.key === 'ArrowUp' ? -1 : 1);
+  if (index < 0 || next < 0 || next >= snapshot.length) return;
+  const order = snapshot.slice(); [order[index], order[next]] = [order[next], order[index]];
+  await submitNodeOrder(group, order, id, snapshot);
+}
+
+function nodeGroupOrderUnavailable() {
+  return !nodeGroupsAdmin() ? '仅管理账号可调整分组顺序。'
+    : document.getElementById('nodeSearch').value.trim() ? '搜索期间不能调整分组顺序，请先清空搜索。'
+    : nodeGroupWriteBusy ? '分组修改或排序正在保存，请稍候。'
+    : !nodeGroupsLoaded || nodeGroupsError || nodeGroupOrderNeedsRefresh ? '尚未读到完整分组信息，请先刷新后重试。' : '';
+}
+
+function finishNodeGroupDrag(render = true) {
+  if (!nodeGroupDrag) return;
+  nodeGroupDrag = null;
+  document.querySelectorAll('#nodeList .group-dragging,#nodeList .group-drop-before,#nodeList .group-drop-after').forEach(group => group.classList.remove('group-dragging', 'group-drop-before', 'group-drop-after'));
+  if (render) renderNodes();
+}
+
+function startNodeGroupDrag(event) {
+  const handle = event.currentTarget, id = handle.dataset.groupId, reason = nodeGroupOrderUnavailable(), order = nodeGroups.map(group => group.id);
+  if (reason || handle.disabled || !id || !order.includes(id) || order.length < 2) { event.preventDefault(); if (reason) toast(reason, true); return; }
+  finishNodeDrag(false); nodeGroupDrag = { id, order };
+  handle.closest('.node-group').classList.add('group-dragging');
+  event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-jarpilot-node-group', id); event.dataTransfer.setData('text/plain', id);
+}
+
+function nodeGroupDragOver(event) {
+  if (!nodeGroupDrag || nodeGroupOrderUnavailable()) return;
+  document.querySelectorAll('#nodeList .group-drop-before,#nodeList .group-drop-after').forEach(group => group.classList.remove('group-drop-before', 'group-drop-after'));
+  const target = event.target.closest('.node-group');
+  if (!target || !target.dataset.groupId || target.dataset.groupId === nodeGroupDrag.id) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'move';
+  const bounds = target.querySelector('.node-group-head').getBoundingClientRect();
+  target.classList.add(event.clientY < bounds.top + bounds.height / 2 ? 'group-drop-before' : 'group-drop-after');
+}
+
+async function submitNodeGroupOrder(order, focusId, snapshot) {
+  const reason = nodeGroupOrderUnavailable();
+  if (reason) { toast(reason, true); return; }
+  if (snapshot && JSON.stringify(nodeGroups.map(group => group.id)) !== JSON.stringify(snapshot)) {
+    toast('分组列表或顺序已变化，请刷新后重新排序。', true); await refreshNodeGroups(true); renderNodes(); return;
+  }
+  const selected = selId;
+  nodeGroupWriteBusy = true; nodeGroupOrderSaving = true; nodeGroupsReadEpoch++; renderNodes();
+  let error = null;
+  try { await api('POST', '/api/node-groups/group-order', { group_ids: order }); }
+  catch (e) { error = e; }
+  nodeGroupsReadEpoch++; nodeGroupOrderSyncing = true;
+  const refreshed = await refreshNodeGroups(true);
+  nodeGroupOrderSyncing = false; nodeGroupOrderNeedsRefresh = !refreshed;
+  nodeGroupWriteBusy = false; nodeGroupOrderSaving = false; renderNodes();
+  if (error) toast('保存分组顺序失败：' + error.message + (refreshed ? '。已刷新控制端实际顺序，请重试。' : '。读取最新分组失败，请刷新后重试。'), true);
+  else toast((order.length ? '分组顺序已保存' : '分组已恢复默认名称顺序') + (refreshed ? '' : '；读取最新分组失败，请刷新。'), !refreshed);
+  const active = document.activeElement;
+  if (focusId && selected === selId && (active === document.body || active && active.matches('.node-group-drag-handle'))) {
+    const handle = [...document.querySelectorAll('.node-group-drag-handle')].find(button => button.dataset.groupId === focusId);
+    if (handle && !handle.disabled) handle.focus({ preventScroll: true });
+  }
+}
+
+async function dropNodeGroup(event) {
+  if (!nodeGroupDrag) return;
+  event.preventDefault(); event.stopPropagation();
+  const drag = nodeGroupDrag, target = event.target.closest('.node-group');
+  const bounds = target && target.querySelector('.node-group-head').getBoundingClientRect(), after = bounds && event.clientY >= bounds.top + bounds.height / 2;
+  finishNodeGroupDrag(false);
+  if (!target || !target.dataset.groupId) { renderNodes(); if (target) toast('根目录固定在顶部，不能参与分组排序。', true); return; }
+  if (target.dataset.groupId === drag.id) { renderNodes(); return; }
+  const order = drag.order.filter(id => id !== drag.id), index = order.indexOf(target.dataset.groupId);
+  if (index < 0) { renderNodes(); return; }
+  order.splice(index + (after ? 1 : 0), 0, drag.id);
+  if (JSON.stringify(order) === JSON.stringify(drag.order)) { renderNodes(); return; }
+  await submitNodeGroupOrder(order, drag.id, drag.order);
+}
+
+async function nodeGroupOrderKey(event) {
+  if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+  event.preventDefault(); event.stopPropagation();
+  const id = event.currentTarget.dataset.groupId, reason = nodeGroupOrderUnavailable();
+  if (reason || event.currentTarget.disabled) { if (reason) toast(reason, true); return; }
+  const snapshot = nodeGroups.map(group => group.id), index = snapshot.indexOf(id), next = index + (event.key === 'ArrowUp' ? -1 : 1);
+  if (index < 0 || next < 0 || next >= snapshot.length) return;
+  const order = snapshot.slice(); [order[index], order[next]] = [order[next], order[index]];
+  await submitNodeGroupOrder(order, id, snapshot);
+}
+
+document.getElementById('nodeList').addEventListener('dragover', nodeDragOver);
+document.getElementById('nodeList').addEventListener('drop', dropNode);
+document.getElementById('nodeList').addEventListener('dragover', nodeGroupDragOver);
+document.getElementById('nodeList').addEventListener('drop', dropNodeGroup);
+document.addEventListener('dragend', () => finishNodeDrag());
+document.addEventListener('dragend', () => finishNodeGroupDrag());
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && nodeDrag) finishNodeDrag(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && nodeGroupDrag) finishNodeGroupDrag(); });
+window.addEventListener('blur', () => finishNodeDrag());
+window.addEventListener('blur', () => finishNodeGroupDrag());
+
+document.getElementById('nodeList').addEventListener('click', event => {
+  const action = event.target.closest('[data-group-action], [data-node-action]');
+  if (!action) return;
+  event.preventDefault(); event.stopPropagation();
+  if (action.disabled) return;
+  const id = action.dataset.groupId;
+  if (action.dataset.groupAction === 'toggle') {
+    if (document.getElementById('nodeSearch').value.trim()) return;
+    if (nodeGroupsCollapsed.has(id)) nodeGroupsCollapsed.delete(id); else nodeGroupsCollapsed.add(id);
+    storeNodeGroupCollapsed(); renderNodes();
+  } else if (action.dataset.groupAction === 'rename') openNodeGroupEditor('rename', id);
+  else if (action.dataset.groupAction === 'delete') deleteNodeGroup(id);
+  else if (action.dataset.groupAction === 'reset-order') submitNodeOrder(id, []);
+  else if (action.dataset.nodeAction === 'move') openNodeGroupEditor('move', action.dataset.nodeId);
+  else if (action.dataset.nodeAction === 'label') editNodeLabel(action.dataset.nodeId);
+  else if (action.dataset.nodeAction === 'remove') { const node = nodes.find(item => item.id === action.dataset.nodeId); if (node) removeNode(node.id, node.name); }
+}, true);
+
+async function refresh(forceNodeOrder = false) {
+  if (nodeOrderSyncing && !forceNodeOrder) return false;
+  const ticket = ++nodesReadTicket, epoch = nodesReadEpoch;
+  refreshNodeGroups();
+  try {
+    const result = await api('GET', '/api/nodes');
+    if (epoch !== nodesReadEpoch) return false;
+    if (ticket < nodesAppliedRead) return true;
+    nodesAppliedRead = ticket;
+    nodes = result;
+    nodeOrderNeedsRefresh = false;
     const online = nodes.filter(n => n.online).length;
     document.getElementById('summary').textContent = `节点 ${nodes.length} 台，在线 ${online} 台`;
     renderNodes();
     renderMain();
     // 选中节点时顺带刷新反代运行状态（PID/端口）
     if (selId && nodes.find(x => x.id === selId && x.online)) loadNgRow(true);
+    return true;
   } catch (e) {
-    document.getElementById('summary').textContent = '连接失败: ' + e.message;
+    if (epoch === nodesReadEpoch && ticket >= nodesAppliedRead) document.getElementById('summary').textContent = '连接失败: ' + e.message;
+    return false;
   }
 }
 
 function renderNodes() {
   const el = document.getElementById('nodeList');
+  renderNodeGroupControls();
+  updateNodeOrderHint();
+  if (nodeGroupDrag) {
+    if (!nodeGroupOrderUnavailable()) return;
+    finishNodeGroupDrag(false);
+  }
+  if (nodeDrag) {
+    if (!nodeOrderUnavailable(nodeDrag.group)) return;
+    finishNodeDrag(false);
+  }
+  const focusedNode = document.activeElement && document.activeElement.matches('.node-drag-handle') ? document.activeElement.dataset.nodeId : null;
+  const focusedGroup = document.activeElement && document.activeElement.matches('.node-group-drag-handle') ? document.activeElement.dataset.groupId : null;
   const nq = (document.getElementById('nodeSearch') ? document.getElementById('nodeSearch').value.trim().toLowerCase() : '');
-  if (!nodes.length) { el.innerHTML = '<div class="empty">暂无节点<br><small>在目标机器执行 jarpilot-agent join 接入</small></div>'; return; }
-  const shown = nq ? nodes.filter(n => (n.name + ' ' + (n.label || '')).toLowerCase().includes(nq)) : nodes;
-  el.innerHTML = shown.map(n => {
+  const known = new Set(nodeGroups.map(group => group.id)), admin = nodeGroupsAdmin();
+  const nodeHTML = (n, groupId) => {
     const svcs = n.services || [];
     const run = svcs.filter(s => s.state === 'running').length;
     const badList = svcs.filter(s => s.state === 'failed' || s.healthy === false).map(s => s.name);
     const warn = n.online && badList.length
       ? `<span title="异常服务: ${esc(badList.join('、'))}" style="color:var(--bad);margin-left:2px">⚠</span>` : '';
     const rm = n.online ? '' :
-      `<span class="rmnode" title="从列表移除该离线节点" onclick="event.stopPropagation();removeNode('${esc(n.id)}','${esc(n.name)}')">✕</span>`;
-    const ed = `<span class="ednode" title="设置中文名/备注" onclick="event.stopPropagation();editNodeLabel('${esc(n.id)}')">✎</span>`;
-    return `<div class="node ${n.id === selId ? 'sel' : ''}" onclick="selNode('${esc(n.id)}')">
-      <div class="nm"><span class="dot ${n.online ? 'on' : ''}"></span>${esc(n.name)}${warn}${n.label ? `<span class="lbl">· ${esc(n.label)}</span>` : ''}${ed}${rm}</div>
+      `<span class="rmnode" title="从列表移除该离线节点" data-node-action="remove" data-node-id="${esc(n.id)}">✕</span>`;
+    const ed = `<span class="ednode" title="设置中文名/备注" data-node-action="label" data-node-id="${esc(n.id)}">✎</span>`;
+    const move = admin ? `<button class="node-move-btn" type="button" data-node-action="move" data-node-id="${esc(n.id)}" ${nodeGroupWriteBusy ? 'disabled' : ''}>分组</button>` : '';
+    const orderReason = nodeOrderUnavailable(groupId) || (nodeOrderMembers(groupId).length < 2 ? '当前分组至少需要两台机器才能调整顺序。' : '');
+    const drag = admin ? `<button class="node-drag-handle" type="button" data-node-action="order-handle" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" draggable="${!orderReason}" ${orderReason ? 'disabled' : ''} title="${esc(orderReason || '拖动在本组内排序；Alt+↑/↓调整顺序')}" aria-label="${esc('调整机器 ' + n.name + ' 的顺序')}" ondragstart="startNodeDrag(event)" ondragend="finishNodeDrag()" onkeydown="nodeOrderKey(event)">⋮⋮</button>` : '';
+    const inlineID = esc(JSON.stringify(String(n.id)).slice(1, -1).replace(/'/g, "\\'"));
+    return `<div class="node ${n.id === selId ? 'sel' : ''}" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" onclick="selNode('${inlineID}')">
+      <div class="nm">${drag}<span class="dot ${n.online ? 'on' : ''}"></span>${esc(n.name)}${warn}${n.label ? `<span class="lbl">· ${esc(n.label)}</span>` : ''}${ed}${rm}${move}</div>
       <div class="meta">${n.ip ? esc(n.ip) + ' · ' : ''}${esc(n.os)}/${esc(n.arch)} · 服务 ${run}/${svcs.length} 运行中</div>
+      ${n.group_id && !known.has(n.group_id) ? '<div class="node-group-note">分组信息待同步</div>' : ''}
     </div>`;
-  }).join('');
+  };
+  el.innerHTML = [{ id: '', name: '根目录' }, ...nodeGroups].map(group => {
+    const members = nodes.filter(node => (known.has(node.group_id) ? node.group_id : '') === group.id);
+    const groupMatch = nq && group.name.toLowerCase().includes(nq);
+    const shown = nq && !groupMatch ? members.filter(node => [node.name, node.label, node.ip].join(' ').toLowerCase().includes(nq)) : members;
+    if (nq && !groupMatch && !shown.length) return '';
+    const expanded = !!nq || !nodeGroupsCollapsed.has(group.id);
+    const orderReason = nodeOrderUnavailable(group.id);
+    const groupOrderReason = nodeGroupOrderUnavailable() || (nodeGroups.length < 2 ? '至少需要两个自定义分组才能调整分组顺序。' : '');
+    const groupDrag = group.id && admin ? `<button class="node-group-drag-handle" type="button" data-group-action="order-handle" data-group-id="${esc(group.id)}" draggable="${!groupOrderReason}" ${groupOrderReason ? 'disabled' : ''} title="${esc(groupOrderReason || '拖动调整分组顺序；Alt+↑/↓也可移动，根目录固定在顶部')}" aria-label="${esc('调整分组 ' + group.name + ' 的顺序')}" ondragstart="startNodeGroupDrag(event)" ondragend="finishNodeGroupDrag()" onkeydown="nodeGroupOrderKey(event)">⋮⋮</button>` : '';
+    const actions = admin ? `<span class="node-group-actions"><button type="button" data-group-action="reset-order" data-group-id="${esc(group.id)}" title="${esc(orderReason || '恢复默认机器名称顺序')}" ${orderReason ? 'disabled' : ''}>恢复默认</button>${group.id ? `<button type="button" data-group-action="rename" data-group-id="${esc(group.id)}" title="重命名分组" ${nodeGroupWriteBusy ? 'disabled' : ''}>✎</button><button type="button" class="danger" data-group-action="delete" data-group-id="${esc(group.id)}" title="删除分组" ${nodeGroupWriteBusy ? 'disabled' : ''}>×</button>` : ''}</span>` : '';
+    return `<section class="node-group" data-group-id="${esc(group.id)}"><div class="node-group-head">${groupDrag}
+      <button type="button" class="node-group-toggle" data-group-action="toggle" data-group-id="${esc(group.id)}" aria-expanded="${expanded}"><span>${expanded ? '▾' : '▸'}</span><span class="node-group-name">${esc(group.name)}</span><span class="node-group-count">${nq ? shown.length + '/' : ''}${members.length}</span></button>${actions}</div>
+      <div class="node-group-body" ${expanded ? '' : 'hidden'}>${shown.map(node => nodeHTML(node, group.id)).join('') || '<div class="node-group-note">暂无节点</div>'}</div></section>`;
+  }).join('') || '<div class="node-group-note">没有匹配的机器或分组</div>';
+  if (focusedNode) { const handle = [...el.querySelectorAll('.node-drag-handle')].find(button => button.dataset.nodeId === focusedNode); if (handle && !handle.disabled) handle.focus({ preventScroll: true }); }
+  else if (focusedGroup) { const handle = [...el.querySelectorAll('.node-group-drag-handle')].find(button => button.dataset.groupId === focusedGroup); if (handle && !handle.disabled) handle.focus({ preventScroll: true }); }
 }
 
-function selNode(id) { selId = id; renderNodes(); renderMain(); }
+function selNode(id) {
+  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open'))) closeDrawers();
+  selId = id; renderNodes(); renderMain();
+}
 
 function goHome() {
   closeDrawers();
@@ -380,9 +924,23 @@ async function removeNode(id, name) {
 let builtFor = null;
 
 function renderMain() {
+  if (serviceColumnResize) {
+    if (serviceColumnResize.nodeId === selId && nodes.some(n => n.id === selId)) return;
+    finishServiceColumnResize(false, false);
+  }
+  // A refresh must not replace the drag source before the browser delivers drop/dragend.
+  if (serviceDrag) {
+    if (serviceDrag.nodeId === selId && nodes.some(n => n.id === selId)) return;
+    finishServiceDrag(false);
+  }
+  const focusedService = builtFor === selId && document.activeElement && document.activeElement.matches('#svcTbody .svc-drag-handle')
+    ? document.activeElement.dataset.service : null;
+  const focusedSelection = builtFor === selId && document.activeElement && document.activeElement.matches('#svcTbody .svc-select')
+    ? document.activeElement.dataset.service : null;
   rememberDialDraft();
   rememberExistingDraft();
   syncExistingNode();
+  syncServiceDrawerNode();
   const el = document.getElementById('main');
   const n = nodes.find(x => x.id === selId);
   if (!n) {
@@ -442,42 +1000,50 @@ function renderMain() {
           </select>
         </span>
       </div>
-      <div style="margin-bottom:8px">
-        <button onclick="batchAct('start')">全部启动</button>
-        <button onclick="batchAct('stop')">全部停止</button>
-        <button onclick="batchAct('restart')">全部重启</button>
+      <div class="service-toolbar" style="margin-bottom:8px">
+        <button id="svcAllStart" onclick="batchAct('start')">全部启动</button>
+        <button id="svcAllStop" onclick="batchAct('stop')">全部停止</button>
+        <button id="svcAllRestart" onclick="batchAct('restart')">全部重启</button>
         <input id="svcSearch" placeholder="过滤服务…" oninput="renderMain()"
           style="width:140px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-left:8px">
       </div>
-      <table>
-        <thead><tr><th class="sortable" onclick="setSort('name')">服务<span class="sind" id="si_name"></span></th>
-          <th class="sortable" onclick="setSort('state')"><span style="pointer-events:none">状态</span><span class="sind" id="si_state"></span><span class="help" title="running = 运行中
+      <div class="service-selection-toolbar">
+        <span id="svcSelectedCount" role="status" aria-live="polite">已选 0 项</span>
+        <button id="svcSelectedStart" onclick="batchAct('start', true)">启动所选</button>
+        <button id="svcSelectedStop" onclick="batchAct('stop', true)">停止所选</button>
+        <button id="svcSelectedRestart" onclick="batchAct('restart', true)">重启所选</button>
+        <button id="svcClearSelection" onclick="clearServiceSelection()">清空选择</button>
+      </div>
+      <div class="service-order-controls">
+        <button id="svcManualSort" type="button" onclick="setManualServiceOrder()">手动顺序</button>
+        <button id="svcResetOrder" type="button" onclick="resetServiceOrder()">恢复默认</button>
+        <button id="svcResetWidths" type="button" onclick="resetServiceColumnWidths()">恢复列宽</button>
+        <span id="svcOrderHint" role="status" aria-live="polite"></span>
+      </div>
+      <div class="service-table-scroll" tabindex="0" role="region" aria-label="服务列表，可横向滚动">
+      <table id="serviceTable">
+        <colgroup>${serviceColumns.map(column => `<col data-col="${column.key}">`).join('')}</colgroup>
+        <thead><tr><th class="svc-check-column"><input id="svcSelectAll" type="checkbox" aria-label="全选当前筛选结果中的服务" onchange="toggleVisibleServiceSelection(this.checked)"></th>
+          <th class="sortable" data-sort="name" tabindex="0" onclick="setSort('name')" onkeydown="serviceSortKey(event, 'name')">服务<span class="sind" id="si_name"></span></th>
+          <th class="sortable" data-sort="state" tabindex="0" onclick="setSort('state')" onkeydown="serviceSortKey(event, 'state')"><span style="pointer-events:none">状态</span><span class="sind" id="si_state"></span><span class="help" title="running = 运行中
 starting = 启动中
 backoff = 进程异常退出，等待自动重启
 failed = 连续多次重启失败，已放弃（可点“启动”重试）
 stopped = 已停止">?</span></th>
-          <th>PID</th>
-          <th class="sortable" onclick="setSort('mem_rss')">内存<span class="sind" id="si_mem_rss"></span></th>
-          <th class="sortable" onclick="setSort('uptime_sec')">运行时长<span class="sind" id="si_uptime_sec"></span></th>
-          <th class="sortable" onclick="setSort('restarts')"><span style="pointer-events:none">重启</span><span class="sind" id="si_restarts"></span><span class="help" title="被 agent 自动拉起的次数（进程崩溃后自动重启会 +1）">?</span></th>
+          <th class="sortable" data-sort="pid" tabindex="0" onclick="setSort('pid')" onkeydown="serviceSortKey(event, 'pid')">PID<span class="sind" id="si_pid"></span></th>
+          <th class="sortable" data-sort="mem_rss" tabindex="0" onclick="setSort('mem_rss')" onkeydown="serviceSortKey(event, 'mem_rss')">内存<span class="sind" id="si_mem_rss"></span></th>
+          <th class="sortable" data-sort="uptime_sec" tabindex="0" onclick="setSort('uptime_sec')" onkeydown="serviceSortKey(event, 'uptime_sec')">运行时长<span class="sind" id="si_uptime_sec"></span></th>
+          <th class="sortable" data-sort="restarts" tabindex="0" onclick="setSort('restarts')" onkeydown="serviceSortKey(event, 'restarts')"><span style="pointer-events:none">重启</span><span class="sind" id="si_restarts"></span><span class="help" title="被 agent 自动拉起的次数（进程崩溃后自动重启会 +1）">?</span></th>
           <th>健康<span class="help" title="OK = 健康检查通过（端口可连通 / HTTP 返回正常）
 FAIL = 健康检查不通过
 - = 该服务未配置健康检查">?</span></th>
           <th>JAR</th>
           <th>前端<span class="help" title="该服务的前端静态资源目录（可多个），在「修改」抽屉里上传/浏览/重命名">?</span></th>
           <th>操作</th></tr></thead>
-        <tbody id="svcTbody"></tbody>
+        <tbody id="svcTbody" ondragover="serviceDragOver(event)" ondrop="serviceDrop(event)"></tbody>
       </table>
+      </div>
     </div>
-    <div class="card">
-      <h2 style="display:flex;gap:16px;align-items:center">
-        <span style="cursor:pointer" onclick="toggleAdd()">＋ 添加服务 <span id="addArrow">▸</span></span>
-        <span style="cursor:pointer;font-weight:400;font-size:13px;color:var(--accent)" onclick="toggleTomcat()">＋ 添加 Tomcat <span id="tcArrow">▸</span></span>
-      </h2>
-      <div id="addWrap"></div>
-      <div id="tcWrap"></div>
-    </div>
-    <div id="existingWrap"></div>
     <div id="dbWrap"></div>`;
     builtFor = selId;
     initSiBar();
@@ -485,40 +1051,41 @@ FAIL = 健康检查不通过
     loadJdks();
     loadDBs();
   }
-  let svcs = [...(n.services || [])];
+  const svcSort = serviceView(n.id);
+  const selectedServices = selectedServiceNames(n.id);
+  let svcs = orderedServices(n);
   const sq = (document.getElementById('svcSearch') ? document.getElementById('svcSearch').value.trim().toLowerCase() : '');
   if (sq) svcs = svcs.filter(s => (s.name + ' ' + (s.label || '')).toLowerCase().includes(sq));
-  if (svcSort.key) {
-    const k = svcSort.key;
-    svcs.sort((a, b) => {
-      const av = a[k], bv = b[k];
-      const r = typeof av === 'string' || typeof bv === 'string'
-        ? String(av || '').localeCompare(String(bv || ''))
-        : (av || 0) - (bv || 0);
-      return r * svcSort.dir;
-    });
-  }
-  ['name', 'state', 'mem_rss', 'uptime_sec', 'restarts'].forEach(k => {
+  serviceSortKeys.forEach(k => {
     const el = document.getElementById('si_' + k);
     if (el) el.textContent = svcSort.key === k ? (svcSort.dir > 0 ? '▲' : '▼') : '';
+    const heading = document.querySelector('#serviceTable th[data-sort="' + k + '"]');
+    if (heading) heading.setAttribute('aria-sort', svcSort.key === k ? (svcSort.dir > 0 ? 'ascending' : 'descending') : 'none');
   });
+  const dragBlocked = sq ? '清空服务筛选后可拖动排序。' : svcSort.key ? '点击“手动顺序”后可拖动排序。' : '';
+  document.getElementById('svcManualSort').setAttribute('aria-pressed', String(!svcSort.key));
+  document.getElementById('svcOrderHint').textContent = dragBlocked || '拖动 ⋮⋮ 调整显示顺序，也可聚焦手柄后按 Alt + ↑ / ↓；按节点在本浏览器记住。';
   const rows = svcs.map(s => {
     const ht = s.health_target
       ? `<div style="color:var(--muted);font-size:11px">${esc(s.health_target.length > 24 ? '…' + s.health_target.slice(-22) : s.health_target)}</div>` : '';
     const health = (s.healthy === undefined || s.healthy === null ? '-' :
       (s.healthy ? '<span class="tag ok">OK</span>' : '<span class="tag FAIL">FAIL</span>')) + ht;
     const active = s.state === 'running' || s.state === 'starting' || s.state === 'backoff';
-    return `<tr>
-      <td><strong>${esc(s.name)}</strong>${s.label ? `<div style="color:var(--muted);font-size:12px">${esc(s.label)}</div>` : ''}</td>
-      <td><span class="tag ${esc(s.state)}">${esc(s.state)}</span></td>
-      <td>${s.pid || '-'}</td>
-      <td>${s.mem_rss ? fmtGB(s.mem_rss) : '-'}</td>
-      <td>${fmtUptime(s.uptime_sec)}</td>
-      <td>${s.restarts}</td>
-      <td>${health}</td>
-      <td class="jar" title="${esc(s.jar)}">${esc(s.jar)}</td>
-      <td class="jar" title="${esc((s.web_dirs || []).join('\n'))}">${(s.web_dirs || []).map(d => esc(baseName(d))).join('、') || '-'}</td>
-      <td>
+    return `<tr data-service="${esc(s.name)}" class="${selectedServices.has(s.name) ? 'svc-selected' : ''}">
+      <td class="svc-check-column"><input type="checkbox" class="svc-select" data-service="${esc(s.name)}" aria-label="选择服务 ${esc(s.name)}" ${selectedServices.has(s.name) ? 'checked' : ''} onchange="toggleServiceSelection(this)"></td>
+      <td class="svc-name" data-label="服务"><div class="svc-title"><button type="button" class="svc-drag-handle" data-service="${esc(s.name)}" draggable="${!dragBlocked}" ${dragBlocked ? 'disabled' : ''}
+        title="${esc(dragBlocked || '拖动调整顺序，或按 Alt + ↑ / ↓')}" aria-label="调整 ${esc(s.name)} 的显示顺序"
+        ondragstart="startServiceDrag(event)" ondragend="finishServiceDrag()" onkeydown="serviceOrderKey(event)">⋮⋮</button>
+        <span><strong>${esc(s.name)}</strong>${s.label ? `<span class="svc-label">${esc(s.label)}</span>` : ''}</span></div></td>
+      <td data-label="状态"><span class="tag ${esc(s.state)}">${esc(s.state)}</span></td>
+      <td data-label="PID">${s.pid || '-'}</td>
+      <td data-label="内存">${s.mem_rss ? fmtGB(s.mem_rss) : '-'}</td>
+      <td data-label="运行时长">${fmtUptime(s.uptime_sec)}</td>
+      <td data-label="重启">${s.restarts}</td>
+      <td data-label="健康">${health}</td>
+      <td class="jar" data-label="JAR" title="${esc(s.jar)}">${esc(s.jar)}</td>
+      <td class="jar" data-label="前端" title="${esc((s.web_dirs || []).join('\n'))}">${(s.web_dirs || []).map(d => esc(baseName(d))).join('、') || '-'}</td>
+      <td class="svc-actions" data-label="操作">
         <button ${active ? 'disabled title="服务已在运行"' : ''} onclick="act('${esc(s.name)}','start')">启动</button>
         <button ${active ? '' : 'disabled title="服务未在运行"'} onclick="act('${esc(s.name)}','stop')">停止</button>
         <button ${active ? '' : 'disabled title="服务未在运行"'} onclick="act('${esc(s.name)}','restart')">重启</button>
@@ -536,9 +1103,8 @@ FAIL = 健康检查不通过
     <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
     <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="openLogs('@agent')">Agent 日志</button>
     <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>
-    ${svUpgradeRoleReady && myRole === 'admin' ? (n.existing_services
-      ? `<button id="existingServiceBtn" ${n.online ? '' : 'disabled'} onclick="toggleExistingService()">添加已有服务</button>`
-      : '<span style="font-size:12px;font-weight:400;color:var(--muted)">添加已有服务需先升级 Agent 至 0.21.0</span>') : ''}
+    ${svUpgradeRoleReady && myRole === 'admin'
+      ? `<button id="existingServiceBtn" ${n.online ? '' : 'disabled'} onclick="${n.existing_services ? 'toggleExistingService()' : 'toggleAdd(true)'}">添加服务</button>` : ''}
     ${svUpgradeRoleReady && myRole === 'admin' && n.online && svVersion && n.version !== svVersion
       ? `<button style="font-weight:400;border-color:var(--warn);color:var(--warn)" onclick="pickAgentUp()"
            title="${n.preserve_upgrade ? '保留受管 JAR 进程与 PID，重启 Agent' : '旧版 Agent 首次迁移需要安排维护，暂不支持保留进程升级'}">升级 Agent ${esc(n.version)}→${esc(svVersion)}</button>`
@@ -557,10 +1123,11 @@ FAIL = 健康检查不通过
     const ngPid = ngRowData.running && ngRowData.pid ? ngRowData.pid : '-';
     const listen = ngRowData.listen ? `<div style="color:var(--muted);font-size:11px">${esc(ngRowData.listen)}</div>` : '';
     ngRowHtml = `<tr>
+      <td class="svc-check-column"></td>
       <td><strong>反向代理</strong><div style="color:var(--muted);font-size:12px">${okCfg ? esc(ngType) : 'nginx / crest'}${listen}</div></td>
       <td>${stateTag}</td><td>${ngPid}</td><td>-</td><td>-</td><td>-</td><td>-</td>
       <td class="jar" title="${esc(conf)}">${esc(conf)}</td><td>-</td>
-      <td>
+      <td class="svc-actions">
         <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('start')">启动</button>
         <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('stop')">停止</button>
         <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="openNginxLogs()">日志</button>
@@ -570,7 +1137,15 @@ FAIL = 健康检查不通过
       </td></tr>`;
   }
   document.getElementById('svcTbody').innerHTML =
-    (rows + ngRowHtml) || '<tr><td colspan="10" class="empty">该机器暂无受管服务</td></tr>';
+    (rows + ngRowHtml) || '<tr><td colspan="11" class="empty">该机器暂无受管服务</td></tr>';
+  updateServiceSelectionUI();
+  initServiceColumns();
+  applyServiceColumnWidths();
+  if (focusedService !== null) focusServiceHandle(focusedService);
+  if (focusedSelection !== null) {
+    const checkbox = [...document.querySelectorAll('#svcTbody .svc-select')].find(input => input.dataset.service === focusedSelection);
+    if (checkbox) checkbox.focus({ preventScroll: true });
+  }
   renderExistingService();
 }
 
@@ -638,25 +1213,458 @@ async function ngQuickOp(op) {
   } catch (e) { toast(e.message, true); }
 }
 
-// 服务表格排序：点列头切换 升序→降序→取消
-let svcSort = { key: null, dir: 1 };
+// Column widths apply to this browser's service tables, independent of node ordering.
+const serviceColumns = [
+  { key: 'select', label: '选择', width: 38, min: 38 },
+  { key: 'name', label: '服务', width: 180, min: 100 },
+  { key: 'state', label: '状态', width: 104, min: 96 },
+  { key: 'pid', label: 'PID', width: 80, min: 60 },
+  { key: 'mem_rss', label: '内存', width: 88, min: 68 },
+  { key: 'uptime_sec', label: '运行时长', width: 100, min: 80 },
+  { key: 'restarts', label: '重启次数', width: 76, min: 64 },
+  { key: 'healthy', label: '健康', width: 100, min: 72 },
+  { key: 'jar', label: 'JAR', width: 190, min: 100 },
+  { key: 'web_dirs', label: '前端', width: 150, min: 90 },
+  { key: 'actions', label: '操作', width: 225, min: 140 }
+];
+let serviceColumnWidths = loadServiceColumnWidths(), serviceColumnResize = null;
 
-function setSort(k) {
-  if (svcSort.key === k) {
-    if (svcSort.dir === 1) svcSort.dir = -1;
-    else svcSort = { key: null, dir: 1 };
-  } else {
-    svcSort = { key: k, dir: 1 };
+function loadServiceColumnWidths() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('jp_service_column_widths') || 'null');
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null;
+    const widths = {};
+    for (const column of serviceColumns) {
+      if (!Number.isFinite(saved[column.key])) return null;
+      widths[column.key] = column.key === 'select' ? 38 : Math.max(column.min, Math.min(1200, saved[column.key]));
+    }
+    return widths;
+  } catch (e) { return null; }
+}
+
+function storeServiceColumnWidths() {
+  try {
+    if (serviceColumnWidths) localStorage.setItem('jp_service_column_widths', JSON.stringify(serviceColumnWidths));
+    else localStorage.removeItem('jp_service_column_widths');
+  } catch (e) { toast('列宽已应用，但浏览器无法保存设置。', true); }
+}
+
+function initServiceColumns() {
+  const headings = document.querySelectorAll('#serviceTable thead th');
+  serviceColumns.forEach((column, i) => {
+    const heading = headings[i];
+    if (!heading) return;
+    heading.dataset.col = column.key;
+    if (column.key === 'select' || heading.querySelector('.svc-col-resizer')) return;
+    const handle = document.createElement('button');
+    handle.type = 'button'; handle.className = 'svc-col-resizer'; handle.dataset.col = column.key;
+    handle.title = '拖动调整“' + column.label + '”列宽，也可按左右方向键调整';
+    handle.setAttribute('aria-label', '调整' + column.label + '列宽');
+    handle.addEventListener('click', event => event.stopPropagation());
+    handle.addEventListener('mousedown', startServiceColumnResize);
+    handle.addEventListener('keydown', serviceColumnKey);
+    heading.appendChild(handle);
+  });
+}
+
+function applyServiceColumnWidths(widths = serviceColumnWidths) {
+  const table = document.getElementById('serviceTable');
+  if (!table) return;
+  if (!widths) {
+    widths = Object.fromEntries(serviceColumns.map(column => [column.key, column.width]));
+    const total = serviceColumns.reduce((sum, column) => sum + column.width, 0);
+    const extra = Math.max(0, table.parentElement.clientWidth - total);
+    for (const key of ['name', 'jar', 'web_dirs', 'actions']) widths[key] += extra / 4;
   }
+  let total = 0;
+  table.querySelectorAll('col[data-col]').forEach(col => { const width = widths[col.dataset.col]; col.style.width = width + 'px'; total += width; });
+  table.style.width = total + 'px';
+}
+
+function measuredServiceColumnWidths() {
+  return Object.fromEntries([...document.querySelectorAll('#serviceTable th[data-col]')].map(th => [th.dataset.col, th.getBoundingClientRect().width]));
+}
+
+function startServiceColumnResize(event) {
+  if (event.button !== 0) return;
+  event.preventDefault(); event.stopPropagation();
+  finishServiceDrag(false);
+  const key = event.currentTarget.dataset.col;
+  serviceColumnResize = { nodeId: selId, key, startX: event.clientX, widths: measuredServiceColumnWidths(), changed: false };
+  serviceColumnResize.initial = serviceColumnResize.widths[key];
+  document.body.classList.add('service-column-resizing');
+  document.addEventListener('mousemove', moveServiceColumnResize);
+  document.addEventListener('mouseup', finishServiceColumnMouse);
+  window.addEventListener('blur', finishServiceColumnMouse);
+}
+
+function moveServiceColumnResize(event) {
+  if (!serviceColumnResize) return;
+  const resize = serviceColumnResize, column = serviceColumns.find(c => c.key === resize.key);
+  resize.widths[resize.key] = Math.max(column.min, Math.min(1200, resize.initial + event.clientX - resize.startX));
+  resize.changed = resize.widths[resize.key] !== resize.initial;
+  applyServiceColumnWidths(resize.widths);
+}
+
+function finishServiceColumnMouse() { finishServiceColumnResize(true); }
+
+function finishServiceColumnResize(save = true, render = true) {
+  if (!serviceColumnResize) return;
+  const resize = serviceColumnResize;
+  serviceColumnResize = null;
+  document.removeEventListener('mousemove', moveServiceColumnResize);
+  document.removeEventListener('mouseup', finishServiceColumnMouse);
+  window.removeEventListener('blur', finishServiceColumnMouse);
+  document.body.classList.remove('service-column-resizing');
+  if (save && resize.changed) { serviceColumnWidths = resize.widths; storeServiceColumnWidths(); }
+  if (render) renderMain();
+}
+
+function serviceColumnKey(event) {
+  if (event.key === 'Escape') {
+    if (serviceColumnResize) { event.preventDefault(); event.stopPropagation(); finishServiceColumnResize(false); }
+    return;
+  }
+  // Do not let a resizer's keyboard action reach the sortable column heading.
+  event.stopPropagation();
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  event.preventDefault();
+  const key = event.currentTarget.dataset.col, column = serviceColumns.find(c => c.key === key);
+  const widths = measuredServiceColumnWidths();
+  widths[key] = Math.max(column.min, Math.min(1200, widths[key] + (event.key === 'ArrowRight' ? 16 : -16)));
+  serviceColumnWidths = widths;
+  storeServiceColumnWidths(); applyServiceColumnWidths();
+}
+
+function resetServiceColumnWidths() {
+  finishServiceColumnResize(false, false);
+  serviceColumnWidths = null;
+  storeServiceColumnWidths(); applyServiceColumnWidths();
+}
+
+window.addEventListener('resize', () => { finishServiceColumnResize(false, false); applyServiceColumnWidths(); });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && serviceColumnResize) { event.preventDefault(); finishServiceColumnResize(false); }
+});
+
+// Selection is per node for this open page, independent of display order and filters.
+const serviceSelections = new Map();
+
+function selectedServiceNames(id) {
+  if (!serviceSelections.has(id)) serviceSelections.set(id, new Set());
+  const selected = serviceSelections.get(id), node = nodes.find(n => n.id === id);
+  if (node && Array.isArray(node.services)) {
+    const existing = new Set(node.services.map(s => s.name));
+    for (const name of selected) { if (!existing.has(name)) selected.delete(name); }
+  }
+  return selected;
+}
+
+function toggleServiceSelection(input) {
+  const node = nodes.find(n => n.id === selId);
+  if (!node || !(node.services || []).some(s => s.name === input.dataset.service)) return;
+  const selected = selectedServiceNames(selId);
+  if (input.checked) selected.add(input.dataset.service);
+  else selected.delete(input.dataset.service);
+  updateServiceSelectionUI();
+}
+
+function toggleVisibleServiceSelection(checked) {
+  if (!selId) return;
+  const selected = selectedServiceNames(selId);
+  document.querySelectorAll('#svcTbody .svc-select').forEach(input => {
+    if (checked) selected.add(input.dataset.service);
+    else selected.delete(input.dataset.service);
+  });
+  updateServiceSelectionUI();
+}
+
+function clearServiceSelection() {
+  if (!selId) return;
+  selectedServiceNames(selId).clear();
+  updateServiceSelectionUI();
+}
+
+function updateServiceSelectionUI() {
+  const all = document.getElementById('svcSelectAll'), node = nodes.find(n => n.id === selId);
+  if (!all || !node) return;
+  const selected = selectedServiceNames(selId), checkboxes = [...document.querySelectorAll('#svcTbody .svc-select')];
+  let visibleSelected = 0;
+  checkboxes.forEach(input => {
+    input.checked = selected.has(input.dataset.service);
+    input.closest('tr').classList.toggle('svc-selected', input.checked);
+    if (input.checked) visibleSelected++;
+  });
+  all.checked = checkboxes.length > 0 && visibleSelected === checkboxes.length;
+  all.indeterminate = visibleSelected > 0 && visibleSelected < checkboxes.length;
+  all.disabled = checkboxes.length === 0;
+  all.title = '全选或取消当前筛选结果中的 ' + checkboxes.length + ' 项服务';
+  const hidden = selected.size - visibleSelected, busy = serviceBatchBusy.has(selId);
+  document.getElementById('svcSelectedCount').textContent = '已选 ' + selected.size + ' 项'
+    + (hidden > 0 ? '（其中 ' + hidden + ' 项不在当前筛选结果中）' : '')
+    + (busy ? ' · 批量操作进行中…' : '');
+  document.getElementById('svcClearSelection').disabled = selected.size === 0;
+  const ready = svUpgradeRoleReady && myRole === 'admin' && node.online && !busy;
+  for (const [action, suffix] of [['start', 'Start'], ['stop', 'Stop'], ['restart', 'Restart']]) {
+    const eligible = (node.services || []).filter(s => {
+      const active = s.state === 'running' || s.state === 'starting' || s.state === 'backoff';
+      return action === 'start' ? !active : active;
+    });
+    const button = document.getElementById('svcSelected' + suffix);
+    button.disabled = !ready || !eligible.some(s => selected.has(s.name));
+    button.title = !selected.size ? '请先勾选要操作的服务。' : '对已勾选且符合当前状态的服务执行操作，包含筛选隐藏的勾选项。';
+    document.getElementById('svcAll' + suffix).disabled = !ready || !eligible.length;
+  }
+}
+
+// Display order is local to this browser and node; it never changes Agent startup order.
+const serviceSortKeys = ['name', 'state', 'pid', 'mem_rss', 'uptime_sec', 'restarts'];
+const serviceViews = new Map();
+let serviceDrag = null;
+
+function serviceView(id) {
+  if (!serviceViews.has(id)) {
+    const view = { order: [], key: null, dir: 1 };
+    try {
+      const saved = JSON.parse(localStorage.getItem('jp_service_view_' + encodeURIComponent(id)) || 'null');
+      if (saved && typeof saved === 'object') {
+        if (Array.isArray(saved.order)) view.order = [...new Set(saved.order.filter(name => typeof name === 'string'))];
+        if (serviceSortKeys.includes(saved.key)) view.key = saved.key;
+        if (saved.dir === -1) view.dir = -1;
+      }
+    } catch (e) {}
+    serviceViews.set(id, view);
+  }
+  return serviceViews.get(id);
+}
+
+function saveServiceView(id) {
+  try {
+    localStorage.setItem('jp_service_view_' + encodeURIComponent(id), JSON.stringify(serviceView(id)));
+    return true;
+  } catch (e) {
+    toast('排序已应用，但浏览器无法保存设置；关闭页面后可能丢失。', true);
+    return false;
+  }
+}
+
+function orderedServices(node, manualOnly) {
+  const view = serviceView(node.id), ranks = new Map(view.order.map((name, i) => [name, i]));
+  const manualCompare = (a, b) => {
+    const ar = ranks.has(a.name) ? ranks.get(a.name) : view.order.length;
+    const br = ranks.has(b.name) ? ranks.get(b.name) : view.order.length;
+    return ar - br || String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
+  };
+  return [...(node.services || [])].sort((a, b) => {
+    if (manualOnly || !view.key) return manualCompare(a, b);
+    const key = view.key;
+    const compared = key === 'name' || key === 'state'
+      ? String(a[key] || '').localeCompare(String(b[key] || ''), undefined, { numeric: true })
+      : (Number(a[key]) || 0) - (Number(b[key]) || 0);
+    return compared * view.dir || manualCompare(a, b);
+  });
+}
+
+function setSort(key) {
+  if (!selId || !serviceSortKeys.includes(key)) return;
+  finishServiceDrag(false);
+  const view = serviceView(selId);
+  if (view.key === key) {
+    if (view.dir === 1) view.dir = -1;
+    else { view.key = null; view.dir = 1; }
+  } else { view.key = key; view.dir = 1; }
+  saveServiceView(selId);
+  renderMain();
+  const heading = document.querySelector('#serviceTable th[data-sort="' + key + '"]');
+  if (heading) heading.focus({ preventScroll: true });
+}
+
+function serviceSortKey(event, key) {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  event.preventDefault();
+  setSort(key);
+}
+
+function setManualServiceOrder() {
+  if (!selId) return;
+  finishServiceDrag(false);
+  const view = serviceView(selId);
+  view.key = null; view.dir = 1;
+  saveServiceView(selId);
   renderMain();
 }
 
+function resetServiceOrder() {
+  if (!selId) return;
+  finishServiceDrag(false);
+  serviceViews.set(selId, { order: [], key: null, dir: 1 });
+  const saved = saveServiceView(selId);
+  renderMain();
+  if (saved) toast('已恢复按服务名排列。');
+}
+
+function serviceReorderAllowed() {
+  const search = document.getElementById('svcSearch');
+  return !!selId && !serviceView(selId).key && !(search && search.value.trim());
+}
+
+function focusServiceHandle(name) {
+  const handle = [...document.querySelectorAll('#svcTbody .svc-drag-handle')].find(el => el.dataset.service === name);
+  if (handle) handle.focus({ preventScroll: true });
+}
+
+function moveService(source, target, after) {
+  const node = nodes.find(n => n.id === selId);
+  if (!node || !serviceReorderAllowed() || source === target) return;
+  const order = orderedServices(node, true).map(s => s.name);
+  if (!order.includes(source) || !order.includes(target)) return;
+  const before = order.join('\n');
+  order.splice(order.indexOf(source), 1);
+  order.splice(order.indexOf(target) + (after ? 1 : 0), 0, source);
+  if (order.join('\n') === before) return;
+  serviceView(selId).order = order;
+  const saved = saveServiceView(selId);
+  renderMain();
+  focusServiceHandle(source);
+  if (saved) toast('服务显示顺序已保存。');
+}
+
+function serviceOrderKey(event) {
+  if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') || !serviceReorderAllowed()) return;
+  event.preventDefault();
+  const node = nodes.find(n => n.id === selId);
+  if (!node) return;
+  const order = orderedServices(node, true).map(s => s.name), source = event.currentTarget.dataset.service;
+  const index = order.indexOf(source), delta = event.key === 'ArrowUp' ? -1 : 1;
+  if (index >= 0 && index + delta >= 0 && index + delta < order.length) moveService(source, order[index + delta], delta > 0);
+}
+
+function startServiceDrag(event) {
+  if (!serviceReorderAllowed() || !event.dataTransfer) { event.preventDefault(); return; }
+  serviceDrag = { nodeId: selId, name: event.currentTarget.dataset.service };
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', serviceDrag.name);
+  event.currentTarget.closest('tr').classList.add('svc-dragging');
+}
+
+function clearServiceDropMarks() {
+  document.querySelectorAll('#svcTbody .svc-drop-before, #svcTbody .svc-drop-after').forEach(row => row.classList.remove('svc-drop-before', 'svc-drop-after'));
+}
+
+function serviceDragOver(event) {
+  if (!serviceDrag || serviceDrag.nodeId !== selId || !serviceReorderAllowed()) return;
+  clearServiceDropMarks();
+  const row = event.target.closest('tr[data-service]');
+  if (!row || row.dataset.service === serviceDrag.name) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  const box = row.getBoundingClientRect();
+  row.classList.add(event.clientY < box.top + box.height / 2 ? 'svc-drop-before' : 'svc-drop-after');
+  // Keep long lists usable while dragging near the edge of the scrollable content.
+  const main = document.getElementById('main'), viewport = main.getBoundingClientRect();
+  if (event.clientY < viewport.top + 48) main.scrollTop -= 18;
+  else if (event.clientY > viewport.bottom - 48) main.scrollTop += 18;
+}
+
+function serviceDrop(event) {
+  if (!serviceDrag) return;
+  event.preventDefault();
+  const drag = serviceDrag, row = event.target.closest('tr[data-service]');
+  const allowed = drag.nodeId === selId && serviceReorderAllowed();
+  const target = row && row.dataset.service, box = row && row.getBoundingClientRect();
+  const after = box && event.clientY >= box.top + box.height / 2;
+  finishServiceDrag(false);
+  if (allowed && target) moveService(drag.name, target, after);
+  renderMain();
+  if (allowed) focusServiceHandle(drag.name);
+}
+
+function finishServiceDrag(render = true) {
+  if (!serviceDrag) return;
+  serviceDrag = null;
+  clearServiceDropMarks();
+  document.querySelectorAll('#svcTbody .svc-dragging').forEach(row => row.classList.remove('svc-dragging'));
+  if (render) renderMain();
+}
+
+document.addEventListener('dragend', () => finishServiceDrag());
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && serviceDrag) finishServiceDrag(); });
+window.addEventListener('blur', () => finishServiceDrag());
+
+let serviceDrawerNode = null, serviceDrawerMode = null;
+const serviceCreateBusy = new Set();
+
+function serviceDrawerIs(mode, nodeId = selId) {
+  return serviceDrawerNode === nodeId && serviceDrawerMode === mode && document.getElementById('serviceDrawer').classList.contains('open');
+}
+
+function serviceDrawerAllowed(nodeId) {
+  const node = nodes.find(n => n.id === nodeId);
+  const message = !svUpgradeRoleReady ? '账号权限尚未加载，请稍后重试。'
+    : myRole !== 'admin' ? '仅管理账号可添加服务。'
+    : !node ? '请先选择要添加服务的节点。'
+    : !node.online ? '节点已离线，请等待 Agent 重新连接后重试。' : '';
+  if (message) toast(message, true);
+  return !message;
+}
+
+function closeServiceDrawer() {
+  rememberExistingDraft();
+  if (serviceDrawerNode && existingDrafts.has(serviceDrawerNode)) {
+    const draft = existingDraft(serviceDrawerNode);
+    draft.open = false;
+    draft.seq++;
+    draft.inspecting = false;
+    draft.inspected = null;
+    if (draft.mode === 'process') { draft.message = '重新打开后请读取 PID，确认当前进程。'; draft.messageError = false; }
+  }
+  document.getElementById('serviceDrawer').classList.remove('open');
+  document.getElementById('existingWrap').innerHTML = '';
+  showAdd = false;
+  showTomcat = false;
+}
+
+function syncServiceDrawerNode() {
+  if (serviceDrawerNode === null || serviceDrawerNode === selId) return;
+  closeServiceDrawer();
+  ['addWrap', 'tcWrap', 'existingWrap'].forEach(id => { document.getElementById(id).innerHTML = ''; });
+  serviceDrawerNode = null;
+  serviceDrawerMode = null;
+}
+
+function openServiceDrawer(mode) {
+  const id = selId;
+  if (!serviceDrawerAllowed(id) || (mode === 'existing' && !existingActionAllowed(id))) return false;
+  syncServiceDrawerNode();
+  if (serviceDrawerMode === 'existing' && mode !== 'existing') closeServiceDrawer();
+  if (serviceDrawerNode !== id) {
+    ['addWrap', 'tcWrap', 'existingWrap'].forEach(wrapId => { document.getElementById(wrapId).innerHTML = ''; });
+  }
+  serviceDrawerNode = id;
+  serviceDrawerMode = mode;
+  showAdd = mode === 'add';
+  showTomcat = mode === 'tomcat';
+  const node = nodes.find(n => n.id === id), labels = { add: '添加服务', existing: '添加服务', tomcat: '添加 Tomcat' };
+  document.getElementById('serviceDrawerTitle').textContent = labels[mode] + ' · ' + (node.label || node.name || id);
+  for (const [key, wrapId, tabId] of [['add', 'addWrap', 'serviceTabAdd'], ['existing', 'existingWrap', 'serviceTabExisting'], ['tomcat', 'tcWrap', 'serviceTabTomcat']]) {
+    document.getElementById(wrapId).hidden = key !== mode;
+    const tab = document.getElementById(tabId);
+    tab.classList.toggle('primary', key === mode);
+    tab.setAttribute('aria-pressed', String(key === mode));
+  }
+  document.getElementById('serviceTabExisting').disabled = !node.existing_services;
+  document.getElementById('serviceTabExisting').title = node.existing_services ? '' : '需升级 Agent 至 0.21.0 或更新版本';
+  openDrawer('serviceDrawer');
+  return true;
+}
+
 function toggleAdd(open) {
-  showAdd = open === undefined ? !showAdd : open;
+  const shouldOpen = open === undefined ? !serviceDrawerIs('add') : open;
+  if (!shouldOpen) { if (serviceDrawerIs('add')) closeDrawers(); return; }
+  if (!openServiceDrawer('add')) return;
   const wrap = document.getElementById('addWrap');
-  const arrow = document.getElementById('addArrow');
-  if (wrap) wrap.innerHTML = showAdd ? addForm() : '';
-  if (arrow) arrow.textContent = showAdd ? '▾' : '▸';
+  if (!document.getElementById('addFields')) wrap.innerHTML = '<fieldset id="addFields" style="border:0">' + addForm() + '</fieldset>';
+  document.getElementById('addFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'add']));
 }
 
 // 已有服务表单按节点保存；常规状态刷新仅更新按钮和提示，不替换输入框。
@@ -665,7 +1673,7 @@ let existingActiveNode = null;
 const existingFieldNames = ['name', 'label', 'jar', 'java', 'workdir', 'jvm', 'args', 'env', 'pid'];
 
 function existingDraft(id) {
-  if (!existingDrafts.has(id)) existingDrafts.set(id, { open: false, mode: 'file', name: '', label: '', jar: '', java: '', workdir: '', jvm: '', args: '', env: '', pid: '', auto: false, restart: false, inspected: null, original: {}, inspecting: false, saving: false, seq: 0, message: '' });
+  if (!existingDrafts.has(id)) existingDrafts.set(id, { open: false, mode: 'file', name: '', label: '', jar: '', java: '', workdir: '', jvm: '', args: '', env: '', pid: '', auto: false, restart: false, inspected: null, original: {}, inspecting: false, saving: false, seq: 0, message: '', messageError: false });
   return existingDrafts.get(id);
 }
 
@@ -685,6 +1693,7 @@ function syncExistingNode() {
     previous.seq++;
     previous.inspecting = false;
     previous.inspected = null;
+    previous.messageError = false;
     if (previous.mode === 'process') previous.message = '切换节点后请重新读取 PID，确认当前进程。';
   }
   existingActiveNode = selId;
@@ -695,34 +1704,61 @@ function existingNodeAllowed(id) {
   return !!(svUpgradeRoleReady && myRole === 'admin' && node && node.online && node.existing_services);
 }
 
-function toggleExistingService() {
-  if (!existingNodeAllowed(selId)) return;
+function existingActionAllowed(id) {
+  if (existingNodeAllowed(id)) return true;
+  const node = nodes.find(n => n.id === id);
+  const message = !svUpgradeRoleReady ? '账号权限尚未加载，请刷新页面后重试。'
+    : myRole !== 'admin' ? '仅管理账号可添加服务。'
+    : !node ? '请先选择要添加服务的节点。'
+    : !node.online ? '节点已离线，请等待 Agent 重新连接后重试。'
+    : '该节点需先升级到支持已有服务的 Agent（0.21.0 或更新版本）。';
+  toast(message, true);
+  return false;
+}
+
+function existingFailure(id, message, field) {
+  const draft = existingDraft(id);
+  draft.message = message;
+  draft.messageError = true;
+  if (selId !== id || !serviceDrawerIs('existing', id)) return;
+  renderExistingService();
+  toast(message, true);
+  const input = field && document.getElementById('ex_' + field);
+  if (input) { input.focus(); input.scrollIntoView({ block: 'center' }); }
+}
+
+function toggleExistingService(open) {
+  if (!existingActionAllowed(selId)) return;
+  const shouldOpen = open === undefined ? !serviceDrawerIs('existing') : open;
+  if (!shouldOpen) { if (serviceDrawerIs('existing')) closeDrawers(); return; }
   rememberExistingDraft();
+  if (!openServiceDrawer('existing')) return;
   const draft = existingDraft(selId);
-  draft.open = !draft.open;
+  draft.open = true;
   renderExistingService();
 }
 
 function renderExistingService() {
   const wrap = document.getElementById('existingWrap');
   if (!wrap) return;
+  if (!serviceDrawerIs('existing')) return;
   if (!existingNodeAllowed(selId)) { wrap.innerHTML = ''; return; }
   const draft = existingDraft(selId);
   if (!draft.open) { wrap.innerHTML = ''; return; }
   if (!document.getElementById('existingForm')) {
-    wrap.innerHTML = `<div class="card" id="existingForm"><h2>添加已有服务</h2>
+    wrap.innerHTML = `<div class="card" id="existingForm"><h2>添加服务</h2>
       <fieldset id="ex_fields" style="border:0" oninput="existingInputChanged(event)">
         <div style="margin-bottom:12px"><label for="ex_mode">添加方式</label>
           <select id="ex_mode" onchange="existingModeChanged()"><option value="file">已有 JAR 文件（只登记）</option><option value="process">接管运行中的 JAR</option></select></div>
-        <div id="ex_pidrow" style="margin-bottom:12px"><label for="ex_pid">运行中的 PID</label>
-          <input id="ex_pid" type="text" inputmode="numeric" style="width:140px;padding:6px;margin-left:6px">
+        <div id="ex_pidrow" style="margin-bottom:12px"><label for="ex_pid">运行中的 Java PID</label>
+          <input id="ex_pid" type="text" inputmode="numeric" onkeydown="existingPIDKey(event)" style="width:140px;padding:6px;margin-left:6px">
           <button id="ex_inspect" onclick="inspectExistingService()">读取进程</button></div>
         <div class="form-grid">
           <div><label for="ex_name">服务名 *</label><input id="ex_name" placeholder="order-api"></div>
           <div><label for="ex_label">中文名称 / 备注</label><input id="ex_label"></div>
           <div><label for="ex_jar">目标机器已有 JAR 的绝对路径 *</label><input id="ex_jar"></div>
           <div><label for="ex_java">JDK 目录（留空使用 Agent 默认）</label><input id="ex_java"></div>
-          <div><label for="ex_workdir">工作目录（绝对路径）</label><input id="ex_workdir"></div>
+          <div><label id="ex_workdir_label" for="ex_workdir">工作目录（绝对路径）</label><input id="ex_workdir"></div>
           <div><label for="ex_env">环境变量（每行 KEY=VALUE，需核对原启动环境）</label><textarea id="ex_env" rows="3" style="width:100%"></textarea></div>
           <div><label for="ex_jvm">JVM 参数（每行一个参数，空格保留）</label><textarea id="ex_jvm" rows="4" style="width:100%"></textarea></div>
           <div><label for="ex_args">程序参数（每行一个参数，空行表示空参数）</label><textarea id="ex_args" rows="4" style="width:100%"></textarea></div>
@@ -731,8 +1767,8 @@ function renderExistingService() {
         </div>
       </fieldset>
       <div id="ex_note" class="d-note" style="white-space:pre-wrap"></div>
-      <button id="ex_save" class="primary" onclick="saveExistingService()"></button>
-      <div id="ex_message" role="status" aria-live="polite" style="white-space:pre-wrap;margin-top:8px"></div></div>`;
+      <div id="ex_message" role="status" aria-live="polite" style="white-space:pre-wrap;margin:8px 0"></div>
+      <button id="ex_save" class="primary" onclick="saveExistingService()"></button></div>`;
     document.getElementById('existingForm').dataset.node = selId;
     existingFieldNames.forEach(key => { document.getElementById('ex_' + key).value = draft[key]; });
     document.getElementById('ex_auto').checked = draft.auto;
@@ -743,12 +1779,16 @@ function renderExistingService() {
   document.getElementById('ex_fields').disabled = draft.saving;
   document.getElementById('ex_inspect').disabled = draft.inspecting || draft.saving;
   document.getElementById('ex_inspect').textContent = draft.inspecting ? '正在读取…' : '读取进程';
-  document.getElementById('ex_save').disabled = draft.saving || draft.inspecting || (draft.mode === 'process' && !draft.inspected);
+  // Keep validation actionable: a missing inspection must explain the next step on click.
+  document.getElementById('ex_save').disabled = draft.saving || draft.inspecting;
+  document.getElementById('ex_save').title = draft.inspecting ? '正在读取进程，请稍候。' : '';
   document.getElementById('ex_save').textContent = draft.saving ? '正在保存…' : (draft.mode === 'process' ? '确认接管并保存' : '只登记，不启动');
+  document.getElementById('ex_workdir_label').textContent = draft.mode === 'process' ? '原进程工作目录 *（绝对路径，需核对）' : '工作目录（绝对路径）';
   document.getElementById('ex_note').textContent = draft.mode === 'process'
     ? '接管保留原 PID 和日志输出位置，不重定向已有日志。请避免原启动脚本或系统服务再次自动拉起。\n下次通过 Agent 重启将使用这里的配置，请核对工作目录、环境变量和参数；无法读取原工作目录时必须手填。'
     : '登记目标机器上的现有 JAR，不上传文件，也不会立即启动进程。以后通过 Agent 启动时使用这里的配置。';
   document.getElementById('ex_message').textContent = draft.message;
+  document.getElementById('ex_message').style.color = draft.messageError ? 'var(--bad)' : 'var(--text)';
 }
 
 function existingInputChanged(event) {
@@ -757,6 +1797,7 @@ function existingInputChanged(event) {
   if (event.target.id === 'ex_pid') {
     draft.seq++; draft.inspecting = false; draft.inspected = null;
     draft.message = 'PID 已修改，请重新读取进程。';
+    draft.messageError = false;
     renderExistingService();
   }
 }
@@ -765,24 +1806,26 @@ function existingModeChanged() {
   rememberExistingDraft();
   const draft = existingDraft(selId);
   draft.mode = document.getElementById('ex_mode').value;
-  draft.seq++; draft.inspecting = false; draft.inspected = null; draft.message = '';
+  draft.seq++; draft.inspecting = false; draft.inspected = null; draft.messageError = false;
+  draft.message = draft.mode === 'process' ? '请先填写实际 Java 进程的 PID，再点击“读取进程”。' : '';
   renderExistingService();
 }
 
 async function inspectExistingService() {
-  const id = selId;
-  if (!existingNodeAllowed(id)) return;
+  const id = serviceDrawerNode;
+  if (!existingActionAllowed(id)) return;
+  if (selId !== id || !serviceDrawerIs('existing', id)) return;
   rememberExistingDraft();
   const draft = existingDraft(id);
   if (draft.mode !== 'process' || draft.saving || draft.inspecting) return;
   const pid = Number(draft.pid);
-  if (!/^\d+$/.test(draft.pid.trim()) || !Number.isSafeInteger(pid) || pid <= 0) { draft.message = '请填写有效的正整数 PID。'; renderExistingService(); return; }
+  if (!/^\d+$/.test(draft.pid.trim()) || !Number.isSafeInteger(pid) || pid <= 0) { existingFailure(id, '请填写有效的正整数 PID。', 'pid'); return; }
   const seq = ++draft.seq;
-  draft.inspecting = true; draft.inspected = null; draft.message = '正在读取运行进程…';
+  draft.inspecting = true; draft.inspected = null; draft.messageError = false; draft.message = '正在读取运行进程…';
   renderExistingService();
   try {
     const result = await api('POST', '/api/nodes/' + encodeURIComponent(id) + '/existing-service/inspect', { pid });
-    if (seq !== draft.seq || selId !== id || !existingNodeAllowed(id)) return;
+    if (seq !== draft.seq || selId !== id || !serviceDrawerIs('existing', id) || !existingNodeAllowed(id)) return;
     if (!result || result.pid !== pid || typeof result.identity !== 'string' || !result.identity || typeof result.jar !== 'string' ||
       !Array.isArray(result.jvm_opts) || !Array.isArray(result.args) || !result.jvm_opts.concat(result.args).every(x => typeof x === 'string')) throw new Error('进程信息不完整，请重新读取');
     draft.inspected = result;
@@ -791,11 +1834,17 @@ async function inspectExistingService() {
     ['jvm', 'args'].forEach(key => { const input = document.getElementById('ex_' + key); draft.original[key] = { text: input ? input.value : draft[key].replace(/\r\n/g, '\n'), values: (key === 'jvm' ? result.jvm_opts : result.args).slice() }; });
     draft.message = '已读取 PID ' + pid + '，请核对配置后确认接管。' + (!result.workdir ? '\n未能读取原工作目录，请填写实际的绝对工作目录。' : '');
   } catch (e) {
-    if (seq === draft.seq && selId === id) draft.message = '读取失败：' + e.message;
+    if (seq === draft.seq && selId === id) existingFailure(id, '读取失败：' + e.message, 'pid');
   } finally {
     if (seq === draft.seq) draft.inspecting = false;
     if (selId === id) renderExistingService();
   }
+}
+
+function existingPIDKey(event) {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  inspectExistingService();
 }
 
 function existingArgumentLines(draft, key) {
@@ -809,50 +1858,63 @@ function existingAbsolutePath(path, node) {
 }
 
 async function saveExistingService() {
-  const id = selId;
-  if (!existingNodeAllowed(id)) return;
+  const id = serviceDrawerNode;
+  if (!existingActionAllowed(id)) return;
+  if (selId !== id || !serviceDrawerIs('existing', id)) return;
   rememberExistingDraft();
   const draft = existingDraft(id), node = nodes.find(n => n.id === id);
   if (draft.saving || draft.inspecting) return;
-  const fail = text => { draft.message = text; renderExistingService(); };
+  const fail = (text, field) => existingFailure(id, text, field);
   const jar = draft.jar.trim(), workdir = draft.workdir.trim();
-  if (!draft.name.trim() || !existingAbsolutePath(jar, node)) { fail('请填写服务名和目标机器 JAR 的绝对路径。'); return; }
-  if (workdir && !existingAbsolutePath(workdir, node)) { fail('工作目录必须是绝对路径。'); return; }
+  if (!draft.name.trim()) { fail('请填写服务名，例如 yx-sso。', 'name'); return; }
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(draft.name.trim())) { fail('服务名只允许字母、数字、_ . -，且以字母或数字开头。中文请填写在“中文名称 / 备注”。', 'name'); return; }
   const process = draft.mode === 'process';
-  if (process && (!draft.inspected || Number(draft.pid) !== draft.inspected.pid)) { fail('请先重新读取当前 PID，再确认接管。'); return; }
-  if (process && !workdir) { fail('接管前请填写并核对原进程的绝对工作目录。'); return; }
+  if (process && (!draft.inspected || Number(draft.pid) !== draft.inspected.pid)) { fail('请先点击“读取进程”，成功读取当前 Java PID 后再确认接管。', 'pid'); return; }
+  if (!existingAbsolutePath(jar, node)) { fail('请填写目标机器上已有 JAR 的绝对路径。', 'jar'); return; }
+  if (workdir && !existingAbsolutePath(workdir, node)) { fail('工作目录必须是绝对路径。', 'workdir'); return; }
+  if (process && !workdir) { fail('接管前请填写并核对原进程的绝对工作目录。', 'workdir'); return; }
   const env = Object.create(null);
   for (const line of draft.env.replace(/\r\n/g, '\n').split('\n')) {
     if (!line.trim()) continue;
     const equals = line.indexOf('=');
-    if (equals <= 0 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(line.slice(0, equals))) { fail('环境变量请按每行 KEY=VALUE 填写。'); return; }
+    if (equals <= 0 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(line.slice(0, equals))) { fail('环境变量请按每行 KEY=VALUE 填写。', 'env'); return; }
     env[line.slice(0, equals)] = line.slice(equals + 1);
   }
   const body = { spec: { name: draft.name.trim(), label: draft.label.trim(), jar, java_home: draft.java.trim(), workdir,
     jvm_opts: existingArgumentLines(draft, 'jvm'), args: existingArgumentLines(draft, 'args'), env, auto_start: draft.auto,
     restart: { enabled: draft.restart, max_retries: 10, backoff_seconds: 3 } }, pid: process ? draft.inspected.pid : 0, identity: process ? draft.inspected.identity : '' };
-  if (process && !confirm('确认接管 ' + (node.label || node.name) + ' 的 PID ' + body.pid + '？\n保留当前进程和日志输出，不会现在重启。\n请确认原启动方式不会再次拉起，下次重启将使用填写的工作目录、环境变量和参数。')) return;
-  draft.saving = true; draft.message = '正在保存…'; renderExistingService();
+  if (process && !confirm('确认接管 ' + (node.label || node.name) + ' 的 PID ' + body.pid + '？\n保留当前进程和日志输出，不会现在重启。\n请确认原启动方式不会再次拉起，下次重启将使用填写的工作目录、环境变量和参数。')) {
+    draft.message = '已取消接管，尚未保存。'; draft.messageError = false;
+    renderExistingService(); toast(draft.message); return;
+  }
+  draft.saving = true; draft.messageError = false; draft.message = '正在保存…'; renderExistingService();
   try {
     const result = await api('POST', '/api/nodes/' + encodeURIComponent(id) + '/existing-service', body);
     draft.message = result && result.adopted ? '已接管运行进程，原 PID 和日志输出保持不变。' : '已登记服务，未启动进程。';
     draft.inspected = null;
     if (selId === id) { toast(draft.message); refresh(); }
-  } catch (e) { draft.message = '保存失败：' + e.message; if (process) { draft.inspected = null; draft.message += '\n请重新读取 PID 后再确认接管。'; } }
+  } catch (e) {
+    let message = '保存失败：' + e.message;
+    if (process) { draft.inspected = null; message += '\n请重新读取 PID 后再确认接管。'; }
+    existingFailure(id, message);
+  }
   finally { draft.saving = false; if (selId === id) renderExistingService(); }
 }
 
 let showTomcat = false;
 function toggleTomcat(open) {
-  showTomcat = open === undefined ? !showTomcat : open;
+  const shouldOpen = open === undefined ? !serviceDrawerIs('tomcat') : open;
+  if (!shouldOpen) { if (serviceDrawerIs('tomcat')) closeDrawers(); return; }
+  if (!openServiceDrawer('tomcat')) return;
   const wrap = document.getElementById('tcWrap');
-  const arrow = document.getElementById('tcArrow');
-  if (arrow) arrow.textContent = showTomcat ? '▾' : '▸';
   if (!wrap) return;
-  if (!showTomcat) { wrap.innerHTML = ''; return; }
-  const n = nodes.find(x => x.id === selId) || {};
+  if (document.getElementById('tomcatFields')) {
+    document.getElementById('tomcatFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'tomcat']));
+    return;
+  }
+  const n = nodes.find(x => x.id === serviceDrawerNode) || {};
   const win = n.os === 'windows';
-  wrap.innerHTML = `<div style="background:var(--bg);border-radius:8px;padding:12px;margin-top:8px">
+  wrap.innerHTML = `<fieldset id="tomcatFields" style="border:0;background:var(--bg);border-radius:8px;padding:12px">
     <div class="form-grid" style="max-width:none">
       <div><label>服务名 *</label><input id="tc_name" placeholder="tomcat-order"></div>
       <div><label>CATALINA_HOME *（Tomcat 安装目录）</label><input id="tc_home" placeholder="${win ? 'D:\\\\apache-tomcat-9.0.85' : '/opt/tomcat'}"></div>
@@ -865,27 +1927,45 @@ function toggleTomcat(open) {
     <button class="primary" onclick="addTomcat(true)">添加并启动</button>
     <div class="d-note" style="margin-top:6px">生成一个用 catalina ${win ? 'run（catalina.bat）' : 'run（catalina.sh）'} 托管的服务，进列表后可启停/看日志/崩溃拉起；
     war 包用该服务"修改"里的"前端文件"上传到 webapps。</div>
-  </div>`;
+  </fieldset>`;
+  document.getElementById('tomcatFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'tomcat']));
 }
 
 async function addTomcat(start) {
+  const nodeId = serviceDrawerNode;
+  if (!serviceDrawerAllowed(nodeId) || selId !== nodeId || !serviceDrawerIs('tomcat', nodeId)) return;
+  const busyKey = JSON.stringify([nodeId, 'tomcat']);
+  if (serviceCreateBusy.has(busyKey)) return;
+  const form = document.getElementById('tomcatFields');
   const name = v('tc_name'), home = v('tc_home');
   if (!name || !home) { toast('服务名和 CATALINA_HOME 必填', true); return; }
-  const cur = (nodes.find(x => x.id === selId) || {}).services || [];
+  const cur = (nodes.find(x => x.id === nodeId) || {}).services || [];
   if (cur.some(s => s.name === name)) { toast(`服务名 ${name} 已存在`, true); return; }
+  const base = '/api/nodes/' + encodeURIComponent(nodeId);
+  const payload = {
+    name, home,
+    java_home: document.getElementById('tc_java').value.trim(),
+    port: parseInt(v('tc_port'), 10) || 8080,
+    jvm_opts: v('tc_jvm'),
+    auto_start: document.getElementById('tc_auto').checked,
+  };
+  serviceCreateBusy.add(busyKey);
+  form.disabled = true;
   try {
-    await api('POST', `${nodeBase()}/tomcat`, {
-      name, home,
-      java_home: document.getElementById('tc_java').value.trim(),
-      port: parseInt(v('tc_port'), 10) || 8080,
-      jvm_opts: v('tc_jvm'),
-      auto_start: document.getElementById('tc_auto').checked,
-    });
-    if (start) await api('POST', `${svcBase(name)}/start`);
+    await api('POST', `${base}/tomcat`, payload);
+    if (start) await api('POST', `${base}/services/${encodeURIComponent(name)}/start`);
     toast(start ? 'Tomcat 已添加并启动' : 'Tomcat 已添加');
-    showTomcat = false;
+    if (serviceDrawerNode === nodeId && document.getElementById('tomcatFields') === form) {
+      if (serviceDrawerIs('tomcat', nodeId)) closeDrawers();
+      document.getElementById('tcWrap').innerHTML = '';
+    }
     refresh();
   } catch (e) { toast(e.message, true); }
+  finally {
+    serviceCreateBusy.delete(busyKey); form.disabled = false;
+    const current = document.getElementById('tomcatFields');
+    if (serviceDrawerNode === nodeId && current) current.disabled = false;
+  }
 }
 
 function addForm() {
@@ -960,17 +2040,22 @@ function clearFile(id, placeholder) {
 }
 
 async function addSvc(start) {
+  const nodeId = serviceDrawerNode;
+  if (!serviceDrawerAllowed(nodeId) || selId !== nodeId || !serviceDrawerIs('add', nodeId)) return;
+  const busyKey = JSON.stringify([nodeId, 'add']);
+  if (serviceCreateBusy.has(busyKey)) return;
+  const form = document.getElementById('addFields');
   const name = v('f_name');
   const fileEl = document.getElementById('f_file');
   const file = fileEl && fileEl.files.length ? fileEl.files[0] : null;
   let jar = v('f_jar');
   if (!name) { toast('服务名必填', true); return; }
   if (!jar && !file) { toast('请选择要上传的 jar 文件，或填写目标机器上已有 jar 的路径', true); return; }
-  const cur = (nodes.find(x => x.id === selId) || {}).services || [];
+  const cur = (nodes.find(x => x.id === nodeId) || {}).services || [];
   if (cur.some(s => s.name === name)) { toast(`服务名 ${name} 已存在，换一个名称`, true); return; }
   if (jar && cur.some(s => s.jar && s.jar.toLowerCase() === jar.toLowerCase())) { toast('该 jar 路径已被其它服务使用', true); return; }
   if (!jar) {
-    const n = nodes.find(x => x.id === selId);
+    const n = nodes.find(x => x.id === nodeId);
     const sep = n.os === 'windows' ? '\\' : '/';
     jar = n.data_dir + sep + 'apps' + sep + name + '.jar';
   }
@@ -999,9 +2084,12 @@ async function addSvc(start) {
   }
   const cfgsEl = document.getElementById('f_cfgs');
   const cfgs = cfgsEl ? Array.from(cfgsEl.files) : [];
-  const base = svcBase(name);
+  const nodeBasePath = '/api/nodes/' + encodeURIComponent(nodeId);
+  const base = nodeBasePath + '/services/' + encodeURIComponent(name);
+  serviceCreateBusy.add(busyKey);
+  form.disabled = true;
   try {
-    await api('POST', `/api/nodes/${selId}/services`, spec);
+    await api('POST', `${nodeBasePath}/services`, spec);
     for (const cf of cfgs) await pushFile(base, cf, cf.name);
     if (file) {
       await uploadWithProgress(`${base}/jar?restart=${start ? 1 : 0}`, jarForm(file), `部署 ${name}`);
@@ -1009,10 +2097,17 @@ async function addSvc(start) {
       await api('POST', `${base}/start`);
     }
     toast(start ? '已添加并启动' : '已添加');
-    toggleAdd(false);
+    if (serviceDrawerNode === nodeId && document.getElementById('addFields') === form) {
+      if (serviceDrawerIs('add', nodeId)) closeDrawers();
+      document.getElementById('addWrap').innerHTML = '';
+    }
     refresh();
   } catch (e) { toast(e.message, true); }
-  finally { progHide(); }
+  finally {
+    serviceCreateBusy.delete(busyKey); form.disabled = false; progHide();
+    const current = document.getElementById('addFields');
+    if (serviceDrawerNode === nodeId && current) current.disabled = false;
+  }
 }
 
 function jarForm(file) {
@@ -1244,23 +2339,40 @@ function uploadWithProgress(url, fd, label) {
   });
 }
 
-// 防双击：同一服务的操作在返回前不允许重复触发
+// 操作绑定节点快照；同名服务在不同节点上互不阻塞。
 const actBusy = new Set();
+const serviceBatchBusy = new Set();
 
-async function act(name, action) {
-  if (action === 'stop' && !confirm(`确认停止服务 ${name}？`)) return;
-  if (action === 'restart' && !confirm(`确认重启服务 ${name}？（重启期间服务会短暂中断）`)) return;
-  await doAct(name, action, true);
+function serviceActionError(nodeId, action) {
+  if (!['start', 'stop', 'restart'].includes(action)) return '不支持的服务操作。';
+  if (!svUpgradeRoleReady) return '账号权限尚未加载，请稍后重试。';
+  if (myRole !== 'admin') return '仅管理账号可启动、停止或重启服务。';
+  const node = nodes.find(n => n.id === nodeId);
+  if (!node) return '请先选择有效节点。';
+  if (!node.online) return '节点已离线，无法操作服务。';
+  return '';
 }
 
-async function doAct(name, action, showToast) {
-  if (actBusy.has(name)) {
+async function act(name, action) {
+  const nodeId = selId, error = serviceActionError(nodeId, action);
+  if (error) { toast(error, true); return; }
+  if (serviceBatchBusy.has(nodeId)) { toast('该节点的批量操作正在执行，请稍候。', true); return; }
+  if (action === 'stop' && !confirm(`确认停止服务 ${name}？`)) return;
+  if (action === 'restart' && !confirm(`确认重启服务 ${name}？（重启期间服务会短暂中断）`)) return;
+  await doAct(name, action, true, nodeId);
+}
+
+async function doAct(name, action, showToast, nodeId = selId) {
+  const error = serviceActionError(nodeId, action);
+  if (error) { if (showToast) toast(error, true); return false; }
+  const key = JSON.stringify([nodeId, name]);
+  if (actBusy.has(key)) {
     if (showToast) toast(`${name} 上一个操作还在执行中`, true);
     return false;
   }
-  actBusy.add(name);
+  actBusy.add(key);
   try {
-    await api('POST', `${svcBase(name)}/${action}`);
+    await api('POST', `/api/nodes/${encodeURIComponent(nodeId)}/services/${encodeURIComponent(name)}/${action}`);
     if (showToast) {
       toast(`${name}: ${ {start:'启动',stop:'停止',restart:'重启'}[action] }完成`);
       refresh();
@@ -1269,31 +2381,47 @@ async function doAct(name, action, showToast) {
   } catch (e) {
     if (showToast) toast(`${name}: ` + e.message, true);
     return false;
-  } finally { actBusy.delete(name); }
+  } finally { actBusy.delete(key); }
 }
 
-// 批量启动/停止/重启该机器全部受管服务
-async function batchAct(action) {
+// 默认操作全部服务；onlySelected 时包括被筛选隐藏的已选服务。
+async function batchAct(action, onlySelected = false) {
+  const nodeId = selId, error = serviceActionError(nodeId, action);
+  if (error) { toast(error, true); return; }
+  if (serviceBatchBusy.has(nodeId)) { toast('该节点的批量操作正在执行，请稍候。', true); return; }
+  const node = nodes.find(n => n.id === nodeId);
   const label = { start: '启动', stop: '停止', restart: '重启' }[action];
-  const svcs = ((nodes.find(x => x.id === selId) || {}).services || []).filter(s => {
+  const selected = onlySelected ? new Set(selectedServiceNames(nodeId)) : null;
+  if (selected && !selected.size) { toast(`请先勾选要${label}的服务。`, true); return; }
+  const names = (node.services || []).filter(s => {
+    if (selected && !selected.has(s.name)) return false;
     const active = s.state === 'running' || s.state === 'starting' || s.state === 'backoff';
     if (action === 'start') return !active;
     return active;
-  });
-  if (!svcs.length) { toast(`没有需要${label}的服务`); return; }
-  if (!confirm(`批量${label} ${svcs.length} 个服务？\n${svcs.map(s => s.name).join('、')}`)) return;
+  }).map(s => s.name);
+  if (!names.length) { toast(`${onlySelected ? '所选服务中' : ''}没有需要${label}的服务`); return; }
+  const nodeLabel = `${node.name || nodeId}${node.name && node.name !== nodeId ? '（' + nodeId + '）' : ''}`;
+  if (!confirm(`确认在节点 ${nodeLabel} 批量${label}以下 ${names.length} 个服务？\n${names.join('、')}`)) return;
   let okc = 0, i = 0;
   const fails = [];
-  for (const s of svcs) {
-    i++;
-    progIndet(`(${i}/${svcs.length}) ${label} ${s.name}…`);
-    if (await doAct(s.name, action, false)) okc++;
-    else fails.push(s.name);
+  serviceBatchBusy.add(nodeId);
+  try {
+    updateServiceSelectionUI();
+    for (const name of names) {
+      i++;
+      progIndet(`${nodeLabel} (${i}/${names.length}) ${label} ${name}…`);
+      if (await doAct(name, action, false, nodeId)) okc++;
+      else fails.push(name);
+    }
+  } finally {
+    serviceBatchBusy.delete(nodeId);
+    if (serviceBatchBusy.size) progIndet(`其余 ${serviceBatchBusy.size} 个节点的批量操作仍在执行…`);
+    else progHide();
+    updateServiceSelectionUI();
   }
-  progHide();
   refresh();
-  if (!fails.length) toast(`批量${label}完成（${okc} 个）`);
-  else toast(`批量${label}：成功 ${okc}，失败 ${fails.length}（${fails.join('、')}）`, true);
+  if (!fails.length) toast(`${nodeLabel}：批量${label}完成（${okc} 个）`);
+  else toast(`${nodeLabel}：批量${label}成功 ${okc}，失败 ${fails.length}（${fails.join('、')}）`, true);
 }
 
 async function removeSvc(name) {
@@ -1305,21 +2433,57 @@ async function removeSvc(name) {
   } catch (e) { toast(e.message, true); }
 }
 
-// ---- 抽屉 ----
+// ---- 窄屏节点导航与抽屉 ----
+function toggleSidebar(open) {
+  const sidebar = document.getElementById('nodeSidebar');
+  const button = document.getElementById('sidebarToggle');
+  const expanded = window.innerWidth <= 768 && (open === undefined ? !document.body.classList.contains('sidebar-open') : !!open);
+  document.body.classList.toggle('sidebar-open', expanded);
+  button.setAttribute('aria-expanded', String(expanded));
+  if (!expanded && sidebar.contains(document.activeElement)) button.focus();
+}
+
+document.getElementById('nodeList').addEventListener('click', event => {
+  if (window.innerWidth <= 768 && event.target.closest('.node')) toggleSidebar(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && document.body.classList.contains('sidebar-open')) toggleSidebar(false);
+});
+
 function drawerWidth() {
   try { return parseInt(localStorage.getItem('jp_drawer_w'), 10) || 0; } catch (e) { return 0; }
 }
 
+function clampDrawerWidth(width) {
+  const viewport = document.documentElement.clientWidth || window.innerWidth;
+  const maximum = viewport <= 480 ? viewport : Math.floor(viewport * 0.94);
+  const minimum = Math.min(380, maximum);
+  return Math.max(minimum, Math.min(maximum, Number.isFinite(width) && width > 0 ? width : 680));
+}
+
+function fitDrawersToViewport() {
+  const width = clampDrawerWidth(drawerWidth());
+  document.querySelectorAll('.drawer').forEach(drawer => { drawer.style.width = width + 'px'; });
+  if (window.innerWidth > 768) toggleSidebar(false);
+}
+
+window.addEventListener('resize', fitDrawersToViewport);
+
 function openDrawer(id) {
+  toggleSidebar(false);
+  if (id !== 'serviceDrawer') closeServiceDrawer();
+  document.querySelectorAll('.drawer.open').forEach(drawer => { if (drawer.id !== id) drawer.classList.remove('open'); });
+  if (id !== 'logDrawer') { logSvc = null; logReadTicket++; logBusy = false; stopLogTimer(); }
+  if (id !== 'updDrawer' && updTimer) { clearInterval(updTimer); updTimer = null; }
   document.getElementById('drawerBg').style.display = 'block';
   const d = document.getElementById(id);
-  const w = drawerWidth();
-  if (w) d.style.width = Math.min(w, window.innerWidth * 0.94) + 'px';
+  d.style.width = clampDrawerWidth(drawerWidth()) + 'px';
   d.classList.add('open');
 }
 
 // 拖拽左边缘调整抽屉宽度，宽度记忆在本浏览器
 function startResize(e, id) {
+  if (e.button !== 0) return;
   e.preventDefault();
   const d = document.getElementById(id);
   const handle = e.target;
@@ -1327,22 +2491,25 @@ function startResize(e, id) {
   d.style.transition = 'none';
   document.body.classList.add('resizing');
   const onMove = ev => {
-    const w = Math.max(380, Math.min(window.innerWidth * 0.94, window.innerWidth - ev.clientX));
+    const w = clampDrawerWidth(window.innerWidth - ev.clientX);
     d.style.width = w + 'px';
   };
   const onUp = () => {
     document.removeEventListener('mousemove', onMove);
     document.removeEventListener('mouseup', onUp);
+    window.removeEventListener('blur', onUp);
     document.body.classList.remove('resizing');
     handle.classList.remove('active');
     d.style.transition = '';
-    try { localStorage.setItem('jp_drawer_w', parseInt(d.style.width, 10)); } catch (err) {}
+    try { localStorage.setItem('jp_drawer_w', Math.round(d.getBoundingClientRect().width)); } catch (err) {}
   };
   document.addEventListener('mousemove', onMove);
   document.addEventListener('mouseup', onUp);
+  window.addEventListener('blur', onUp);
 }
 
 function closeDrawers() {
+  closeServiceDrawer();
   document.getElementById('drawerBg').style.display = 'none';
   document.getElementById('logDrawer').classList.remove('open');
   document.getElementById('updDrawer').classList.remove('open');
@@ -1551,13 +2718,22 @@ async function downloadLogs() {
 
 // ---- 更新抽屉：jar 更新/回滚 + 配置文件上传/在线编辑 ----
 let updSvc = null, updFiles = [], updBaks = [], editPath = null, updFileErr = null, updBakErr = null;
+let updNodeId = null, updLoadTicket = 0;
 let editingSpec = false, specCache = null;
 let updWebIdx = 0, updWebFiles = [], updWebErr = null, editScope = '', webListOpen = false;
+let cfgEditTarget = null, cfgReadTicket = 0;
+let updWebBackups = [], updWebBackupDir = '', updWebBackupErr = null;
+let webUploadActive = null;
+const webUploadSelections = { files: null, dir: null }, webUploadResults = new Map();
+const webFileTrees = new Map();
+const backupDeleteBusy = new Set();
 let editingProxy = false, proxyEditPath = null;
 
 let updTimer = null;
 
 async function openUpdate(name) {
+  cfgReadTicket++; cfgEditTarget = null;
+  updNodeId = selId;
   updSvc = name;
   editPath = null;
   editingSpec = false;
@@ -1582,27 +2758,113 @@ function updSvcStatus() {
 }
 
 async function loadUpdData() {
-  const base = svcBase(updSvc);
-  updBakErr = updFileErr = updWebErr = null;
+  const nodeId = updNodeId, service = updSvc;
+  if (!nodeId || selId !== nodeId || !service) return;
+  const node = nodes.find(n => n.id === nodeId);
+  if (!node) return;
+  const ticket = ++updLoadTicket, base = '/api/nodes/' + encodeURIComponent(nodeId) + '/services/' + encodeURIComponent(service);
   const webs = updSvcStatus().web_dirs || [];
-  if (updWebIdx >= webs.length) updWebIdx = 0;
-  const [b, f, w] = await Promise.all([
-    api('GET', `${base}/backups`).catch(e => { updBakErr = e.message; return { backups: [] }; }),
-    api('GET', `${base}/files`).catch(e => { updFileErr = e.message; return { files: [] }; }),
+  if (updWebIdx < 0 || updWebIdx >= webs.length) updWebIdx = 0;
+  const index = updWebIdx, path = webs[index] || '';
+  const read = url => api('GET', url).then(data => ({ data: data || {}, error: null })).catch(e => ({ data: {}, error: e.message }));
+  const [b, f, w, wb] = await Promise.all([
+    read(`${base}/backups`),
+    read(`${base}/files`),
     webs.length
-      ? api('GET', `${base}/files?scope=web:${updWebIdx}`).catch(e => { updWebErr = e.message; return { files: [] }; })
-      : Promise.resolve({ files: [] }),
+      ? read(`${base}/files?scope=web:${index}&tree=1`)
+      : Promise.resolve({ data: {}, error: null }),
+    webs.length && node.web_backups
+      ? read(`${base}/webdir/backups?scope=web:${index}`)
+      : Promise.resolve({ data: {}, error: null }),
   ]);
-  updBaks = b.backups || [];
-  updFiles = f.files || [];
-  updWebFiles = w.files || [];
+  if (ticket !== updLoadTicket || selId !== nodeId || updNodeId !== nodeId || updSvc !== service || updWebIdx !== index || ((updSvcStatus().web_dirs || [])[index] || '') !== path) return;
+  updBakErr = b.error; updFileErr = f.error; updWebErr = w.error; updWebBackupErr = wb.error;
+  updBaks = b.data.backups || [];
+  updFiles = f.data.files || [];
+  updWebFiles = w.data.files || [];
+  const treeTarget = currentWebTarget();
+  if (treeTarget) acceptWebTreeRoot(treeTarget, w.data, w.error);
+  updWebBackups = (wb.data.backups || []).slice().sort((a, b) => String(b.mod_time || '').localeCompare(String(a.mod_time || ''))).slice(0, 5);
+  updWebBackupDir = wb.data.path || '';
   renderUpd();
+  if (treeTarget && webListOpen) refreshExpandedWebTree(treeTarget);
 }
 
 function agentTooOld(msg) {
   return msg && msg.indexOf('未知操作') >= 0
     ? `<div class="d-note" style="color:var(--bad)">该机器的 agent 版本过旧，不支持此功能——请更新目标机器上的 jarpilot-agent 后重试</div>`
     : `<div class="d-note" style="color:var(--bad)">读取失败: ${esc(msg)}</div>`;
+}
+
+function backupDeleteTarget(button) {
+  const d = button.dataset;
+  return { node: d.node, service: d.service, kind: d.kind, file: d.file, path: d.path || '', scope: d.scope || '', viewScope: d.viewScope, viewPath: d.viewPath || '',
+    key: JSON.stringify([d.node, d.service, d.kind, d.scope || '', d.file, d.path || '']),
+    base: '/api/nodes/' + encodeURIComponent(d.node) + '/services/' + encodeURIComponent(d.service) };
+}
+
+function backupDeleteIsCurrent(target) {
+  const node = nodes.find(n => n.id === target.node), service = node && (node.services || []).find(s => s.name === target.service);
+  return !!(service && selId === target.node && updNodeId === target.node && updSvc === target.service && String(updWebIdx) === target.viewScope &&
+    ((service.web_dirs || [])[updWebIdx] || '') === target.viewPath && document.getElementById('updDrawer').classList.contains('open'));
+}
+
+function backupDeleteUnavailable(target) {
+  const node = nodes.find(n => n.id === target.node);
+  return !svUpgradeRoleReady || myRole !== 'admin' ? '仅管理账号可删除备份。'
+    : !backupDeleteIsCurrent(target) ? '目标已变化，请重新打开目标服务的备份列表。'
+    : !node || !node.online ? '节点已离线，请重新连接后删除备份。'
+    : !node.backup_delete ? '请先升级 Agent，再使用删除备份功能。'
+    : target.kind === 'web' && webUploadActive ? '前端更新正在进行，完成后才能删除前端备份。'
+    : backupDeleteBusy.size ? '已有备份正在删除，请稍候。' : '';
+}
+
+function backupDeleteButton(kind, backup) {
+  const node = nodes.find(n => n.id === updNodeId);
+  if (!svUpgradeRoleReady || myRole !== 'admin' || !node || !node.backup_delete) return '';
+  const scope = kind === 'web' ? 'web:' + updWebIdx : '', viewPath = (updSvcStatus().web_dirs || [])[updWebIdx] || '';
+  const target = { node: updNodeId, service: updSvc, kind, file: backup.file, path: backup.path || '', scope, viewScope: String(updWebIdx), viewPath };
+  target.key = JSON.stringify([target.node, target.service, kind, scope, target.file, target.path]);
+  const reason = backupDeleteUnavailable(target);
+  return `<button class="danger backup-delete-btn" data-node="${esc(target.node)}" data-service="${esc(target.service)}" data-kind="${kind}" data-file="${esc(target.file)}" data-path="${esc(target.path)}" data-scope="${esc(scope)}" data-view-scope="${updWebIdx}" data-view-path="${esc(viewPath)}" onclick="deleteBackup(this)" ${reason ? 'disabled' : ''} title="${esc(reason || '仅删除这份备份，不修改当前运行文件')}">${backupDeleteBusy.has(target.key) ? '正在删除…' : '删除备份'}</button>`;
+}
+
+function updateBackupDeleteButtons() {
+  document.querySelectorAll('.backup-delete-btn').forEach(button => {
+    const target = backupDeleteTarget(button), reason = backupDeleteUnavailable(target);
+    button.disabled = !!reason;
+    button.title = reason || '仅删除这份备份，不修改当前运行文件';
+    button.textContent = backupDeleteBusy.has(target.key) ? '正在删除…' : '删除备份';
+  });
+}
+
+function backupDeleteSupportHtml() {
+  const node = nodes.find(n => n.id === updNodeId);
+  if (!svUpgradeRoleReady || myRole !== 'admin' || !node || node.backup_delete) return '';
+  return `<div class="d-note">该 Agent 尚不支持删除备份，请先升级 Agent。
+    ${node.online && node.preserve_upgrade ? '<button class="backup-delete-upgrade" onclick="upgradeBackupAgent()">升级 Agent</button>' : !node.preserve_upgrade ? '旧版 Agent 请安排维护后升级。' : ''}</div>`;
+}
+
+function upgradeBackupAgent() {
+  if (updNodeId !== selId || !updSvc || !document.getElementById('updDrawer').classList.contains('open')) { toast('目标已变化，请重新打开目标服务后升级 Agent。', true); return; }
+  pickAgentUp();
+}
+
+async function deleteBackup(button) {
+  const target = backupDeleteTarget(button), reason = backupDeleteUnavailable(target);
+  if (reason) { toast(reason, true); return; }
+  const list = target.kind === 'web' ? updWebBackups : updBaks;
+  if (!list.some(backup => backup.file === target.file && (target.kind !== 'web' || backup.path === target.path))) { toast('备份列表已变化，请刷新后重试。', true); return; }
+  const node = nodes.find(n => n.id === target.node), label = (node.label || node.name || node.id) + ' / ' + target.service;
+  if (!confirm(`确认删除 ${label} 的${target.kind === 'web' ? '前端 ZIP' : 'JAR'}备份？\n${target.path || target.file}\n删除后不能使用该备份恢复。当前运行文件不变。`)) return;
+  backupDeleteBusy.add(target.key); updateBackupDeleteButtons();
+  try {
+    const body = target.kind === 'web' ? { scope: target.scope, file: target.file, expected_path: target.path } : { file: target.file };
+    await api('POST', target.base + (target.kind === 'web' ? '/webdir/backups/delete' : '/backups/delete'), body);
+    toast(`${label}：备份已删除（${target.file}）`);
+    if (backupDeleteIsCurrent(target)) await loadUpdData();
+  } catch (e) { toast(`${label}：删除备份失败：${e.message}`, true); }
+  finally { backupDeleteBusy.delete(target.key); updateBackupDeleteButtons(); }
 }
 
 function renderUpd() {
@@ -1614,7 +2876,7 @@ function renderUpd() {
   const svc = ((nodes.find(x => x.id === selId) || {}).services || []).find(s => s.name === updSvc) || {};
   const bakRows = updBaks.map(b => `<tr>
       <td>${esc(b.mod_time)}</td><td>${fmtSize(b.size)}</td>
-      <td><button onclick="doRollback('${esc(b.file)}')">回滚到此版本</button></td>
+      <td><button onclick="doRollback('${esc(b.file)}')">回滚到此版本</button> ${backupDeleteButton('jar', b)}</td>
     </tr>`).join('');
   const jarName = (svc.jar || '').split(/[\\/]/).pop().toLowerCase();
   const fileRows = updFiles.map(f => `<tr>
@@ -1637,15 +2899,16 @@ function renderUpd() {
     ${jarTargetsHtml()}
     <div style="margin-top:8px"><button class="primary" onclick="deployJar()">上传并重启</button></div>
     <h3 class="d-sec">历史版本</h3>
+    ${backupDeleteSupportHtml()}
     ${updBakErr ? agentTooOld(updBakErr) : (bakRows
-      ? `<table><thead><tr><th>备份时间</th><th>大小</th><th></th></tr></thead><tbody>${bakRows}</tbody></table>`
+      ? `<div class="table-scroll"><table id="jarBackupTable"><thead><tr><th>备份时间</th><th>大小</th><th></th></tr></thead><tbody>${bakRows}</tbody></table></div>`
       : '<div class="d-note">暂无备份（通过面板更新 jar 后自动产生）</div>')}
     <hr class="d-hr">
     <h3 class="d-sec">文件（jar 同目录）</h3>
     <div style="margin-bottom:8px"><button onclick="pickFiles()">上传文件</button>
       <span class="d-note" style="display:inline">同名旧文件自动存 .bak；配置生效通常需要重启</span></div>
     ${updFileErr ? agentTooOld(updFileErr) : (fileRows
-      ? `<table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th></th></tr></thead><tbody>${fileRows}</tbody></table>`
+      ? `<div class="table-scroll"><table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th></th></tr></thead><tbody>${fileRows}</tbody></table></div>`
       : '<div class="d-note">目录为空</div>')}
     ${webSectionHtml(svc)}
     ${proxySectionHtml()}`;
@@ -1710,7 +2973,7 @@ async function editProxyCfg() {
     editingProxy = true;
     proxyEditPath = path;
     document.getElementById('updBody').innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <div class="responsive-toolbar" style="justify-content:space-between;margin-bottom:8px">
         <strong style="font-size:13px">反向代理配置 - ${esc(path)}</strong>
         <span>
           <button class="primary" onclick="saveProxyCfg()">保存</button>
@@ -1734,6 +2997,189 @@ async function saveProxyCfg() {
 }
 
 // 前端文件独立区块：始终显示；目录可在此添加/移除，配好后可上传/更新/浏览
+function currentWebTarget() {
+  const node = nodes.find(n => n.id === updNodeId);
+  const service = node && (node.services || []).find(s => s.name === updSvc);
+  const path = service && (service.web_dirs || [])[updWebIdx];
+  if (!node || !service || !path) return null;
+  const scope = 'web:' + updWebIdx;
+  return { node: node.id, service: service.name, scope, path, label: node.label || node.name || node.id,
+    base: '/api/nodes/' + encodeURIComponent(node.id) + '/services/' + encodeURIComponent(service.name),
+    key: JSON.stringify([node.id, service.name, scope, path]) };
+}
+
+function webTargetIsCurrent(target) {
+  const current = currentWebTarget();
+  return !!(target && current && target.key === current.key && selId === target.node && document.getElementById('updDrawer').classList.contains('open'));
+}
+
+function webUploadAllowed(target, notify) {
+  const node = target && nodes.find(n => n.id === target.node);
+  const message = !svUpgradeRoleReady || myRole !== 'admin' ? '仅管理账号可更新前端文件。'
+    : !target || !webTargetIsCurrent(target) ? '上传目标已变化，请重新打开目标服务并选择文件。'
+    : !node || !node.online ? '节点已离线，请等待 Agent 重新连接后重试。'
+    : !node.web_backups ? '请先升级 Agent，再使用自动压缩备份的前端更新功能。'
+    : webUploadActive ? '前端更新正在进行，请完成后再上传。' : '';
+  if (message && notify) toast(message, true);
+  return !message;
+}
+
+function upgradeWebAgent() {
+  if (!webTargetIsCurrent(currentWebTarget())) { toast('上传目标已变化，请重新打开目标服务后升级 Agent。', true); return; }
+  pickAgentUp();
+}
+
+function webTreeState(target) {
+  if (!webFileTrees.has(target.key)) webFileTrees.set(target.key, { expanded: new Set(), dirs: new Map(), legacy: false, error: null });
+  return webFileTrees.get(target.key);
+}
+
+function webTreeDirectory(state, path) {
+  if (!state.dirs.has(path)) state.dirs.set(path, { entries: [], loaded: false, busy: false, error: null, limited: false, next: 0, ticket: 0 });
+  return state.dirs.get(path);
+}
+
+function sortedWebTreeEntries(entries) {
+  return [...new Map(entries.map(entry => [entry.name, entry])).values()].sort((a, b) => Number(!!b.is_dir) - Number(!!a.is_dir) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+function webTreePage(directory, data, path, append) {
+  const prefix = path ? path + '/' : '';
+  const files = (Array.isArray(data.files) ? data.files : []).filter(file => {
+    if (!file || typeof file.name !== 'string' || !file.name.startsWith(prefix)) return false;
+    const leaf = file.name.slice(prefix.length);
+    return leaf && leaf !== '.' && leaf !== '..' && !leaf.includes('/') && !leaf.includes('\\');
+  });
+  directory.entries = sortedWebTreeEntries((append ? directory.entries : []).concat(files));
+  directory.loaded = true; directory.error = null; directory.limited = !!data.limited;
+  directory.next = Number.isSafeInteger(data.next_offset) && data.next_offset >= 0 ? data.next_offset : 0;
+  if (directory.limited && directory.next <= (Number(data.offset) || 0)) {
+    directory.limited = false; directory.error = '目录分页信息无效，请刷新后重试。';
+  }
+}
+
+function acceptWebTreeRoot(target, data, error) {
+  const state = webTreeState(target), root = webTreeDirectory(state, '');
+  root.ticket++; root.busy = false; state.error = error;
+  if (error) { root.error = error; return; }
+  state.legacy = data.tree !== true;
+  if (!state.legacy) { webTreePage(root, data, '', false); return; }
+  // Older Agents return a depth-limited flat list. Show its known structure with
+  // an explicit upgrade notice, and never mistake it for a lazy child response.
+  state.dirs = new Map();
+  const legacyRoot = webTreeDirectory(state, ''); legacyRoot.loaded = true;
+  for (const file of Array.isArray(data.files) ? data.files : []) {
+    if (!file || typeof file.name !== 'string') continue;
+    const parts = file.name.split('/');
+    if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) continue;
+    let parent = '';
+    parts.forEach((part, i) => {
+      const path = parent ? parent + '/' + part : part, directory = webTreeDirectory(state, parent);
+      directory.loaded = true;
+      directory.entries.push(i < parts.length - 1 ? { name: path, is_dir: true } : file);
+      parent = path;
+    });
+  }
+  state.dirs.forEach(directory => { directory.entries = sortedWebTreeEntries(directory.entries); });
+}
+
+async function loadWebTreeDirectory(target, path, more = false) {
+  const state = webTreeState(target), directory = webTreeDirectory(state, path);
+  if (state.legacy || directory.busy) return;
+  const offset = more ? directory.next : 0, ticket = ++directory.ticket;
+  directory.busy = true; directory.error = null; renderWebFileTree(target);
+  try {
+    const query = new URLSearchParams({ scope: target.scope, tree: '1', path, offset: String(offset) });
+    const data = await api('GET', `${target.base}/files?${query}`);
+    if (ticket !== directory.ticket) return;
+    if (!data || data.tree !== true || data.path !== path) throw new Error('Agent 未返回所请求目录，请升级 Agent 后重试。');
+    webTreePage(directory, data, path, more);
+    if (!path) state.error = null;
+  } catch (e) { if (ticket === directory.ticket) directory.error = e.message; }
+  finally {
+    if (ticket === directory.ticket) directory.busy = false;
+    renderWebFileTree(target);
+  }
+}
+
+async function refreshExpandedWebTree(target, path = '') {
+  const state = webTreeState(target);
+  if (!webTargetIsCurrent(target) || state.legacy || !webListOpen) return;
+  for (const file of webTreeDirectory(state, path).entries) {
+    if (!file.is_dir || !state.expanded.has(file.name) || !webTargetIsCurrent(target)) continue;
+    await loadWebTreeDirectory(target, file.name);
+    await refreshExpandedWebTree(target, file.name);
+  }
+}
+
+function webFileTreeHtml(target) {
+  const state = webTreeState(target);
+  const node = nodes.find(item => item.id === target.node);
+  const button = (action, path, text, extra = '') => `<button type="button" data-tree-key="${esc(target.key)}" data-tree-path="${esc(path)}" data-tree-action="${action}" onclick="webTreeAction(this)" ${extra}>${text}</button>`;
+  const branch = (path, nested) => {
+    const directory = webTreeDirectory(state, path);
+    let rows = directory.entries.map(file => {
+      const label = esc(file.name.split('/').pop()), expanded = state.expanded.has(file.name);
+      if (file.is_dir && !file.is_link) return `<li role="treeitem" aria-expanded="${expanded}" data-file-path="${esc(file.name)}" style="margin:4px 0;list-style:none">
+        ${button('toggle', file.name, (expanded ? '▾' : '▸') + ' 📁 ' + label, `aria-expanded="${expanded}" style="max-width:100%;white-space:normal;text-align:left;overflow-wrap:anywhere"`)}
+        ${expanded ? branch(file.name, true) : ''}</li>`;
+      return `<li role="treeitem" data-file-path="${esc(file.name)}" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:5px 0;list-style:none">
+        <span style="min-width:0;overflow-wrap:anywhere">${file.is_link ? '🔗' : '📄'} ${label}</span>
+        <span style="font-size:11px;color:var(--muted)">${file.is_link ? '符号链接（不展开）' : fmtSize(Number(file.size) || 0)} ${esc(file.mod_time || '')}</span>
+        ${!file.is_link && file.editable ? button('edit', file.name, '编辑') : ''}
+        ${!file.is_link && svUpgradeRoleReady && myRole === 'admin' ? button('delete', file.name, '删除', 'class="danger"') : ''}</li>`;
+    }).join('');
+    if (directory.busy) rows += '<li role="none" style="list-style:none;color:var(--muted);margin:6px 0">正在读取目录…</li>';
+    else if (!directory.loaded && !directory.error) rows += '<li role="none" style="list-style:none;color:var(--muted)">等待展开目录…</li>';
+    else if (directory.loaded && !directory.entries.length && !directory.error) rows += '<li role="none" style="list-style:none;color:var(--muted);margin:6px 0">空目录</li>';
+    if (directory.error) rows += `<li role="none" style="list-style:none;color:var(--bad);overflow-wrap:anywhere">读取失败：${esc(directory.error)} ${button('retry', path, '重试', directory.busy ? 'disabled' : '')}</li>`;
+    if (directory.limited) rows += `<li role="none" style="list-style:none;margin:6px 0">${button('more', path, '加载更多', directory.busy ? 'disabled' : '')}<span style="font-size:12px;color:var(--muted)">目录项较多，已显示 ${directory.entries.length} 项；每次最多读取 1000 项。</span></li>`;
+    return `<ul role="${nested ? 'group' : 'tree'}" ${nested ? '' : 'aria-label="前端文件目录树"'} style="margin:0;padding-left:${nested ? '20px' : '0'};min-width:0">${rows}</ul>`;
+  };
+  const upgrade = svUpgradeRoleReady && myRole === 'admin' && node && node.online && node.preserve_upgrade
+    ? '<button type="button" id="webTreeUpgradeAgent" onclick="upgradeWebAgent()">升级 Agent</button>' : '';
+  return (state.legacy ? '<div class="d-note" style="color:var(--warn)">旧 Agent 仅提供部分文件列表，可能缺少空目录或深层文件；升级 Agent 后支持完整逐层浏览。' + upgrade + '</div>' : '') + branch('', false);
+}
+
+function renderWebFileTree(target) {
+  const tree = document.getElementById('webFileTreeBody');
+  if (!tree || !webTargetIsCurrent(target)) return;
+  const active = tree.contains(document.activeElement) ? document.activeElement : null;
+  const focus = active && { path: active.dataset.treePath, action: active.dataset.treeAction };
+  tree.innerHTML = webFileTreeHtml(target);
+  if (focus) {
+    const next = [...tree.querySelectorAll('button')].find(button => button.dataset.treePath === focus.path && button.dataset.treeAction === focus.action);
+    if (next) next.focus({ preventScroll: true });
+  }
+}
+
+async function webTreeAction(button) {
+  const target = currentWebTarget();
+  if (!webTargetIsCurrent(target) || target.key !== button.dataset.treeKey) { toast('目标已变化，请重新打开文件目录。', true); return; }
+  const path = button.dataset.treePath || '', action = button.dataset.treeAction, state = webTreeState(target);
+  if (action === 'toggle') {
+    if (state.expanded.has(path)) state.expanded.delete(path);
+    else state.expanded.add(path);
+    renderWebFileTree(target);
+    if (state.expanded.has(path)) {
+      await loadWebTreeDirectory(target, path);
+      await refreshExpandedWebTree(target, path);
+    }
+  } else if (action === 'more' || action === 'retry') {
+    if (state.legacy && action === 'retry') { await loadUpdData(); return; }
+    await loadWebTreeDirectory(target, path, action === 'more');
+    await refreshExpandedWebTree(target, path);
+  }
+  else if (action === 'edit') await editCfg(path, target.scope, target);
+  else if (action === 'delete') await delCfg(path, target.scope, target);
+}
+
+function toggleWebFileTree() {
+  webListOpen = !webListOpen; renderUpd();
+  const target = currentWebTarget();
+  if (webListOpen && target) refreshExpandedWebTree(target);
+}
+
 function webSectionHtml(svc) {
   const webs = svc.web_dirs || [];
   const boxOpen = `<div style="background:var(--bg);border-radius:8px;padding:10px 12px">`;
@@ -1751,36 +3197,35 @@ function webSectionHtml(svc) {
   const sel = webs.map((d, i) =>
     `<option value="${i}" ${i === updWebIdx ? 'selected' : ''}>${esc(baseName(d))}</option>`).join('');
   const cur = webs[updWebIdx] || '';
-  const rows = updWebFiles.map(f => `<tr>
-    <td>${esc(f.name)}</td><td>${fmtSize(f.size)}</td><td>${esc(f.mod_time)}</td>
-    <td>${f.editable ? `<button onclick="editCfg('${esc(f.name)}','web:${updWebIdx}')">编辑</button>` : ''}
-      <button class="danger" onclick="delCfg('${esc(f.name)}','web:${updWebIdx}')">删除</button></td>
-  </tr>`).join('');
+  const target = currentWebTarget(), node = nodes.find(n => n.id === updNodeId);
+  const allowed = webUploadAllowed(target, false), disabled = allowed ? '' : 'disabled';
+  const result = target && webUploadResults.get(target.key);
+  const backupRows = updWebBackups.map(backup => `<tr><td>${esc(backup.mod_time)}</td><td>${fmtSize(backup.size)}</td><td style="white-space:normal;overflow-wrap:anywhere">${esc(backup.path || backup.file)}</td><td>${backupDeleteButton('web', backup)}</td></tr>`).join('');
   return `
     <hr class="d-hr">
     <h3 class="d-sec">前端文件</h3>
     ${boxOpen}
     <div style="margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-      <select onchange="updWebIdx=parseInt(this.value,10);loadUpdData()">${sel}</select>
-      <button class="primary" onclick="pickWebUp(true)">上传文件夹（更新前端）</button>
+      <select id="webDirSelect" onchange="updWebIdx=parseInt(this.value,10);loadUpdData()">${sel}</select>
+      <button id="webUploadDirBtn" class="primary" onclick="pickWebUp(true)" ${disabled}>上传文件夹（更新前端）</button>
       ${upModeSel()}
-      <button onclick="pickWebUp(false)">上传文件</button>
+      <button id="webUploadFilesBtn" onclick="pickWebUp(false)" ${disabled}>上传文件</button>
       <button onclick="renameWebDir()">重命名目录</button>
       <button onclick="addWebDir()">＋ 添加目录</button>
       <button class="danger" onclick="removeWebDir()">移除目录</button>
     </div>
-    <div class="d-note">${esc(cur)}　上传保持目录结构；发版套路：先"重命名目录"备份旧版，再上传新文件夹</div>
-    ${updWebErr
-      ? `<div class="d-note" style="color:var(--bad)">读取失败: ${esc(updWebErr)}</div>`
-      : `<div style="cursor:pointer;font-size:12.5px;margin:6px 0 4px;user-select:none"
-           onclick="webListOpen=!webListOpen;renderUpd()">
-           ${webListOpen ? '▾' : '▸'} 文件列表（${updWebFiles.length} 个）
-         </div>
-         ${webListOpen
-           ? (rows
-             ? `<table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-             : '<div class="d-note">目录为空（或尚未创建，上传后自动创建）</div>')
-           : ''}`}
+    <div class="d-note">${esc(cur)}　每次更新前自动把整个旧前端目录压缩备份，再上传新文件；同一批文件只备份一次。空目录首次发布会跳过备份。</div>
+    ${node && !node.web_backups ? `<div class="d-note" style="color:var(--bad)">该 Agent 尚不支持前端自动备份，请先升级 Agent 后再上传更新。
+      ${svUpgradeRoleReady && myRole === 'admin' && node.online && node.preserve_upgrade ? '<button id="webUpgradeAgentBtn" onclick="upgradeWebAgent()">升级 Agent</button>' : !node.preserve_upgrade ? '旧版 Agent 请安排维护后升级。' : ''}</div>` : ''}
+    ${result ? `<div id="webUploadResult" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;color:${result.error ? 'var(--bad)' : 'var(--text)'}">${esc(result.message)}</div>` : ''}
+    <h4 style="font-size:12px;margin:10px 0 6px">最近前端备份（最多显示 5 份）</h4>
+    ${backupDeleteSupportHtml()}
+    ${updWebBackupDir ? `<div class="d-note">备份目录：${esc(updWebBackupDir)}</div>` : ''}
+    ${updWebBackupErr ? `<div class="d-note" style="color:var(--bad)">读取备份失败：${esc(updWebBackupErr)}</div>` : backupRows
+      ? `<div class="table-scroll"><table id="webBackupTable"><thead><tr><th>备份时间</th><th>大小</th><th>备份路径</th><th>操作</th></tr></thead><tbody>${backupRows}</tbody></table></div>`
+      : '<div class="d-note">暂无备份。更新成功创建的压缩包可按路径在目标机器上手工找回。</div>'}
+    <button id="webTreeToggle" type="button" style="margin:8px 0" aria-expanded="${webListOpen}" onclick="toggleWebFileTree()">${webListOpen ? '▾' : '▸'} 文件目录树</button>
+    ${webListOpen && target ? `<div id="webFileTreeBody">${webFileTreeHtml(target)}</div>` : ''}
     </div>`;
 }
 
@@ -1818,6 +3263,9 @@ async function removeWebDir() {
 }
 
 function pickWebUp(dir) {
+  const target = currentWebTarget();
+  if (!webUploadAllowed(target, true)) return;
+  webUploadSelections[dir ? 'dir' : 'files'] = { ...target, zipMode: !!dir && upMode() === 'zip' };
   const el = document.getElementById(dir ? 'webUpDir' : 'webUpFiles');
   el.value = '';
   el.click();
@@ -1832,16 +3280,29 @@ function stripTopRel(f) {
 }
 
 async function webUploadFiles(files, isDir) {
-  if (!files.length || !updSvc) return;
-  const webs = updSvcStatus().web_dirs || [];
-  const cur = webs[updWebIdx] || '';
-  const zipMode = isDir && upMode() === 'zip';
-  if (!confirm(`上传 ${files.length} 个文件到前端目录 ${cur}？\n${zipMode ? '压缩上传：打包一次传输，目标机器解压覆盖同名文件' : '保持目录结构，同名旧文件自动 .bak'}`)) return;
+  const selection = isDir ? 'dir' : 'files', target = webUploadSelections[selection];
+  webUploadSelections[selection] = null;
+  if (!files.length) return;
+  if (!webUploadAllowed(target, true)) return;
+  if (!confirm(`更新 ${target.label} / ${target.service} 的前端目录？\n${target.path}\n先自动压缩备份整个旧目录，再上传 ${files.length} 个文件。\n${target.zipMode ? '压缩上传：目标机器解压覆盖同名文件。' : '逐个上传：保持目录结构，同名旧文件自动 .bak。'}`)) return;
+  webUploadActive = target;
+  let backupPath = '', uploaded = false;
+  const show = (message, error = false) => {
+    webUploadResults.set(target.key, { message, error });
+    if (webTargetIsCurrent(target)) renderUpd();
+  };
+  show('正在自动压缩备份旧前端目录…');
   try {
-    if (zipMode) {
-      const d = await zipUpload(`${svcBase(updSvc)}/file`, files, stripTopRel,
-        { path: '', scope: 'web:' + updWebIdx }, `前端 ${baseName(cur)}`);
-      toast(`已解压 ${d.extracted} 个文件`);
+    const prepared = await api('POST', `${target.base}/webdir/backup`, { scope: target.scope });
+    if (!prepared || typeof prepared.backup_id !== 'string' || !prepared.backup_id || (!prepared.skipped && (!prepared.backup || typeof prepared.backup.path !== 'string' || !prepared.backup.path))) throw new Error('备份结果不完整，已停止上传。');
+    backupPath = prepared.backup && prepared.backup.path || '';
+    const backupMessage = backupPath ? '更新前备份：' + backupPath : '目标目录为空或不存在，首次发布无需备份。';
+    show(backupMessage + '\n正在上传新前端文件…');
+    if (target.zipMode) {
+      uploaded = true;
+      const d = await zipUpload(`${target.base}/file`, files, stripTopRel,
+        { path: '', scope: target.scope, web_backup_id: prepared.backup_id }, `前端 ${baseName(target.path)}`);
+      show(`已解压 ${d.extracted} 个文件。\n${backupMessage}`);
     } else {
       let i = 0;
       for (const f of files) {
@@ -1849,21 +3310,29 @@ async function webUploadFiles(files, isDir) {
         const rel = isDir ? stripTopRel(f) : f.name;
         const fd = new FormData();
         fd.append('path', rel);
-        fd.append('scope', 'web:' + updWebIdx);
+        fd.append('scope', target.scope);
+        fd.append('web_backup_id', prepared.backup_id);
         fd.append('file', f);
-        await uploadWithProgress(`${svcBase(updSvc)}/file`, fd, `(${i}/${files.length}) ${rel}`);
+        uploaded = true;
+        await uploadWithProgress(`${target.base}/file`, fd, `(${i}/${files.length}) ${rel}`);
       }
-      toast(`已上传 ${files.length} 个文件`);
+      show(`已上传 ${files.length} 个文件。\n${backupMessage}`);
     }
-    loadUpdData();
-  } catch (e) { toast('上传失败: ' + e.message, true); }
-  finally { progHide(); }
+    toast(`${target.label} / ${target.service}：前端更新完成` + (backupPath ? '\n备份：' + backupPath : '（首次发布，无旧目录备份）'));
+  } catch (e) {
+    const message = (uploaded ? '上传失败：' : '未上传文件：') + e.message + (backupPath ? '\n更新前备份仍保留：' + backupPath : '');
+    show(message, true); toast(`${target.label} / ${target.service}：` + message, true);
+  } finally {
+    webUploadActive = null; progHide();
+    if (webTargetIsCurrent(target)) { renderUpd(); loadUpdData(); }
+    else if (updNodeId === selId && document.getElementById('updDrawer').classList.contains('open')) renderUpd();
+  }
 }
 
 async function renameWebDir() {
   const webs = updSvcStatus().web_dirs || [];
   const cur = webs[updWebIdx] || '';
-  const nn = prompt(`将目录 ${cur} 整体重命名为（同级目录下）：\n服务定义中的路径不变，常用于发版前备份旧版`, baseName(cur) + '_bak');
+  const nn = prompt(`将目录 ${cur} 整体重命名为（同级目录下）：\n服务定义中的路径不变。上传更新已会自动压缩备份旧目录。`, baseName(cur) + '_bak');
   if (nn === null || !nn.trim()) return;
   try {
     const d = await api('POST', `${svcBase(updSvc)}/webdir/rename`,
@@ -1882,7 +3351,7 @@ async function editSpec() {
     const s = specCache;
     const hc = s.health_check || {};
     document.getElementById('updBody').innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <div class="responsive-toolbar" style="justify-content:space-between;margin-bottom:10px">
         <strong style="font-size:13px">编辑配置 - ${esc(s.name)}</strong>
         <span>
           <button class="primary" onclick="saveSpec()">保存</button>
@@ -2021,13 +3490,27 @@ document.getElementById('pushFiles').addEventListener('change', async e => {
   finally { progHide(); }
 });
 
-async function editCfg(name, scope) {
+function cfgTargetIsCurrent(target) {
+  return target && target.node === selId && target.node === updNodeId && target.service === updSvc && document.getElementById('updDrawer').classList.contains('open')
+    && (!target.web || webTargetIsCurrent(target.web));
+}
+
+function cfgTarget(scope, web) {
+  const node = updNodeId, service = updSvc;
+  return { node, service, scope: scope || '', web, base: '/api/nodes/' + encodeURIComponent(node) + '/services/' + encodeURIComponent(service) };
+}
+
+async function editCfg(name, scope, web) {
+  const target = cfgTarget(scope, web), ticket = ++cfgReadTicket;
+  if (!cfgTargetIsCurrent(target)) return;
   try {
-    const d = await api('POST', `${svcBase(updSvc)}/files/read`, { path: name, scope: scope || '' });
+    const d = await api('POST', `${target.base}/files/read`, { path: name, scope: target.scope });
+    if (ticket !== cfgReadTicket || !cfgTargetIsCurrent(target)) return;
+    cfgEditTarget = target;
     editPath = name;
     editScope = scope || '';
     document.getElementById('updBody').innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <div class="responsive-toolbar" style="justify-content:space-between;margin-bottom:8px">
         <strong style="font-size:13px">${esc(name)}</strong>
         <span>
           <button class="primary" onclick="saveCfg()">保存</button>
@@ -2052,19 +3535,23 @@ async function renameCfg(name) {
   } catch (e) { toast('重命名失败: ' + e.message, true); }
 }
 
-async function delCfg(name, scope) {
+async function delCfg(name, scope, web) {
+  const target = cfgTarget(scope, web);
+  if (!cfgTargetIsCurrent(target)) return;
   if (!confirm(`删除目标机器上的文件 ${name}？此操作不可恢复。`)) return;
   try {
-    await api('POST', `${svcBase(updSvc)}/files/delete`, { path: name, scope: scope || '' });
+    await api('POST', `${target.base}/files/delete`, { path: name, scope: target.scope });
     toast(`已删除 ${name}`);
-    loadUpdData();
+    if (cfgTargetIsCurrent(target)) loadUpdData();
   } catch (e) { toast('删除失败: ' + e.message, true); }
 }
 
 async function saveCfg() {
   if (!editPath) return;
+  const target = cfgEditTarget;
+  if (!cfgTargetIsCurrent(target)) { toast('编辑目标已变化，请重新打开目标文件。', true); return; }
   try {
-    await api('POST', `${svcBase(updSvc)}/files/write`,
+    await api('POST', `${target.base}/files/write`,
       { path: editPath, content: editorValue('cfgEd'), scope: editScope });
     toast('已保存（旧文件已备份为 .bak），重启服务后生效');
   } catch (e) { toast('保存失败: ' + e.message, true); }
@@ -2395,7 +3882,7 @@ function drawDial(w) {
         主动连接节点 <span id="dialArrow"></span>
         <span id="dialCount" style="font-weight:400;color:var(--muted);font-size:12px"></span></h2>
       <div id="dialBody">
-        <div style="margin:8px 0;display:flex;gap:6px">
+        <div class="responsive-toolbar" style="margin:8px 0">
           <input id="dialEp" placeholder="agent IP:端口，如 192.168.1.50:7720" oninput="rememberDialDraft()" style="width:280px;padding:6px 8px;border:1px solid var(--border);border-radius:6px">
           <button id="dialAdd" class="primary" onclick="addDial()">添加拨号</button>
         </div>
@@ -2692,7 +4179,7 @@ function renderDBs() {
       <span style="float:right;font-weight:400">${dbAddOpen ? '收起' : '＋ 添加'}</span>
     </h2>
     ${dbAddOpen ? dbAddForm() : ''}
-    ${rows ? `<table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    ${rows ? `<div class="table-scroll"><table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
   </div>`;
 }
 
@@ -2767,7 +4254,7 @@ function openDBConsole(name, type) {
   document.getElementById('dbTitle').textContent = `${type} 查询 - ${name}`;
   const ph = type === 'redis' ? 'redis 命令，如：KEYS *  或  GET foo  或  INFO' : 'SQL，如：SELECT * FROM t LIMIT 100';
   document.getElementById('dbBody').innerHTML = `
-    <div style="display:flex;gap:6px;margin-bottom:8px">
+    <div class="responsive-toolbar" style="margin-bottom:8px">
       <input id="dbQ" placeholder="${ph}" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-family:ui-monospace,monospace"
         onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey||'${type}'==='redis'))runDBQuery()">
       <button class="primary" onclick="runDBQuery()">执行</button>
@@ -2789,7 +4276,7 @@ async function runDBQuery() {
       const head = d.columns.map(c => `<th>${esc(c)}</th>`).join('');
       const body = (d.rows || []).map(r => '<tr>' + r.map(c => `<td class="jar" style="max-width:300px" title="${esc(c)}">${esc(c)}</td>`).join('') + '</tr>').join('');
       box.innerHTML = `<div class="d-note">${(d.rows || []).length} 行${d.truncated ? '（已截断到 500 行）' : ''}</div>
-        <div style="overflow:auto"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+        <div class="table-scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
     } else {
       box.innerHTML = `<pre style="background:#0f172a;color:#d1e3f8;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-all">${esc(d.text || JSON.stringify(d))}</pre>`;
     }
@@ -2844,7 +4331,7 @@ function renderJdk() {
     ${jdkErr
       ? agentTooOld(jdkErr)
       : (rows
-        ? `<table><thead><tr><th>名称</th><th>java</th><th>安装时间</th><th>路径</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `<div class="table-scroll"><table><thead><tr><th>名称</th><th>java</th><th>安装时间</th><th>路径</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
         : '<div class="d-note">暂无，上传一个吧</div>')}`;
 }
 
@@ -2888,7 +4375,7 @@ async function delJdk(name) {
 function jdkSelectHtml(inputId) {
   const opts = jdkList.map(j =>
     `<option value="${esc(j.path)}">${esc(j.name)}${j.has_java ? '' : '（缺java）'}</option>`).join('');
-  return `<div style="display:flex;gap:6px">
+  return `<div class="jdk-select">
     <select onchange="if(this.value){document.getElementById('${inputId}').value=this.value}" style="max-width:160px">
       <option value="">选择已上传…</option>${opts}
     </select>
@@ -2898,10 +4385,14 @@ function jdkSelectHtml(inputId) {
 
 // ---- Nginx 管理抽屉 ----
 let ngInfo = null, ngFiles = [], ngConfDir = '', ngView = 'main', ngEditPath = null, ngOut = '';
+let ngNodeId = null, ngSession = 0, ngLoadTicket = 0, ngReadTicket = 0, ngViewEpoch = 0, ngEditContext = null, ngSetupTarget = null, ngSetupBusy = false, ngUploadActive = null, ngConfigStale = false;
+const ngFileTrees = new Map(), ngUploadSelections = { files: null, dir: null, binFiles: null, binDir: null };
 
 function nodeBase() { return `/api/nodes/${selId}`; }
 
 async function openNginx() {
+  ngNodeId = selId; ngSession++; ngLoadTicket++; ngReadTicket++; ngViewEpoch++;
+  ngInfo = null; ngConfDir = ''; ngFiles = []; ngEditContext = null; ngConfigStale = false;
   ngView = 'main'; ngEditPath = null; ngOut = '';
   const n = nodes.find(x => x.id === selId) || {};
   document.getElementById('ngTitle').textContent = `反向代理 - ${n.label || n.name || ''}`;
@@ -2911,75 +4402,254 @@ async function openNginx() {
 }
 
 async function loadNginx() {
+  const node = ngNodeId, session = ngSession, ticket = ++ngLoadTicket, epoch = ngViewEpoch;
+  if (!node || node !== selId || !document.getElementById('ngDrawer').classList.contains('open')) return;
+  const valid = () => node === ngNodeId && node === selId && session === ngSession && ticket === ngLoadTicket && document.getElementById('ngDrawer').classList.contains('open');
+  const base = '/api/nodes/' + encodeURIComponent(node) + '/nginx';
   try {
-    ngInfo = await api('GET', `${nodeBase()}/nginx`);
-    ngFiles = []; ngConfDir = '';
-    if (ngInfo.configured || ngInfo.conf_ok) {
+    const info = await api('GET', base);
+    if (!valid()) return;
+    ngInfo = info; ngConfDir = (info.config || {}).conf_dir || ''; ngFiles = [];
+    if (info.configured || info.conf_ok) {
       try {
-        const f = await api('GET', `${nodeBase()}/nginx/files`);
+        const f = await api('GET', base + '/files?tree=1&path=&offset=0');
+        if (!valid()) return;
+        const returnedRoot = f.conf_dir || f.dir || '', expectedRoot = (info.config || {}).conf_dir || '';
+        if (returnedRoot && expectedRoot && returnedRoot !== expectedRoot) { ngConfigStale = true; throw new Error('反向代理配置根目录已变化，请刷新目录树后再操作。'); }
+        ngConfigStale = false;
         ngFiles = f.files || [];
-        ngConfDir = f.conf_dir || '';
-      } catch (e) { ngOut = '读取配置目录失败: ' + e.message; }
+        ngConfDir = f.conf_dir || f.dir || (info.config || {}).conf_dir || '';
+        acceptNgTreeRoot(ngTarget(), f);
+      } catch (e) {
+        if (!valid()) return;
+        const directory = webTreeDirectory(ngTreeState(ngTarget()), ''); directory.error = e.message; directory.busy = false;
+      }
     }
-    if (!ngInfo.configured && !ngInfo.conf_ok) ngView = 'setup';
+    if (!valid() || epoch !== ngViewEpoch) return;
+    if (!info.configured && !info.conf_ok) { ngConfigStale = false; ngView = 'setup'; }
     ngRender();
+    if (ngView === 'main') await refreshExpandedNgTree(ngTarget());
   } catch (e) {
-    document.getElementById('ngBody').innerHTML = agentTooOld(e.message);
+    if (valid() && epoch === ngViewEpoch) document.getElementById('ngBody').innerHTML = agentTooOld(e.message);
   }
 }
 
+function ngTarget() {
+  if (!ngNodeId || !ngInfo) return null;
+  const cfg = ngInfo.config || {}, type = cfg.type || 'nginx';
+  const root = ngConfDir || cfg.conf_dir || (cfg.conf_file || '').replace(/[\\/][^\\/]*$/, '');
+  const node = nodes.find(item => item.id === ngNodeId);
+  return { node: ngNodeId, session: ngSession, type, root, label: node && (node.label || node.name) || ngNodeId,
+    key: JSON.stringify([ngNodeId, type, root, cfg.bin || '', cfg.prefix || '', cfg.conf_file || '', cfg.conf_dir || '']),
+    base: '/api/nodes/' + encodeURIComponent(ngNodeId) + '/nginx' };
+}
+
+function ngTargetIsCurrent(target) {
+  const current = ngTarget();
+  return !!(target && current && target.node === selId && target.session === ngSession && target.key === current.key && document.getElementById('ngDrawer').classList.contains('open'));
+}
+
+function ngCanWrite(target, notify = false) {
+  const node = target && nodes.find(item => item.id === target.node);
+  const message = !svUpgradeRoleReady || myRole !== 'admin' ? '仅管理账号可修改反向代理配置。'
+    : !ngTargetIsCurrent(target) ? '反向代理目标已变化，请重新打开目标机器的管理界面。'
+    : ngConfigStale ? '反向代理配置已变化，请刷新目录树后再操作。'
+    : !node || !node.online ? '目标节点已离线。' : '';
+  if (message && notify) toast(message, true);
+  return !message;
+}
+
+function ngTreeState(target) {
+  if (!ngFileTrees.has(target.key)) ngFileTrees.set(target.key, { expanded: new Set(), dirs: new Map(), legacy: false });
+  const state = ngFileTrees.get(target.key);
+  if (state.session !== target.session) {
+    state.session = target.session;
+    state.dirs.forEach(directory => { directory.ticket++; directory.busy = false; });
+  }
+  return state;
+}
+
+function refreshNgUploadControls() {
+  if (!ngTargetIsCurrent(ngTarget())) return;
+  const blocked = !ngCanWrite(ngTarget()) || !!ngUploadActive || ngSetupBusy;
+  if (ngView === 'setup') document.querySelectorAll('#ngBody input,#ngBody select,#ngBody button').forEach(input => {
+    const action = input.getAttribute('onclick') || '';
+    if (action !== "ngRender('main')") input.disabled = blocked || (action.startsWith('pickNgBin(') && !ngInfo.configured);
+  });
+  else if (ngView === 'main') document.querySelectorAll('#ngBody button').forEach(button => { if ((button.getAttribute('onclick') || '').startsWith('pickNgUp(')) button.disabled = blocked; });
+}
+
+function acceptNgTreeRoot(target, data) {
+  const state = ngTreeState(target), root = webTreeDirectory(state, '');
+  root.ticket++; root.busy = false; state.legacy = data.tree !== true;
+  if (!state.legacy) {
+    if (data.path !== '') { root.error = 'Agent 返回了不匹配的配置目录。'; return; }
+    webTreePage(root, data, '', false); return;
+  }
+  state.dirs = new Map(); webTreeDirectory(state, '').loaded = true;
+  for (const file of Array.isArray(data.files) ? data.files : []) {
+    if (!file || typeof file.name !== 'string') continue;
+    const parts = file.name.split('/');
+    if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) continue;
+    let parent = '';
+    parts.forEach((part, i) => {
+      const path = parent ? parent + '/' + part : part, directory = webTreeDirectory(state, parent);
+      directory.loaded = true; directory.entries.push(i < parts.length - 1 ? { name: path, is_dir: true } : file); parent = path;
+    });
+  }
+  state.dirs.forEach(directory => { directory.entries = sortedWebTreeEntries(directory.entries); });
+}
+
+async function loadNgTreeDirectory(target, path, more = false) {
+  if (!ngTargetIsCurrent(target)) return;
+  const state = ngTreeState(target), directory = webTreeDirectory(state, path);
+  if (state.legacy || directory.busy) return;
+  const ticket = ++directory.ticket, offset = more ? directory.next : 0;
+  directory.busy = true; directory.error = null; renderNgFileTree(target);
+  try {
+    const query = new URLSearchParams({ tree: '1', path, offset: String(offset) });
+    const data = await api('GET', target.base + '/files?' + query);
+    if (ticket !== directory.ticket || !ngTargetIsCurrent(target)) return;
+    if (!data || data.tree !== true || data.path !== path) throw new Error('Agent 未返回所请求目录，请升级 Agent 或重新打开管理界面。');
+    if ((data.conf_dir || data.dir || target.root) !== target.root) { ngConfigStale = true; throw new Error('配置根目录已变化，请刷新目录树后重试。'); }
+    webTreePage(directory, data, path, more);
+  } catch (e) { if (ticket === directory.ticket && ngTargetIsCurrent(target)) directory.error = e.message; }
+  finally { if (ticket === directory.ticket) directory.busy = false; renderNgFileTree(target); }
+}
+
+async function refreshExpandedNgTree(target, path = '') {
+  if (!ngTargetIsCurrent(target) || ngView !== 'main') return;
+  const state = ngTreeState(target);
+  if (state.legacy) return;
+  for (const file of webTreeDirectory(state, path).entries) {
+    if (!file.is_dir || file.is_link || !state.expanded.has(file.name) || !ngTargetIsCurrent(target) || ngView !== 'main') continue;
+    await loadNgTreeDirectory(target, file.name); await refreshExpandedNgTree(target, file.name);
+  }
+}
+
+function ngTreeEntry(target, path) {
+  if (!target) return null;
+  for (const directory of ngTreeState(target).dirs.values()) { const file = directory.entries.find(item => item.name === path); if (file) return file; }
+  return null;
+}
+
+function ngFileTreeHtml(target) {
+  const state = ngTreeState(target), writable = ngCanWrite(target);
+  const button = (action, path, label, extra = '') => `<button type="button" data-ng-tree-key="${esc(target.key)}" data-ng-tree-path="${esc(path)}" data-ng-tree-action="${action}" onclick="ngTreeAction(this)" ${extra}>${label}</button>`;
+  const branch = (path, nested) => {
+    const directory = webTreeDirectory(state, path);
+    let rows = directory.entries.map(file => {
+      const label = esc(file.name.split('/').pop()), expanded = state.expanded.has(file.name);
+      if (file.is_dir && !file.is_link) return `<li role="treeitem" data-ng-file-path="${esc(file.name)}" aria-expanded="${expanded}" style="list-style:none;margin:5px 0">
+        ${button('toggle', file.name, (expanded ? '▾' : '▸') + ' 📁 ' + label, `aria-expanded="${expanded}" style="max-width:100%;white-space:normal;text-align:left;overflow-wrap:anywhere"`)}${expanded ? branch(file.name, true) : ''}</li>`;
+      return `<li role="treeitem" data-ng-file-path="${esc(file.name)}" style="list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:5px 0">
+        <span style="min-width:0;overflow-wrap:anywhere">${file.is_link ? '🔗' : '📄'} ${label}</span><span style="font-size:11px;color:var(--muted)">${file.is_link ? '符号链接（不展开）' : fmtSize(Number(file.size) || 0)} ${esc(file.mod_time || '')}</span>
+        ${!file.is_dir && !file.is_link && file.editable && writable ? button('edit', file.name, '编辑') : ''}
+        ${!file.is_dir && !file.is_link && writable ? button('delete', file.name, '删除', 'class="danger"') : ''}</li>`;
+    }).join('');
+    if (directory.busy) rows += '<li role="none" style="list-style:none;color:var(--muted)">正在读取目录…</li>';
+    else if (directory.loaded && !directory.entries.length && !directory.error) rows += '<li role="none" style="list-style:none;color:var(--muted)">空目录</li>';
+    if (directory.error) rows += `<li role="none" style="list-style:none;color:var(--bad);overflow-wrap:anywhere">读取失败：${esc(directory.error)} ${button('retry', path, '重试', directory.busy ? 'disabled' : '')}</li>`;
+    if (directory.limited) rows += `<li role="none" style="list-style:none">${button('more', path, '加载更多', directory.busy ? 'disabled' : '')}<span class="d-note">已显示 ${directory.entries.length} 项，每页最多 1000 项。</span></li>`;
+    return `<ul role="${nested ? 'group' : 'tree'}" ${nested ? '' : 'aria-label="反向代理配置文件目录树"'} style="margin:0;min-width:0;padding-left:${nested ? 20 : 0}px">${rows}</ul>`;
+  };
+  const node = nodes.find(item => item.id === target.node);
+  const upgrade = writable && node && node.preserve_upgrade ? '<button id="ngTreeUpgradeAgent" type="button" onclick="upgradeNgTreeAgent()">升级 Agent</button>' : '';
+  return (state.legacy ? '<div class="d-note" style="color:var(--warn)">旧 Agent 仅返回部分平铺文件，可能缺少空目录或深层文件；升级 Agent 后可完整逐层浏览。' + upgrade + '</div>' : '') + branch('', false);
+}
+
+function renderNgFileTree(target) {
+  const tree = document.getElementById('ngFileTreeBody');
+  if (!tree || !ngTargetIsCurrent(target) || ngView !== 'main') return;
+  const active = tree.contains(document.activeElement) && document.activeElement;
+  const focus = active && { action: active.dataset.ngTreeAction, path: active.dataset.ngTreePath };
+  tree.innerHTML = ngFileTreeHtml(target);
+  if (focus) { const button = [...tree.querySelectorAll('button')].find(item => item.dataset.ngTreeAction === focus.action && item.dataset.ngTreePath === focus.path); if (button) button.focus({ preventScroll: true }); }
+}
+
+async function ngRefreshFiles() {
+  const target = ngTarget();
+  if (!ngTargetIsCurrent(target) || ngView !== 'main') return;
+  if (ngConfigStale || ngTreeState(target).legacy) { await loadNginx(); return; }
+  await loadNgTreeDirectory(target, ''); await refreshExpandedNgTree(target);
+}
+
+function upgradeNgTreeAgent() { if (ngCanWrite(ngTarget(), true)) pickAgentUp(); }
+
+async function ngTreeAction(button) {
+  const target = ngTarget(), path = button.dataset.ngTreePath || '', action = button.dataset.ngTreeAction;
+  if (!ngTargetIsCurrent(target) || ngView !== 'main' || target.key !== button.dataset.ngTreeKey) { toast('目录目标已变化，请重新打开反向代理管理。', true); return; }
+  const state = ngTreeState(target), file = ngTreeEntry(target, path);
+  if (action === 'toggle') {
+    if (!file || !file.is_dir || file.is_link) return;
+    if (state.expanded.has(path)) state.expanded.delete(path); else state.expanded.add(path);
+    renderNgFileTree(target);
+    if (state.expanded.has(path)) { await loadNgTreeDirectory(target, path); await refreshExpandedNgTree(target, path); }
+  } else if (action === 'more' || action === 'retry') {
+    if (ngConfigStale || state.legacy) { await loadNginx(); return; }
+    await loadNgTreeDirectory(target, path, action === 'more'); await refreshExpandedNgTree(target, path);
+  } else if (action === 'edit') await ngEdit(path);
+  else if (action === 'delete') await ngDelFile(path);
+}
+
 function ngRender(view) {
-  if (view) { ngView = view; }
+  if (!ngTargetIsCurrent(ngTarget())) return;
+  if (view) { ngView = view; ngViewEpoch++; ngReadTicket++; ngEditContext = null; }
   if (ngView === 'setup') { ngRenderSetup(); return; }
-  if (ngView === 'edit') return;
+  if (ngView !== 'main') return;
   const cfg = (ngInfo && ngInfo.config) || {};
   const isCrest = cfg.type === 'crest';
-  const rows = ngFiles.map(f => `<tr>
-    <td>${esc(f.name)}</td><td>${fmtSize(f.size)}</td><td>${esc(f.mod_time)}</td>
-    <td>${f.editable ? `<button onclick="ngEdit('${esc(f.name)}')">编辑</button>` : ''}
-      <button class="danger" onclick="ngDelFile('${esc(f.name)}')">删除</button></td></tr>`).join('');
+  const target = ngTarget(), disabled = ngCanWrite(target) ? '' : 'disabled';
+  const body = document.getElementById('ngBody'), sub = body.dataset.ngKey === target.key && document.getElementById('ng_subdir') ? document.getElementById('ng_subdir').value : '';
+  body.dataset.ngKey = target.key;
   document.getElementById('ngBody').innerHTML = `
     <h3 class="d-sec">操作</h3>
     <div class="d-note">类型: ${esc(cfg.type || 'nginx')} · 程序: ${esc(cfg.bin || '')}${ngInfo && ngInfo.bin_ok ? '' : ' <span style="color:var(--bad)">（未找到，请点右上角"设置"检查路径）</span>'}
       ${isCrest ? ` · 配置文件: ${esc(cfg.conf_file || '')}${ngInfo && ngInfo.file_ok ? '' : ' <span style="color:var(--bad)">（不存在）</span>'}` : ` · 配置目录: ${esc(ngConfDir || cfg.conf_dir || '')}`}</div>
     <div style="margin-bottom:10px">
-      <button onclick="ngExec('test')">检测配置 (-t)</button>
-      <button class="primary" onclick="ngReload()">重载 (reload)</button>
-      ${isCrest ? '<button onclick="ngExec(\'status\')">运行状态</button>' : ''}
-      <button onclick="ngExec('version')">版本</button>
+      <button onclick="ngExec('test')" ${disabled}>检测配置 (-t)</button>
+      <button class="primary" onclick="ngReload()" ${disabled}>重载 (reload)</button>
+      ${isCrest ? `<button onclick="ngExec('status')" ${disabled}>运行状态</button>` : ''}
+      <button onclick="ngExec('version')" ${disabled}>版本</button>
     </div>
     ${ngOut ? `<pre style="background:#0f172a;color:#d1e3f8;font-size:12px;padding:10px;border-radius:8px;white-space:pre-wrap;word-break:break-all;margin-bottom:12px">${esc(ngOut)}</pre>` : ''}
     <hr class="d-hr">
     <h3 class="d-sec">配置目录文件（改完先"检测配置"再"重载"生效）</h3>
     <div style="margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-      <button onclick="pickNgUp(false)">上传文件</button>
-      <button onclick="pickNgUp(true)">上传文件夹</button>
+      <button onclick="pickNgUp(false)" ${disabled || (ngUploadActive ? 'disabled' : '')}>上传文件</button>
+      <button onclick="pickNgUp(true)" ${disabled || (ngUploadActive ? 'disabled' : '')}>上传文件夹</button>
       ${upModeSel()}
-      <input id="ng_subdir" placeholder="目标子目录（可选）"
+      <input id="ng_subdir" placeholder="目标子目录（可选）" value="${esc(sub)}"
         style="width:150px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px">
       <span class="d-note" style="display:inline;margin:0">保持目录结构，同名旧文件自动 .bak</span>
     </div>
-    ${rows
-      ? `<table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-      : '<div class="d-note">未读取到配置文件</div>'}`;
+    <button id="ngRefreshFilesBtn" onclick="ngRefreshFiles()" style="margin-bottom:8px">刷新目录树</button>
+    <div id="ngFileTreeBody">${ngFileTreeHtml(target)}</div>`;
 }
 
 function pickNgUp(dir) {
+  const target = ngTarget();
+  if (!ngCanWrite(target, true) || ngView !== 'main') return;
+  if (ngUploadActive) { toast('反向代理文件正在上传，请稍候。', true); return; }
+  const sub = (document.getElementById('ng_subdir').value || '').trim().replace(/^[\/\\]+|[\/\\]+$/g, '');
+  ngUploadSelections[dir ? 'dir' : 'files'] = { target, sub, zipMode: dir && upMode() === 'zip' };
   const el = document.getElementById(dir ? 'ngUpDir' : 'ngUpFiles');
   el.value = '';
   el.click();
 }
 
 async function ngUploadFiles(files, isDir) {
+  const selection = ngUploadSelections[isDir ? 'dir' : 'files']; ngUploadSelections[isDir ? 'dir' : 'files'] = null;
   if (!files.length) return;
-  const subEl = document.getElementById('ng_subdir');
-  const sub = (subEl ? subEl.value.trim() : '').replace(/^[\/\\]+|[\/\\]+$/g, '');
-  const zipMode = isDir && upMode() === 'zip';
+  if (!selection || !ngCanWrite(selection.target, true) || ngView !== 'main') { toast('上传目标已变化，请重新选择文件。', true); return; }
+  if (ngUploadActive) { toast('反向代理文件正在上传，请稍候。', true); return; }
+  const { target, sub, zipMode } = selection;
   const names = files.length <= 3 ? files.map(f => f.webkitRelativePath || f.name).join('、') : `${files.length} 个文件`;
-  if (!confirm(`上传 ${names} 到反向代理配置目录${sub ? '/' + sub : ''}？\n${zipMode ? '压缩上传：打包一次传输，目标机器解压覆盖同名文件' : '保持目录结构，同名旧文件自动备份为 .bak'}`)) return;
+  if (!confirm(`上传 ${names} 到 ${target.label} 的反向代理配置目录 ${target.root}${sub ? '/' + sub : ''}？\n${zipMode ? '压缩上传：打包一次传输，目标机器解压覆盖同名文件' : '保持目录结构，同名旧文件自动备份为 .bak'}`)) return;
+  ngUploadActive = target; refreshNgUploadControls();
   try {
     if (zipMode) {
-      const d = await zipUpload(`${nodeBase()}/nginx/upload`, files,
+      const d = await zipUpload(`${target.base}/upload`, files,
         f => f.webkitRelativePath || f.name, { path: sub }, '配置目录文件夹');
       toast(`已解压 ${d.extracted} 个文件`);
     } else {
@@ -2990,19 +4660,20 @@ async function ngUploadFiles(files, isDir) {
         const fd = new FormData();
         fd.append('path', rel);
         fd.append('file', f);
-        await uploadWithProgress(`${nodeBase()}/nginx/upload`, fd, `(${i}/${files.length}) ${rel}`);
+        await uploadWithProgress(`${target.base}/upload`, fd, `(${i}/${files.length}) ${rel}`);
       }
       toast(`已上传 ${files.length} 个文件`);
     }
-    loadNginx();
+    if (ngTargetIsCurrent(target) && ngView === 'main') await ngRefreshFiles();
   } catch (e) { toast('上传失败: ' + e.message, true); }
-  finally { progHide(); }
+  finally { ngUploadActive = null; progHide(); refreshNgUploadControls(); }
 }
 
 document.getElementById('ngUpFiles').addEventListener('change', e => ngUploadFiles(Array.from(e.target.files), false));
 document.getElementById('ngUpDir').addEventListener('change', e => ngUploadFiles(Array.from(e.target.files), true));
 
 function ngRenderSetup() {
+  ngSetupTarget = ngTarget();
   // 用 raw（未补全默认值的原始存储）回填，避免清空后被默认值重新填上
   const cfg = (ngInfo && (ngInfo.raw || ngInfo.config)) || {};
   const t = cfg.type === 'crest' ? 'crest' : 'nginx';
@@ -3021,7 +4692,7 @@ function ngRenderSetup() {
       <div class="cr-only"><label>配置文件路径（crest.yml 或 nginx 语法 .conf；留空取程序目录下的 crest.yml）</label><input id="ng_file" value="${esc(cfg.conf_file || '')}"></div>
     </div>
     <button class="primary" onclick="ngSaveSetup()">保存</button>
-    <button onclick="ngView='main';ngRender()">返回</button>
+    <button onclick="ngRender('main')">返回</button>
     <hr class="d-hr">
     <h3 class="d-sec">程序上传（首次部署：把 nginx / crest 程序传到目标机器）</h3>
     <div class="d-note">先填好上面的路径并<b>保存</b>，再上传；文件会放到"可执行文件"所在目录${ngInfo && ngInfo.configured ? '' : '（当前尚未保存配置）'}。若程序正在运行，覆盖前请先停止。</div>
@@ -3029,9 +4700,15 @@ function ngRenderSetup() {
     <button ${ngInfo && ngInfo.configured ? '' : 'disabled'} onclick="pickNgBin(true)">上传整个程序文件夹（nginx 目录等）</button>
     ${upModeSel()}`;
   ngTypeChanged();
+  const disabled = !ngCanWrite(ngSetupTarget) || ngSetupBusy || !!ngUploadActive;
+  document.querySelectorAll('#ngBody input,#ngBody select,#ngBody button').forEach(input => { if (input.getAttribute('onclick') !== "ngRender('main')") input.disabled = input.disabled || disabled; });
 }
 
 function pickNgBin(dir) {
+  const target = ngTarget();
+  if (!ngCanWrite(target, true) || ngView !== 'setup' || !ngInfo.configured) return;
+  if (ngUploadActive || ngSetupBusy) { toast('反向代理操作正在进行，请稍候。', true); return; }
+  ngUploadSelections[dir ? 'binDir' : 'binFiles'] = { target, zipMode: dir && upMode() === 'zip' };
   const el = document.getElementById(dir ? 'ngBinDir' : 'ngBinFile');
   el.value = '';
   el.click();
@@ -3039,13 +4716,18 @@ function pickNgBin(dir) {
 
 // 程序文件上传：单文件放到 bin 目录；文件夹去掉最外层目录名后铺进 bin 目录
 async function ngUploadBin(files, isDir) {
+  const selection = ngUploadSelections[isDir ? 'binDir' : 'binFiles']; ngUploadSelections[isDir ? 'binDir' : 'binFiles'] = null;
   if (!files.length) return;
+  if (!selection || !ngCanWrite(selection.target, true) || ngView !== 'setup') { toast('上传目标已变化，请重新选择程序文件。', true); return; }
+  if (ngUploadActive || ngSetupBusy) { toast('反向代理操作正在进行，请稍候。', true); return; }
+  const { target, zipMode } = selection;
   const total = files.reduce((a, f) => a + f.size, 0);
-  const zipMode = isDir && upMode() === 'zip';
-  if (!confirm(`上传 ${files.length} 个文件（共 ${(total / 1048576).toFixed(1)} MB）到程序目录？\n若程序正在运行请先停止再上传覆盖。${zipMode ? '\n压缩上传：打包一次传输，目标机器解压。' : ''}`)) return;
+  if (!confirm(`上传 ${files.length} 个文件（共 ${(total / 1048576).toFixed(1)} MB）到 ${target.label} 的程序目录？\n若程序正在运行请先停止再上传覆盖。${zipMode ? '\n压缩上传：打包一次传输，目标机器解压。' : ''}`)) return;
+  ngUploadActive = target;
+  refreshNgUploadControls();
   try {
     if (zipMode) {
-      const d = await zipUpload(`${nodeBase()}/nginx/upload`, files, stripTopRel,
+      const d = await zipUpload(`${target.base}/upload`, files, stripTopRel,
         { path: '', dest: 'bin' }, '程序文件夹');
       toast(`已解压 ${d.extracted} 个文件`);
     } else {
@@ -3057,14 +4739,13 @@ async function ngUploadBin(files, isDir) {
         fd.append('path', rel);
         fd.append('dest', 'bin');
         fd.append('file', f);
-        await uploadWithProgress(`${nodeBase()}/nginx/upload`, fd, `(${i}/${files.length}) ${rel}`);
+        await uploadWithProgress(`${target.base}/upload`, fd, `(${i}/${files.length}) ${rel}`);
       }
       toast(`程序文件已上传（${files.length} 个）`);
     }
-    await loadNginx();
-    ngRender('setup');
+    if (ngTargetIsCurrent(target)) { await loadNginx(); if (ngTargetIsCurrent(target)) ngRender('setup'); }
   } catch (e) { toast('上传失败: ' + e.message, true); }
-  finally { progHide(); }
+  finally { ngUploadActive = null; progHide(); refreshNgUploadControls(); }
 }
 
 document.getElementById('ngBinFile').addEventListener('change', e => ngUploadBin(Array.from(e.target.files), false));
@@ -3079,11 +4760,15 @@ function ngTypeChanged() {
 }
 
 async function ngSaveSetup() {
+  const target = ngSetupTarget;
+  if (!ngCanWrite(target, true) || ngView !== 'setup' || ngSetupBusy || ngUploadActive) return;
+  ngSetupBusy = true;
+  refreshNgUploadControls();
   try {
     const wantType = document.getElementById('ng_type').value;
     const isCrest = wantType === 'crest';
     // 只提交当前类型可见的字段，避免隐藏输入框残留另一类型的旧值
-    const res = await api('PUT', `${nodeBase()}/nginx`, {
+    const res = await api('PUT', target.base, {
       type: wantType,
       bin: v('ng_bin'),
       prefix: isCrest ? '' : v('ng_prefix'),
@@ -3094,95 +4779,133 @@ async function ngSaveSetup() {
       toast('目标机器 agent 版本过旧，类型未能保存——请更新该机器的 jarpilot-agent', true);
       return;
     }
-    toast('已保存反向代理设置');
-    ngView = 'main'; ngOut = '';
-    await loadNginx();
-    loadNgRow();
+    toast(target.label + '：已保存反向代理设置');
+    if (ngTargetIsCurrent(target)) { ngView = 'main'; ngViewEpoch++; ngOut = ''; await loadNginx(); if (selId === target.node) loadNgRow(); }
   } catch (e) { toast('保存失败: ' + e.message, true); }
+  finally { ngSetupBusy = false; refreshNgUploadControls(); }
 }
 
 async function ngExec(op) {
+  const target = ngTarget(), epoch = ngViewEpoch;
+  if (!ngCanWrite(target, true) || ngView !== 'main') return;
   ngOut = '执行中…'; ngRender();
   try {
-    const d = await api('POST', `${nodeBase()}/nginx/exec`, { op });
+    const d = await api('POST', `${target.base}/exec`, { op });
+    if (!ngTargetIsCurrent(target) || epoch !== ngViewEpoch || ngView !== 'main') return;
     ngOut = `$ ${d.command}\n${d.output || ''}\n${d.ok ? '[OK]' : '[失败] ' + (d.error || '')}`;
-  } catch (e) { ngOut = '执行失败: ' + e.message; }
-  ngRender();
+  } catch (e) { if (ngTargetIsCurrent(target) && epoch === ngViewEpoch) ngOut = '执行失败: ' + e.message; }
+  if (ngTargetIsCurrent(target) && epoch === ngViewEpoch) ngRender();
 }
 
 async function ngReload() {
-  if (!confirm('确认重载反向代理？\n建议先"检测配置"通过后再重载。')) return;
+  const target = ngTarget();
+  if (!ngCanWrite(target, true)) return;
+  if (!confirm(`确认重载 ${target.label} 的反向代理？\n建议先"检测配置"通过后再重载。`)) return;
   await ngExec('reload');
 }
 
 async function ngDelFile(path) {
-  if (!confirm(`删除反向代理配置目录里的文件 ${path}？此操作不可恢复。`)) return;
+  const target = ngTarget(), file = ngTreeEntry(target, path);
+  if (!ngCanWrite(target, true) || ngView !== 'main' || !file || file.is_dir || file.is_link) return;
+  if (!confirm(`删除 ${target.label} 的反向代理配置文件 ${target.root}/${path}？此操作不可恢复。`)) return;
   try {
-    await api('POST', `${nodeBase()}/nginx/delete`, { path });
-    toast(`已删除 ${path}`);
-    loadNginx();
+    await api('POST', `${target.base}/delete`, { path });
+    toast(`${target.label}：已删除 ${path}`);
+    if (ngTargetIsCurrent(target) && ngView === 'main') await ngRefreshFiles();
   } catch (e) { toast('删除失败: ' + e.message, true); }
 }
 
 async function ngEdit(path) {
+  const target = ngTarget(), file = ngTreeEntry(target, path);
+  if (!ngCanWrite(target, true) || ngView !== 'main' || !file || file.is_dir || file.is_link || !file.editable) return;
+  const ticket = ++ngReadTicket;
+  ngView = 'loading-edit'; ngViewEpoch++; ngEditContext = null;
+  document.getElementById('ngBody').innerHTML = '<div class="d-note">正在读取 ' + esc(path) + '…</div><button onclick="ngRender(\'main\')">返回</button>';
   try {
-    const d = await api('POST', `${nodeBase()}/nginx/read`, { path });
+    const d = await api('POST', `${target.base}/read`, { path });
+    if (ticket !== ngReadTicket || !ngTargetIsCurrent(target) || ngView !== 'loading-edit') return;
     ngView = 'edit';
     ngEditPath = path;
     document.getElementById('ngBody').innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <div class="responsive-toolbar" style="justify-content:space-between;margin-bottom:8px">
         <strong style="font-size:13px">${esc(path)}</strong>
         <span>
-          <button class="primary" onclick="ngSaveFile()">保存</button>
-          <button onclick="ngEditExec('test')">检测</button>
-          <button onclick="ngSaveTestReload()">保存并重载</button>
-          <button onclick="ngView='main';ngRender()">返回</button>
+          <button class="primary" data-ng-edit-action onclick="ngSaveFile()">保存</button>
+          <button data-ng-edit-action onclick="ngEditExec('test')">检测</button>
+          <button data-ng-edit-action onclick="ngSaveTestReload()">保存并重载</button>
+          <button onclick="ngRender('main')">返回</button>
         </span>
       </div>
       <div id="ngEd"></div>
       <div id="ngEditOut" class="d-note" style="margin-top:6px">保存后旧文件备份为 .bak；建议"检测"通过后再"保存并重载"</div>`;
     initCodeEditor('ngEd', d.content, edMode(path));
-  } catch (e) { toast('读取失败: ' + e.message, true); }
+    ngEditContext = { target, path, editor: document.getElementById('ngEd'), busy: false };
+  } catch (e) { if (ticket === ngReadTicket && ngTargetIsCurrent(target)) { ngView = 'main'; ngOut = '读取失败: ' + e.message; ngRender(); toast(ngOut, true); } }
+}
+
+function ngEditIsCurrent(context) { return !!(context && context === ngEditContext && ngTargetIsCurrent(context.target) && ngView === 'edit' && document.getElementById('ngEd') === context.editor); }
+
+function ngEditSetBusy(context, busy) {
+  context.busy = busy;
+  if (!ngEditIsCurrent(context)) return;
+  document.querySelectorAll('[data-ng-edit-action]').forEach(button => { button.disabled = busy || !ngCanWrite(context.target); });
+  document.getElementById('ngEd_t').readOnly = busy || !ngCanWrite(context.target);
+}
+
+function ngEditOutput(context, message, ok) {
+  if (!ngEditIsCurrent(context)) return;
+  const out = document.getElementById('ngEditOut'); out.textContent = message; out.style.color = ok === undefined ? '' : ok ? 'var(--ok)' : 'var(--bad)';
 }
 
 async function ngSaveFile() {
+  const context = ngEditContext;
+  if (!ngEditIsCurrent(context) || !ngCanWrite(context.target, true) || context.busy) return false;
+  const content = editorValue('ngEd'); ngEditSetBusy(context, true);
   try {
-    await api('POST', `${nodeBase()}/nginx/write`, { path: ngEditPath, content: editorValue('ngEd') });
-    toast('已保存（旧文件已备份 .bak），检测配置通过后重载生效');
+    await api('POST', `${context.target.base}/write`, { path: context.path, content });
+    toast(context.target.label + '：已保存（旧文件已备份 .bak），检测配置通过后重载生效');
     return true;
   } catch (e) { toast('保存失败: ' + e.message, true); return false; }
+  finally { ngEditSetBusy(context, false); }
 }
 
 // 编辑视图内执行 nginx 动作，结果写到 ngEditOut，不重绘（避免退出编辑）
 async function ngEditExec(op) {
-  const out = document.getElementById('ngEditOut');
-  if (out) { out.style.color = ''; out.textContent = '执行中…'; }
+  const context = ngEditContext;
+  if (!ngEditIsCurrent(context) || !ngCanWrite(context.target, true) || context.busy) return;
+  ngEditSetBusy(context, true); ngEditOutput(context, '执行中…');
   try {
-    const d = await api('POST', `${nodeBase()}/nginx/exec`, { op });
-    if (out) { out.style.color = d.ok ? 'var(--ok)' : 'var(--bad)'; out.textContent = (d.output || d.error || '') + (d.ok ? ' [OK]' : ' [失败]'); }
-  } catch (e) { if (out) { out.style.color = 'var(--bad)'; out.textContent = e.message; } }
+    const d = await api('POST', `${context.target.base}/exec`, { op });
+    ngEditOutput(context, (d.output || d.error || '') + (d.ok ? ' [OK]' : ' [失败]'), d.ok);
+  } catch (e) { ngEditOutput(context, e.message, false); }
+  finally { ngEditSetBusy(context, false); }
 }
 
 // 保存 → 检测 → 通过才重载（编辑视图内一键完成，不用返回列表）
 async function ngSaveTestReload() {
-  const out = document.getElementById('ngEditOut');
-  if (!(await ngSaveFile())) return;
-  if (out) out.textContent = '正在检测配置…';
+  const context = ngEditContext;
+  if (!ngEditIsCurrent(context) || !ngCanWrite(context.target, true) || context.busy) return;
+  const content = editorValue('ngEd'); ngEditSetBusy(context, true);
   try {
-    const t = await api('POST', `${nodeBase()}/nginx/exec`, { op: 'test' });
+    await api('POST', `${context.target.base}/write`, { path: context.path, content });
+    if (!ngEditIsCurrent(context) || !ngCanWrite(context.target)) { toast(context.target.label + '：配置已保存，编辑目标已变化，未继续检测或重载。'); return; }
+    ngEditOutput(context, '正在检测配置…');
+    const t = await api('POST', `${context.target.base}/exec`, { op: 'test' });
+    if (!ngEditIsCurrent(context) || !ngCanWrite(context.target)) { toast(context.target.label + '：编辑目标已变化，未继续重载。'); return; }
     if (!t.ok) {
-      if (out) { out.style.color = 'var(--bad)'; out.textContent = '检测未通过，已保存但未重载：\n' + (t.output || t.error || ''); }
+      ngEditOutput(context, '检测未通过，已保存但未重载：\n' + (t.output || t.error || ''), false);
       toast('配置检测未通过，未重载', true);
       return;
     }
-    if (!confirm('配置检测通过，确认重载使其生效？')) { if (out) out.textContent = '检测通过，未重载'; return; }
-    const r = await api('POST', `${nodeBase()}/nginx/exec`, { op: 'reload' });
-    if (out) { out.style.color = r.ok ? 'var(--ok)' : 'var(--bad)'; out.textContent = (r.ok ? '已重载生效：\n' : '重载失败：\n') + (r.output || r.error || ''); }
+    if (!confirm(`配置检测通过，确认重载 ${context.target.label} 的反向代理使其生效？\n${context.target.root}/${context.path}`)) { ngEditOutput(context, '检测通过，未重载'); return; }
+    const r = await api('POST', `${context.target.base}/exec`, { op: 'reload' });
+    ngEditOutput(context, (r.ok ? '已重载生效：\n' : '重载失败：\n') + (r.output || r.error || ''), r.ok);
     toast(r.ok ? '已保存并重载生效' : '重载失败', !r.ok);
   } catch (e) {
-    if (out) { out.style.color = 'var(--bad)'; out.textContent = e.message; }
+    ngEditOutput(context, e.message, false);
     toast(e.message, true);
   }
+  finally { ngEditSetBusy(context, false); }
 }
 
 async function restartFromDrawer() {
@@ -3245,6 +4968,8 @@ api('GET', '/api/me').then(d => {
   restoreServerUpgradeWatch();
   renderServerUpgrade();
   updateLogClearButton();
+  updateServiceSelectionUI();
+  renderNodes();
 }).catch(() => {});
 
 // ---- 操作记录（审计，管理身份可见）----
@@ -3348,8 +5073,8 @@ async function renderAudit() {
     wrap.innerHTML = controls + (auditEntries.length
       ? `<input id="auditFilter" placeholder="过滤（机器/操作/IP…）" oninput="auditFilterChanged()"
            style="width:220px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px">
-         <table><thead><tr><th>时间</th><th>身份</th><th>来源 IP</th><th>操作</th><th>结果</th></tr></thead>
-         <tbody id="auditTbody">${auditRowsHtml('')}</tbody></table>
+         <div class="table-scroll"><table><thead><tr><th>时间</th><th>身份</th><th>来源 IP</th><th>操作</th><th>结果</th></tr></thead>
+         <tbody id="auditTbody">${auditRowsHtml('')}</tbody></table></div>
          <div class="d-note" style="margin-top:6px">最近 100 条；完整记录在控制端数据目录 audit.log（10MB 自动轮转）</div>`
       : '<div class="d-note">暂无记录</div>');
   } catch (e) {

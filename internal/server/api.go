@@ -63,6 +63,8 @@ func NewHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, updaters ...
 	mux.HandleFunc("/api/server/upgrade", a.auth(a.handleServerUpgrade))
 	mux.HandleFunc("/api/server/upgrade/status", a.auth(a.handleServerUpgradeStatus))
 	mux.HandleFunc("/api/nodes", a.auth(a.handleNodes))
+	mux.HandleFunc("/api/node-groups", a.auth(a.handleNodeGroups))
+	mux.HandleFunc("/api/node-groups/", a.auth(a.handleNodeGroups))
 	mux.HandleFunc("/api/nodes/", a.auth(a.handleNode))
 	mux.HandleFunc("/", a.auth(a.handleIndex))
 	return securityHeaders(mux)
@@ -102,7 +104,13 @@ func (a *apiServer) handleNginx(w http.ResponseWriter, r *http.Request, parts []
 			data, err = a.hub.Call(nodeID, proto.ActionNginxSet, "", body)
 		}
 	case len(parts) == 3 && r.Method == http.MethodGet && parts[2] == "files":
-		data, err = a.hub.Call(nodeID, proto.ActionNginxFiles, "", nil)
+		var payload proto.FilePathPayload
+		payload, err = parseFileListQuery(r)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		data, err = a.hub.Call(nodeID, proto.ActionNginxFiles, "", payload)
 	case len(parts) == 3 && r.Method == http.MethodPost && parts[2] == "read":
 		var body json.RawMessage
 		if body, err = io.ReadAll(r.Body); err == nil {
@@ -429,7 +437,16 @@ func (a *apiServer) handleFilePush(w http.ResponseWriter, r *http.Request, nodeI
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("缺少目标路径"))
 		return
 	}
-	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size, Path: path, Scope: fields["scope"], Extract: extract}
+	webUpload := fields["scope"] == "web" || strings.HasPrefix(fields["scope"], "web:")
+	if (webUpload || fields["web_backup_id"] != "") && !a.nodeHasWebBackups(nodeID) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("请先升级目标节点 Agent，当前节点不支持前端自动压缩备份"))
+		return
+	}
+	if fields["web_backup_id"] != "" && !validWebBackupScope(fields["scope"]) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("前端备份仅可用于 web 或 web:N 上传范围"))
+		return
+	}
+	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size, Path: path, Scope: fields["scope"], Extract: extract, WebBackupID: fields["web_backup_id"]}
 	data, err := a.callFile(nodeID, proto.ActionPutFile, svcName, payload, updateJarTimeout)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
@@ -574,6 +591,10 @@ func (a *apiServer) handleNodes(w http.ResponseWriter, r *http.Request) {
 func (a *apiServer) handleNode(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/nodes/")
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "group" {
+		a.handleNodeGroupAssignment(w, r, parts[0])
+		return
+	}
 	if len(parts) == 1 && parts[0] != "" && r.Method == http.MethodDelete {
 		if err := a.hub.RemoveNode(parts[0]); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -704,8 +725,22 @@ func (a *apiServer) handleNode(w http.ResponseWriter, r *http.Request) {
 		a.handleFilePush(w, r, nodeID, parts[2])
 		return
 	case len(parts) == 4 && r.Method == http.MethodGet && parts[3] == "files":
-		data, err = a.hub.Call(nodeID, proto.ActionListFiles, parts[2],
-			proto.FilePathPayload{Scope: r.URL.Query().Get("scope")})
+		var payload proto.FilePathPayload
+		payload, err = parseFileListQuery(r)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		data, err = a.hub.Call(nodeID, proto.ActionListFiles, parts[2], payload)
+	case len(parts) == 5 && parts[3] == "backups" && parts[4] == "delete":
+		a.handleDeleteBackup(w, r, nodeID, parts[2], false)
+		return
+	case len(parts) == 6 && parts[3] == "webdir" && parts[4] == "backups" && parts[5] == "delete":
+		a.handleDeleteBackup(w, r, nodeID, parts[2], true)
+		return
+	case len(parts) == 5 && parts[3] == "webdir" && (parts[4] == "backup" || parts[4] == "backups"):
+		a.handleWebBackup(w, r, nodeID, parts[2], parts[4])
+		return
 	case len(parts) == 5 && r.Method == http.MethodPost && parts[3] == "webdir" && parts[4] == "rename":
 		var body json.RawMessage
 		if body, err = io.ReadAll(r.Body); err == nil {

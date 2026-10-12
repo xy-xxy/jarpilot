@@ -240,6 +240,8 @@ func listFilesRecursive(root string, maxDepth, maxFiles int) ([]proto.FileInfo, 
 
 // RenameWebDir 整体重命名某个前端目录（如 dist -> dist_bak），服务定义不变
 func (c *Connector) RenameWebDir(name string, p proto.RenameDirPayload) (map[string]any, error) {
+	c.mgr.webFilesMu.Lock()
+	defer c.mgr.webFilesMu.Unlock()
 	if !isWebScope(p.Scope) {
 		return nil, fmt.Errorf("仅支持重命名前端目录")
 	}
@@ -294,6 +296,10 @@ func (c *Connector) ReadFile(name string, p proto.FilePathPayload) (map[string]a
 // DeleteFile 只允许删除服务目录（jar 所在目录/workdir）下的文件，
 // 不允许子目录/绝对路径/路径穿越，不允许删除服务正在使用的 jar
 func (c *Connector) DeleteFile(name string, p proto.FilePathPayload) (map[string]any, error) {
+	if isWebScope(p.Scope) {
+		c.mgr.webFilesMu.Lock()
+		defer c.mgr.webFilesMu.Unlock()
+	}
 	sup, err := c.mgr.Get(name)
 	if err != nil {
 		return nil, err
@@ -337,6 +343,10 @@ func validFileName(s string) bool {
 
 // RenameFile 仅限服务目录内重命名；不允许改当前 jar，目标重名拒绝
 func (c *Connector) RenameFile(name string, p proto.RenameFilePayload) (map[string]any, error) {
+	if isWebScope(p.Scope) {
+		c.mgr.webFilesMu.Lock()
+		defer c.mgr.webFilesMu.Unlock()
+	}
 	sup, err := c.mgr.Get(name)
 	if err != nil {
 		return nil, err
@@ -379,6 +389,10 @@ func (c *Connector) RenameFile(name string, p proto.RenameFilePayload) (map[stri
 }
 
 func (c *Connector) WriteFile(name string, p proto.WriteFilePayload) (map[string]any, error) {
+	if isWebScope(p.Scope) {
+		c.mgr.webFilesMu.Lock()
+		defer c.mgr.webFilesMu.Unlock()
+	}
 	sup, err := c.mgr.Get(name)
 	if err != nil {
 		return nil, err

@@ -124,6 +124,24 @@ curl -s -X PUT "$B2" -d "$SPEC" > /dev/null
 expect_contains "正向 TCP zip 解压到前端目录" '"extracted":2' curl -s -F "path=" -F "scope=web:0" -F "extract=1" -F "file=@$WORK/web.zip" "$B2/file"
 expect_contains "前端文件列表" 'assets/a.js' curl -s "$B2/files?scope=web:0"
 
+if python3 scripts/test-web-backup-e2e.py "$BASE" "$N1" "$N2" "$WORK"; then
+  ok "前后端备份：双向连接、自动压缩、单条删除、凭据撤销、业务文件及PID保留"
+else
+  bad "前端自动压缩备份联调"
+fi
+
+if python3 scripts/test-groups-tree-e2e.py "$BASE" "$N1" "$N2" "$WORK"; then
+  ok "节点分组、机器排序与前端树：持久化、重置、跨组保护、空目录/深层目录、分页、路径边界"
+else
+  bad "节点分组与前端文件树联调"
+fi
+
+if python3 scripts/test-nginx-tree-e2e.py "$BASE" "$N1" "$N2" "$WORK"; then
+  ok "反向代理配置树：nginx/crest、双向连接、空目录/深层/分页、嵌套文件操作与路径边界"
+else
+  bad "反向代理配置目录树联调"
+fi
+
 # JDK 安装/删除
 python3 - "$WORK" <<'EOF'
 import sys,zipfile,os

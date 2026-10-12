@@ -147,7 +147,7 @@ func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader) {
 			ID: c.nodeID, Name: name,
 			OS: runtime.GOOS, Arch: runtime.GOARCH,
 			Version: Version, DataDir: c.paths.Base, IP: localIP(), ControlFiles: true,
-			PreserveUpgrade: true, ExistingServices: true,
+			PreserveUpgrade: true, ExistingServices: true, WebBackups: true, BackupDelete: true,
 		},
 	}); err != nil {
 		return

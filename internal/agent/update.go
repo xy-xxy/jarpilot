@@ -41,6 +41,8 @@ func supIsActive(st Status) bool {
 
 // UpdateJar 从 server 拉取新 jar：校验 -> 停止 -> 备份旧版 -> 替换 -> 拉起
 func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders ...fileDownloader) (map[string]any, error) {
+	c.mgr.jarFilesMu.Lock()
+	defer c.mgr.jarFilesMu.Unlock()
 	sup, err := c.mgr.Get(name)
 	if err != nil {
 		return nil, err
@@ -200,10 +202,38 @@ func (c *Connector) downloadFile(fileID, dst, wantSHA string, baseURLs ...string
 // PutFile 推送文件到目标路径（配置文件等）；已存在的旧文件先复制为 .bak
 // Extract=true 时上传的是 zip：解压到 scope 目录（Path 为子目录，可为空）
 func (c *Connector) PutFile(name string, p proto.PutFilePayload, downloaders ...fileDownloader) (map[string]any, error) {
+	web := isWebScope(p.Scope)
+	if p.WebBackupID != "" && !web {
+		return nil, fmt.Errorf("前端备份凭据只能用于前端目录上传")
+	}
+	if web {
+		c.mgr.webFilesMu.Lock()
+		defer c.mgr.webFilesMu.Unlock()
+	}
 	sup, err := c.mgr.Get(name)
 	if err != nil {
 		return nil, err
 	}
+	var backup map[string]any
+	if web {
+		// Resolve once, then pin the actual write to that canonical directory even
+		// if another request edits the service's WebDirs while data is in flight.
+		var root string
+		backup, root, err = c.ensureWebBackupLocked(name, p.Scope, p.WebBackupID, sup)
+		if err != nil {
+			return nil, err
+		}
+		sup = &Supervisor{spec: &ServiceSpec{WebDirs: []string{root}}}
+		p.Scope = "web"
+	}
+	out, err := c.putFileIntoScope(sup, p, downloaders...)
+	if err == nil && web {
+		out["web_backup"] = backup
+	}
+	return out, err
+}
+
+func (c *Connector) putFileIntoScope(sup *Supervisor, p proto.PutFilePayload, downloaders ...fileDownloader) (map[string]any, error) {
 	if p.Extract {
 		base, err := c.serviceScopeDir(sup, p.Scope)
 		if err != nil {
@@ -330,6 +360,8 @@ func listBackupFiles(dir string) ([]proto.BackupInfo, error) {
 }
 
 func (c *Connector) ListBackups(name string) ([]proto.BackupInfo, error) {
+	c.mgr.jarFilesMu.Lock()
+	defer c.mgr.jarFilesMu.Unlock()
 	if _, err := c.mgr.Get(name); err != nil {
 		return nil, err
 	}
@@ -340,6 +372,8 @@ var backupFileRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}\.jar$`)
 
 // Rollback 回滚到指定备份（留空取最新）：停止 -> 当前版本入备份 -> 恢复 -> 拉起
 func (c *Connector) Rollback(name string, p proto.RollbackPayload) (map[string]any, error) {
+	c.mgr.jarFilesMu.Lock()
+	defer c.mgr.jarFilesMu.Unlock()
 	sup, err := c.mgr.Get(name)
 	if err != nil {
 		return nil, err

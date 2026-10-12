@@ -27,10 +27,11 @@ const (
 	ActionLogs            = "logs"
 	ActionClearLogs       = "clear_logs"
 	// 阶段三：jar 分发与回滚
-	ActionUpdateJar = "update_jar"
-	ActionBackups   = "list_backups"
-	ActionRollback  = "rollback"
-	ActionPutFile   = "put_file"
+	ActionUpdateJar    = "update_jar"
+	ActionBackups      = "list_backups"
+	ActionDeleteBackup = "delete_backup"
+	ActionRollback     = "rollback"
+	ActionPutFile      = "put_file"
 	// 配置文件在线编辑
 	ActionListFiles  = "list_files"
 	ActionReadFile   = "read_file"
@@ -38,7 +39,9 @@ const (
 	ActionDeleteFile = "delete_file"
 	ActionRenameFile = "rename_file"
 	// 前端目录整体重命名（发版备份用）
-	ActionRenameDir = "web_rename_dir"
+	ActionRenameDir  = "web_rename_dir"
+	ActionWebBackup  = "web_backup"
+	ActionWebBackups = "web_backups"
 	// nginx 管理（节点级）
 	ActionNginxGet   = "nginx_get"
 	ActionNginxSet   = "nginx_set"
@@ -108,6 +111,8 @@ type NodeInfo struct {
 	ControlFiles     bool   `json:"control_files,omitempty"`
 	PreserveUpgrade  bool   `json:"preserve_upgrade,omitempty"`
 	ExistingServices bool   `json:"existing_services,omitempty"`
+	WebBackups       bool   `json:"web_backups,omitempty"`
+	BackupDelete     bool   `json:"backup_delete,omitempty"`
 }
 
 type Message struct {
@@ -160,6 +165,8 @@ type PutFilePayload struct {
 	Dest string `json:"dest,omitempty"`
 	// Scope 服务文件操作范围："" = jar 目录；"web" = 前端目录
 	Scope string `json:"scope,omitempty"`
+	// WebBackupID reuses one verified pre-update snapshot across a multi-file web upload.
+	WebBackupID string `json:"web_backup_id,omitempty"`
 	// Extract 上传的是 zip 包：解压到目标目录（Path 为子目录，可为空）
 	Extract         bool   `json:"extract,omitempty"`
 	DownloadBaseURL string `json:"download_base_url,omitempty"`
@@ -171,6 +178,13 @@ type RollbackPayload struct {
 	File string `json:"file"`
 }
 
+// DeleteBackupPayload identifies a single managed archive, never an arbitrary path.
+type DeleteBackupPayload struct {
+	File         string `json:"file"`
+	Scope        string `json:"scope,omitempty"`
+	ExpectedPath string `json:"expected_path,omitempty"`
+}
+
 // NginxExecPayload op: test(-t) | reload(-s reload) | version(-v)
 type NginxExecPayload struct {
 	Op string `json:"op"`
@@ -179,7 +193,9 @@ type NginxExecPayload struct {
 type FilePathPayload struct {
 	Path string `json:"path"`
 	// Scope ""=jar 目录；"web:N"=服务的第 N 个前端目录
-	Scope string `json:"scope,omitempty"`
+	Scope  string `json:"scope,omitempty"`
+	Tree   bool   `json:"tree,omitempty"`
+	Offset int    `json:"offset,omitempty"`
 }
 
 // RenameDirPayload 整体重命名服务的某个前端目录（发版备份用）
@@ -227,6 +243,8 @@ type FileInfo struct {
 	Name    string `json:"name"`
 	Size    int64  `json:"size"`
 	ModTime string `json:"mod_time"`
+	IsDir   bool   `json:"is_dir,omitempty"`
+	IsLink  bool   `json:"is_link,omitempty"`
 	// Editable 文本文件且 ≤1MB
 	Editable bool `json:"editable"`
 }

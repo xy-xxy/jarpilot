@@ -11,7 +11,7 @@ import (
 
 func (a *apiServer) handleExistingService(w http.ResponseWriter, r *http.Request, parts []string) {
 	if a.roleOf(r) != "admin" {
-		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可添加已有服务"))
+		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可添加服务"))
 		return
 	}
 	action := proto.ActionAddExisting
