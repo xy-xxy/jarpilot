@@ -17,6 +17,7 @@ type Manager struct {
 	webFilesMu        sync.Mutex // Serializes web snapshots and file mutations across connectors.
 	webBackupReceipts map[string]webBackupReceipt
 	opMu              sync.Mutex
+	startMu           sync.Mutex // serialize dependency checks and starts
 	mu                sync.Mutex
 	cfg               *AgentConfig
 	paths             Paths
@@ -55,6 +56,11 @@ func (m *Manager) LoadAll() error {
 			log.Printf("跳过无效服务定义 %s: %v", e.Name(), err)
 			continue
 		}
+		if removeNacosStandalone(spec) {
+			if err := SaveServiceSpec(filepath.Join(m.paths.ServicesDir(), e.Name()), spec); err != nil {
+				log.Printf("Nacos 服务 %s 移除旧 standalone 参数后保存失败: %v", spec.Name, err)
+			}
+		}
 		m.sups[spec.Name] = NewSupervisor(spec, m.cfg, m.paths)
 	}
 	return nil
@@ -86,8 +92,16 @@ func (m *Manager) StartAutoStart() {
 			return
 		}
 		spec := s.Spec()
+		if state, _, desired := s.startState(); desired {
+			if state == StateRunning {
+				log.Printf("服务 %s 已恢复监管，保留原 PID %d", spec.Name, s.Status().PID)
+			} else {
+				log.Printf("服务 %s 已在 %s 状态由监管循环处理", spec.Name, state)
+			}
+			continue
+		}
 		log.Printf("自动启动服务 %s (order=%d)", spec.Name, spec.StartOrder)
-		if err := s.Start(); err != nil {
+		if err := m.StartWithDependencies(spec.Name); err != nil {
 			log.Printf("启动 %s 失败: %v", spec.Name, err)
 		}
 		if spec.StartDelaySeconds > 0 {
@@ -121,7 +135,7 @@ func (m *Manager) RunDailyRestarts(stop chan struct{}) {
 		due := m.dailyRestartsDue(now)
 		for _, s := range due {
 			log.Printf("每日定时重启触发: %s (%s)", s.Spec().Name, hm)
-			if err := s.Restart(); err != nil {
+			if err := m.RestartWithDependencies(s.Spec().Name); err != nil {
 				log.Printf("定时重启 %s 失败: %v", s.Spec().Name, err)
 			}
 		}
@@ -230,6 +244,9 @@ func (m *Manager) Add(spec *ServiceSpec) error {
 	if err := m.jarConflictLocked(spec); err != nil {
 		return err
 	}
+	if err := m.validateProposedDependenciesLocked(spec); err != nil {
+		return err
+	}
 	if err := SaveServiceSpec(m.paths.ServiceSpec(spec.Name), spec); err != nil {
 		return err
 	}
@@ -241,6 +258,12 @@ func (m *Manager) Add(spec *ServiceSpec) error {
 func (m *Manager) Upsert(spec *ServiceSpec) (created bool, err error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	return m.upsertLocked(spec)
+}
+
+// upsertLocked requires opMu; callers that also mutate a web directory keep
+// the directory and service definition under the same serialized operation.
+func (m *Manager) upsertLocked(spec *ServiceSpec) (created bool, err error) {
 	if err := spec.Validate(); err != nil {
 		return false, err
 	}
@@ -254,6 +277,12 @@ func (m *Manager) Upsert(spec *ServiceSpec) (created bool, err error) {
 	}
 	if err := m.jarConflictLocked(spec); err != nil {
 		return false, err
+	}
+	if err := m.validateProposedDependenciesLocked(spec); err != nil {
+		return false, err
+	}
+	if current := m.sups[spec.Name]; current != nil && current.isDeploying() {
+		return false, fmt.Errorf("服务 %s 正在发布，请等待完成后修改配置", spec.Name)
 	}
 	if err := SaveServiceSpec(m.paths.ServiceSpec(spec.Name), spec); err != nil {
 		return false, err

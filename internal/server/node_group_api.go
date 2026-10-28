@@ -15,7 +15,7 @@ func (a *apiServer) nodeGroupAdmin(w http.ResponseWriter, r *http.Request) bool 
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("分组变更需要 POST 请求"))
 		return false
 	}
-	if a.roleOf(r) != "admin" {
+	if !canManage(a.roleOf(r)) {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可修改节点分组"))
 		return false
 	}

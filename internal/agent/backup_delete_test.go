@@ -253,6 +253,7 @@ func TestDeleteBackupRejectsAnyConfiguredLiveJar(t *testing.T) {
 
 func TestDeleteBackupWaitsForInFlightJarUpdate(t *testing.T) {
 	spec := testSpec(t)
+	spec.Exec = []string{"custom-runner"} // 此测试只验证备份锁，上传内容不是实际 ZIP JAR。
 	c := testConnector(t, spec)
 	other, err := NewConnector(c.cfg, c.mgr, c.paths)
 	if err != nil {

@@ -242,6 +242,8 @@ func listFilesRecursive(root string, maxDepth, maxFiles int) ([]proto.FileInfo, 
 func (c *Connector) RenameWebDir(name string, p proto.RenameDirPayload) (map[string]any, error) {
 	c.mgr.webFilesMu.Lock()
 	defer c.mgr.webFilesMu.Unlock()
+	c.mgr.opMu.Lock()
+	defer c.mgr.opMu.Unlock()
 	if !isWebScope(p.Scope) {
 		return nil, fmt.Errorf("仅支持重命名前端目录")
 	}
@@ -256,16 +258,107 @@ func (c *Connector) RenameWebDir(name string, p proto.RenameDirPayload) (map[str
 	if !validFileName(p.NewName) {
 		return nil, fmt.Errorf("非法目录名 %q", p.NewName)
 	}
-	fi, err := os.Stat(d)
-	if err != nil || !fi.IsDir() {
+	fi, err := os.Lstat(d)
+	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("目录不存在: %s", d)
 	}
 	dst := filepath.Join(filepath.Dir(d), p.NewName)
 	if _, err := os.Lstat(dst); err == nil {
 		return nil, fmt.Errorf("目标名称 %s 已存在", p.NewName)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, other := range c.mgr.AllSpecs() {
+		if other.Name == name {
+			continue
+		}
+		for _, path := range other.WebDirs {
+			if webPathContains(d, path) {
+				return nil, fmt.Errorf("其它服务 %s 也使用此目录，无法安全重命名", other.Name)
+			}
+		}
+	}
+	oldRoot, err := resolveExistingPath(d)
+	if err != nil {
+		return nil, err
+	}
+	newRoot, err := resolveExistingPath(dst)
+	if err != nil {
+		return nil, err
+	}
+	oldBackupDir, err := safeWebBackupDir(c.paths.Base, name, oldRoot, false)
+	if err != nil {
+		return nil, err
+	}
+	newBackupDir, err := safeWebBackupDir(c.paths.Base, name, newRoot, false)
+	if err != nil {
+		return nil, err
+	}
+	oldBackupInfo, backupErr := os.Lstat(oldBackupDir)
+	if backupErr != nil && !os.IsNotExist(backupErr) {
+		return nil, backupErr
+	}
+	moveBackups := backupErr == nil && oldBackupDir != newBackupDir
+	if moveBackups {
+		if !oldBackupInfo.IsDir() || oldBackupInfo.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("原前端备份目录不是普通目录")
+		}
+		if _, err := os.Lstat(newBackupDir); err == nil {
+			return nil, fmt.Errorf("新目录已有另一组历史备份，无法自动合并")
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	current := sup.Spec()
+	next := *current
+	next.WebDirs = append([]string(nil), current.WebDirs...)
+	if len(current.WebDirNotes) > 0 {
+		next.WebDirNotes = make(map[string]string, len(current.WebDirNotes))
+		for path, note := range current.WebDirNotes {
+			next.WebDirNotes[path] = note
+		}
+	}
+	for i, path := range next.WebDirs {
+		if webPathContains(d, path) {
+			rel, err := filepath.Rel(d, path)
+			if err != nil {
+				return nil, err
+			}
+			renamed := filepath.Join(dst, rel)
+			next.WebDirs[i] = renamed
+			if note, ok := next.WebDirNotes[path]; ok {
+				delete(next.WebDirNotes, path)
+				next.WebDirNotes[renamed] = note
+			}
+		}
 	}
 	if err := os.Rename(d, dst); err != nil {
 		return nil, fmt.Errorf("重命名失败: %w", err)
+	}
+	if moveBackups {
+		if err := os.Rename(oldBackupDir, newBackupDir); err != nil {
+			if restoreErr := os.Rename(dst, d); restoreErr != nil {
+				return nil, fmt.Errorf("迁移历史备份失败: %v；恢复原目录也失败: %v", err, restoreErr)
+			}
+			return nil, fmt.Errorf("迁移历史备份失败，已恢复原目录: %w", err)
+		}
+	}
+	if _, err := c.mgr.upsertLocked(&next); err != nil {
+		backupRestoreErr := error(nil)
+		if moveBackups {
+			backupRestoreErr = os.Rename(newBackupDir, oldBackupDir)
+		}
+		dirRestoreErr := os.Rename(dst, d)
+		configRestoreErr := SaveServiceSpec(c.paths.ServiceSpec(name), current)
+		if backupRestoreErr != nil || dirRestoreErr != nil || configRestoreErr != nil {
+			return nil, fmt.Errorf("更新服务目录配置失败: %v；恢复目录/备份/配置失败: %v / %v / %v", err, dirRestoreErr, backupRestoreErr, configRestoreErr)
+		}
+		return nil, fmt.Errorf("更新服务目录配置失败，已恢复原目录: %w", err)
+	}
+	for id, receipt := range c.mgr.webBackupReceipts {
+		if receipt.service == name && webPathKey(receipt.root) == webPathKey(oldRoot) {
+			delete(c.mgr.webBackupReceipts, id)
+		}
 	}
 	return map[string]any{"result": "ok", "from": d, "to": dst}, nil
 }
@@ -305,15 +398,8 @@ func (c *Connector) DeleteFile(name string, p proto.FilePathPayload) (map[string
 		return nil, err
 	}
 	web := isWebScope(p.Scope)
-	if p.Path == "" || filepath.IsAbs(p.Path) || strings.Contains(p.Path, "..") ||
-		(!web && strings.ContainsAny(p.Path, `/\`)) {
-		return nil, fmt.Errorf("只能删除服务目录下的文件: %q", p.Path)
-	}
-	if !web {
-		spec := sup.Spec()
-		if spec.JarPath != "" && pathsEqual(p.Path, filepath.Base(spec.JarPath)) {
-			return nil, fmt.Errorf("不能删除服务正在使用的 jar（请用更新/回滚替换）")
-		}
+	if !validRelativePath(p.Path) {
+		return nil, fmt.Errorf("只能删除服务目录树中的有效文件路径: %q", p.Path)
 	}
 	base, err := c.serviceScopeDir(sup, p.Scope)
 	if err != nil {
@@ -323,12 +409,15 @@ func (c *Connector) DeleteFile(name string, p proto.FilePathPayload) (map[string
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(target)
+	if !web && isCurrentServiceJar(sup, base, p.Path) {
+		return nil, fmt.Errorf("不能删除服务正在使用的 jar（请用更新/回滚替换）")
+	}
+	fi, err := os.Lstat(target)
 	if err != nil {
 		return nil, fmt.Errorf("文件不存在: %s", p.Path)
 	}
-	if fi.IsDir() {
-		return nil, fmt.Errorf("不支持删除目录")
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("只能删除普通文件，不支持目录、符号链接或特殊文件")
 	}
 	if err := os.Remove(target); err != nil {
 		return nil, fmt.Errorf("删除失败: %w", err)
@@ -339,6 +428,18 @@ func (c *Connector) DeleteFile(name string, p proto.FilePathPayload) (map[string
 // validFileName 服务目录内的单层文件名：非空、非绝对路径、无穿越、无路径分隔符
 func validFileName(s string) bool {
 	return validRelativePath(s) && !strings.Contains(s, "/")
+}
+
+func isCurrentServiceJar(sup *Supervisor, base, rel string) bool {
+	jar := sup.Spec().JarPath
+	if jar == "" {
+		return false
+	}
+	if !filepath.IsAbs(jar) {
+		jar = filepath.Join(base, jar)
+	}
+	target := filepath.Join(base, filepath.FromSlash(rel))
+	return pathsEqual(filepath.Clean(target), filepath.Clean(jar))
 }
 
 // RenameFile 仅限服务目录内重命名；不允许改当前 jar，目标重名拒绝
@@ -352,16 +453,8 @@ func (c *Connector) RenameFile(name string, p proto.RenameFilePayload) (map[stri
 		return nil, err
 	}
 	web := isWebScope(p.Scope)
-	if !validFileName(p.NewName) ||
-		p.Path == "" || filepath.IsAbs(p.Path) || strings.Contains(p.Path, "..") ||
-		(!web && strings.ContainsAny(p.Path, `/\`)) {
-		return nil, fmt.Errorf("非法文件名（只能重命名服务目录下的文件）")
-	}
-	if !web {
-		spec := sup.Spec()
-		if spec.JarPath != "" && pathsEqual(p.Path, filepath.Base(spec.JarPath)) {
-			return nil, fmt.Errorf("不能重命名服务正在使用的 jar")
-		}
+	if !validFileName(p.NewName) || !validRelativePath(p.Path) {
+		return nil, fmt.Errorf("非法文件名（只能重命名服务目录树中的文件）")
 	}
 	base, err := c.serviceScopeDir(sup, p.Scope)
 	if err != nil {
@@ -371,13 +464,16 @@ func (c *Connector) RenameFile(name string, p proto.RenameFilePayload) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	if !web && isCurrentServiceJar(sup, base, p.Path) {
+		return nil, fmt.Errorf("不能重命名服务正在使用的 jar")
+	}
 	dst := filepath.Join(filepath.Dir(src), p.NewName)
-	fi, err := os.Stat(src)
+	fi, err := os.Lstat(src)
 	if err != nil {
 		return nil, fmt.Errorf("文件不存在: %s", p.Path)
 	}
-	if fi.IsDir() {
-		return nil, fmt.Errorf("不支持重命名目录")
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("只能重命名普通文件，不支持目录、符号链接或特殊文件")
 	}
 	if _, err := os.Lstat(dst); err == nil {
 		return nil, fmt.Errorf("目标文件名 %s 已存在", p.NewName)
@@ -386,6 +482,100 @@ func (c *Connector) RenameFile(name string, p proto.RenameFilePayload) (map[stri
 		return nil, fmt.Errorf("重命名失败: %w", err)
 	}
 	return map[string]any{"result": "ok"}, nil
+}
+
+// CreateServiceDir creates one folder below the service's configured file root.
+// Parents must already exist, so a typo cannot silently create a directory tree.
+func (c *Connector) CreateServiceDir(name, rel string) (map[string]any, error) {
+	if !validRelativePath(rel) {
+		return nil, fmt.Errorf("非法文件夹路径 %q", rel)
+	}
+	sup, err := c.mgr.Get(name)
+	if err != nil {
+		return nil, err
+	}
+	base, err := c.serviceBaseDir(sup)
+	if err != nil {
+		return nil, err
+	}
+	target, err := containedPath(base, rel)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := os.Stat(filepath.Dir(target))
+	if err != nil || !parent.IsDir() {
+		return nil, fmt.Errorf("上级文件夹不存在: %s", filepath.Dir(rel))
+	}
+	if _, err := os.Lstat(target); err == nil {
+		return nil, fmt.Errorf("目标文件夹或文件已存在: %s", rel)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err := os.Mkdir(target, 0o755); err != nil {
+		return nil, fmt.Errorf("创建文件夹失败: %w", err)
+	}
+	return map[string]any{"result": "ok", "path": rel}, nil
+}
+
+// MoveServiceFile moves one regular file to an existing folder in the same
+// service root. It neither overwrites a destination nor moves the running JAR.
+func (c *Connector) MoveServiceFile(name string, p proto.MoveFilePayload) (map[string]any, error) {
+	if !validRelativePath(p.Path) || (p.Destination != "" && !validRelativePath(p.Destination)) {
+		return nil, fmt.Errorf("非法文件或目标文件夹路径")
+	}
+	sup, err := c.mgr.Get(name)
+	if err != nil {
+		return nil, err
+	}
+	base, err := c.serviceBaseDir(sup)
+	if err != nil {
+		return nil, err
+	}
+	src, err := containedPath(base, p.Path)
+	if err != nil {
+		return nil, err
+	}
+	if isCurrentServiceJar(sup, base, p.Path) {
+		return nil, fmt.Errorf("不能移动服务正在使用的 jar")
+	}
+	srcInfo, err := os.Lstat(src)
+	if err != nil {
+		return nil, fmt.Errorf("文件不存在: %s", p.Path)
+	}
+	if !srcInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("只能移动普通文件，不支持目录、符号链接或特殊文件")
+	}
+	destDir := base
+	if p.Destination != "" {
+		destDir, err = containedPath(base, p.Destination)
+		if err != nil {
+			return nil, err
+		}
+	}
+	destInfo, err := os.Lstat(destDir)
+	if err != nil || !destInfo.IsDir() {
+		return nil, fmt.Errorf("目标文件夹不存在: %s", p.Destination)
+	}
+	if p.Destination != "" && destInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("不能移动到符号链接文件夹")
+	}
+	destRel := filepath.ToSlash(filepath.Join(p.Destination, filepath.Base(src)))
+	dst, err := containedPath(base, destRel)
+	if err != nil {
+		return nil, err
+	}
+	if pathsEqual(src, dst) {
+		return nil, fmt.Errorf("文件已在目标文件夹中")
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		return nil, fmt.Errorf("目标文件已存在: %s", destRel)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return nil, fmt.Errorf("移动文件失败: %w", err)
+	}
+	return map[string]any{"result": "ok", "path": destRel}, nil
 }
 
 func (c *Connector) WriteFile(name string, p proto.WriteFilePayload) (map[string]any, error) {

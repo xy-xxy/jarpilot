@@ -4,8 +4,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -18,11 +20,15 @@ const DefaultListenAddr = "0.0.0.0:7700"
 
 type Config struct {
 	ListenAddr string `yaml:"listen_addr,omitempty"`
+	// ConsolePortStart is the first port in the 64-port range used by native middleware consoles.
+	ConsolePortStart int `yaml:"console_port_start,omitempty"`
+	// BasePath serves the same console/API/WebSocket handlers below a URL prefix.
+	BasePath string `yaml:"base_path,omitempty"`
 	// PublicURL 是 Agent 可访问的 HTTP(S) 基址；用于反代或多网卡下的文件下载。
 	PublicURL string `yaml:"public_url,omitempty"`
 	// Token agent 接入令牌，首次启动自动生成
 	Token string `yaml:"token,omitempty"`
-	// UIPassword 管理密码：可执行全部操作（用户名任意）；留空且未设只读密码则面板免密
+	// UIPassword 管理密码：可执行全部操作（用户名任意）；首次配置自动生成
 	UIPassword string `yaml:"ui_password,omitempty"`
 	// ViewerPassword 只读密码：仅可查看节点/服务状态与日志，不能执行任何变更操作
 	ViewerPassword string `yaml:"viewer_password,omitempty"`
@@ -32,6 +38,8 @@ type Config struct {
 	TLSKeyFile  string   `yaml:"tls_key_file,omitempty"`
 	// AllowedOrigins limits browser WebSocket and mutating API request origins.
 	AllowedOrigins []string `yaml:"allowed_origins,omitempty"`
+	// TrustedProxies are proxy peer IPs/CIDRs allowed to supply X-Forwarded-For.
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	DialTLS        bool     `yaml:"dial_tls,omitempty"`
 	DialTLSCAFile  string   `yaml:"dial_tls_ca_file,omitempty"`
 }
@@ -44,14 +52,16 @@ type Paths struct {
 	Base string
 }
 
-func NewPaths(base string) Paths   { return Paths{Base: base} }
-func (p Paths) Config() string     { return filepath.Join(p.Base, "server.yaml") }
-func (p Paths) LogsDir() string    { return filepath.Join(p.Base, "logs") }
-func (p Paths) ServerLog() string  { return filepath.Join(p.LogsDir(), "server.log") }
-func (p Paths) UploadsDir() string { return filepath.Join(p.Base, "uploads") }
-func (p Paths) NodesFile() string  { return filepath.Join(p.Base, "nodes.json") }
-func (p Paths) AuditLog() string   { return filepath.Join(p.Base, "audit.log") }
-func (p Paths) DialAgents() string { return filepath.Join(p.Base, "dial_agents.json") }
+func NewPaths(base string) Paths       { return Paths{Base: base} }
+func (p Paths) Config() string         { return filepath.Join(p.Base, "server.yaml") }
+func (p Paths) LogsDir() string        { return filepath.Join(p.Base, "logs") }
+func (p Paths) ServerLog() string      { return filepath.Join(p.LogsDir(), "server.log") }
+func (p Paths) UploadsDir() string     { return filepath.Join(p.Base, "uploads") }
+func (p Paths) NodesFile() string      { return filepath.Join(p.Base, "nodes.json") }
+func (p Paths) AuditLog() string       { return filepath.Join(p.Base, "audit.log") }
+func (p Paths) DialAgents() string     { return filepath.Join(p.Base, "dial_agents.json") }
+func (p Paths) UsersFile() string      { return filepath.Join(p.Base, "users.json") }
+func (p Paths) RemoteWebLinks() string { return filepath.Join(p.Base, "remote_web_links.json") }
 func (p Paths) EnsureDirs() error {
 	for _, d := range []string{p.Base, p.LogsDir(), p.UploadsDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -77,6 +87,13 @@ func LoadOrInitConfig(path string) (*Config, error) {
 		cfg.ListenAddr = DefaultListenAddr
 		changed = true
 	}
+	if cfg.ConsolePortStart == 0 {
+		cfg.ConsolePortStart = 17800
+		changed = true
+	}
+	if cfg.ConsolePortStart < 1 || cfg.ConsolePortStart > 65472 {
+		return nil, fmt.Errorf("console_port_start 必须在 1–65472 之间")
+	}
 	if cfg.Token == "" {
 		buf := make([]byte, 16)
 		if _, err := rand.Read(buf); err != nil {
@@ -85,12 +102,26 @@ func LoadOrInitConfig(path string) (*Config, error) {
 		cfg.Token = hex.EncodeToString(buf)
 		changed = true
 	}
+	if cfg.UIPassword == "" && !fileExists(filepath.Join(filepath.Dir(path), "users.json")) {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return nil, err
+		}
+		cfg.UIPassword = hex.EncodeToString(buf)
+		changed = true
+	}
 	if cfg.PublicURL != "" {
 		base, err := proto.NormalizeDownloadBase(cfg.PublicURL)
 		if err != nil {
 			return nil, fmt.Errorf("public_url 配置无效: %w", err)
 		}
 		cfg.PublicURL = base
+	}
+	if cfg.BasePath != "" {
+		cfg.BasePath = strings.TrimSuffix(cfg.BasePath, "/")
+		if !validBasePath(cfg.BasePath) {
+			return nil, fmt.Errorf("base_path 必须是 /jarpilot 形式的路径前缀")
+		}
 	}
 	if changed {
 		out, err := yaml.Marshal(cfg)
@@ -102,4 +133,46 @@ func LoadOrInitConfig(path string) (*Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func validBasePath(path string) bool {
+	if path == "" {
+		return true
+	}
+	if !strings.HasPrefix(path, "/") || path == "/" {
+		return false
+	}
+	for _, part := range strings.Split(path[1:], "/") {
+		if part == "" || strings.IndexFunc(part, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+		}) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func saveServerConfig(path string, cfg *Config) error {
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return securefile.WriteFile(path, data)
+}
+
+func isExternallyBound(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || host == "*" {
+		return true
+	}
+	if strings.EqualFold(host, "localhost") {
+		return false
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip == nil || !ip.IsLoopback()
 }

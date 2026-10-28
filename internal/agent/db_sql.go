@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 	goora "github.com/sijms/go-ora/v2"
 
 	"jarpilot/internal/proto"
@@ -22,12 +25,21 @@ func sqlOpen(c proto.DBConn) (*sql.DB, error) {
 	switch c.Type {
 	case "mysql":
 		driver = "mysql"
-		// user:pass@tcp(host:port)/db?timeout=..&parseTime=true
-		dsn = fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?timeout=%s&readTimeout=15s&charset=utf8mb4",
-			c.User, c.Password, c.Host, c.Port, c.DBName, sqlConnTimeout)
+		cfg := mysql.NewConfig()
+		cfg.User, cfg.Passwd, cfg.DBName = c.User, c.Password, c.DBName
+		cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+		cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = sqlConnTimeout, 15*time.Second, 15*time.Second
+		cfg.Params = map[string]string{"charset": "utf8mb4"}
+		dsn = cfg.FormatDSN()
 	case "oracle":
 		driver = "oracle"
 		dsn = goora.BuildUrl(c.Host, c.Port, c.DBName, c.User, c.Password, nil)
+	case "dm":
+		if err := validateDMConn(c); err != nil {
+			return nil, err
+		}
+		driver = "dm"
+		dsn = dmDSN(c)
 	default:
 		return nil, fmt.Errorf("非 SQL 类型 %q", c.Type)
 	}
@@ -40,23 +52,37 @@ func sqlOpen(c proto.DBConn) (*sql.DB, error) {
 	return db, nil
 }
 
+func validateDMConn(c proto.DBConn) error {
+	if strings.ContainsAny(c.User, ":\r\n\x00") || strings.ContainsAny(c.Password, "\r\n\x00") {
+		return fmt.Errorf("达梦用户名或密码包含驱动不支持的控制字符/分隔符")
+	}
+	if strings.ContainsAny(c.DBName, "&?#\r\n\x00") {
+		return fmt.Errorf("达梦 Schema 名称包含连接串保留字符")
+	}
+	return nil
+}
+
 func sqlPing(c proto.DBConn) (map[string]any, error) {
 	db, err := sqlOpen(c)
 	if err != nil {
-		return map[string]any{"ok": false, "error": err.Error()}, nil
+		return map[string]any{"ok": false, "error": redactSQLDataError(c, err).Error()}, nil
 	}
 	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	start := time.Now()
-	pingErr := db.Ping()
+	pingErr := db.PingContext(ctx)
 	if pingErr != nil {
-		return map[string]any{"ok": false, "error": pingErr.Error()}, nil
+		return map[string]any{"ok": false, "error": redactSQLDataError(c, pingErr).Error()}, nil
 	}
 	ver := ""
 	q := "SELECT VERSION()"
 	if c.Type == "oracle" {
 		q = "SELECT banner FROM v$version WHERE ROWNUM=1"
+	} else if c.Type == "dm" {
+		q = "SELECT BANNER FROM V$VERSION"
 	}
-	_ = db.QueryRow(q).Scan(&ver)
+	_ = db.QueryRowContext(ctx, q).Scan(&ver)
 	return map[string]any{
 		"ok": true, "latency_ms": time.Since(start).Milliseconds(), "version": ver,
 	}, nil
@@ -72,7 +98,12 @@ func isReadQuery(q string) bool {
 	return false
 }
 
-func sqlQuery(c proto.DBConn, query string) (map[string]any, error) {
+func sqlQuery(c proto.DBConn, query string) (result map[string]any, err error) {
+	defer func() {
+		if err != nil {
+			err = redactSQLDataError(c, err)
+		}
+	}()
 	query = strings.TrimSpace(strings.TrimRight(query, ";"))
 	if query == "" {
 		return nil, fmt.Errorf("请输入 SQL")
@@ -82,10 +113,12 @@ func sqlQuery(c proto.DBConn, query string) (map[string]any, error) {
 		return nil, err
 	}
 	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 
 	if !isReadQuery(query) {
 		// 非查询语句用 Exec，返回受影响行数
-		res, err := db.Exec(query)
+		res, err := db.ExecContext(ctx, query)
 		if err != nil {
 			return nil, err
 		}
@@ -93,7 +126,7 @@ func sqlQuery(c proto.DBConn, query string) (map[string]any, error) {
 		return map[string]any{"affected": n, "text": fmt.Sprintf("执行成功，影响 %d 行", n)}, nil
 	}
 
-	rows, err := db.Query(query)
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

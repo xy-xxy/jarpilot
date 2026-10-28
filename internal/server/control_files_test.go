@@ -19,7 +19,8 @@ func TestControlFileGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	ac := &agentConn{}
-	token, cleanup, err := ac.allowFile(dir, id, int64(len(contents)), time.Minute)
+	var transferred int64
+	token, cleanup, err := ac.allowFile(dir, id, int64(len(contents)), time.Minute, func(bytes int64) { transferred = bytes })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +50,9 @@ func TestControlFileGrants(t *testing.T) {
 	}
 	if !bytes.Equal(got, contents) {
 		t.Fatal("file contents changed")
+	}
+	if transferred != int64(len(contents)) {
+		t.Fatalf("file progress stopped at %d/%d", transferred, len(contents))
 	}
 	for _, tc := range []struct {
 		name        string

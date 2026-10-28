@@ -1,0 +1,434 @@
+package agent
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	goora "github.com/sijms/go-ora/v2"
+
+	"jarpilot/internal/proto"
+)
+
+var sqlNumericValue = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+var sqlIntegerValue = regexp.MustCompile(`^[+-]?[0-9]+$`)
+var sqlTimeValue = regexp.MustCompile(`^-?[0-9]{1,3}:[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?$`)
+var sqlDecimalType = regexp.MustCompile(`(?i)^(?:decimal|numeric)\(([0-9]+),([0-9]+)\)`)
+
+func sqlNormalizeNumber(value string) (normalized, digits string, exponent int, negative bool, err error) {
+	if !sqlNumericValue.MatchString(value) {
+		return "", "", 0, false, fmt.Errorf("无效数字")
+	}
+	value = strings.ToLower(strings.TrimPrefix(value, "+"))
+	negative = strings.HasPrefix(value, "-")
+	value = strings.TrimPrefix(value, "-")
+	parts := strings.SplitN(value, "e", 2)
+	if len(parts) == 2 {
+		exponent, err = strconv.Atoi(parts[1])
+		if err != nil || exponent < -1000 || exponent > 1000 {
+			return "", "", 0, false, fmt.Errorf("数字指数过大")
+		}
+	}
+	point := strings.IndexByte(parts[0], '.')
+	if point < 0 {
+		point = len(parts[0])
+	}
+	raw := strings.ReplaceAll(parts[0], ".", "")
+	withoutLeading := strings.TrimLeft(raw, "0")
+	if withoutLeading == "" {
+		return "0", "0", 0, false, nil
+	}
+	exponent += point - (len(raw) - len(withoutLeading)) - 1
+	digits = strings.TrimRight(withoutLeading, "0")
+	normalized = digits[:1]
+	if len(digits) > 1 {
+		normalized += "." + digits[1:]
+	}
+	normalized += "e" + strconv.Itoa(exponent)
+	if negative {
+		normalized = "-" + normalized
+	}
+	return normalized, digits, exponent, negative, nil
+}
+
+func sqlColumnKind(dialect, dataType string) string {
+	t := strings.ToLower(strings.TrimSpace(dataType))
+	if dialect == "oracle" {
+		switch t {
+		case "number", "float", "integer", "decimal", "numeric":
+			return "number"
+		case "char", "varchar", "varchar2", "nchar", "nvarchar2":
+			return "text"
+		case "date":
+			return "oracle_date"
+		}
+		if strings.HasPrefix(t, "timestamp") && !strings.Contains(t, "time zone") {
+			return "oracle_timestamp"
+		}
+		return "unsupported"
+	}
+	switch t {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
+		return "integer"
+	case "decimal", "numeric", "float", "double", "real":
+		return "number"
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set":
+		return "text"
+	case "json":
+		return "json"
+	case "date":
+		return "date"
+	case "datetime", "timestamp":
+		return "datetime"
+	case "time":
+		return "time"
+	case "year":
+		return "year"
+	}
+	return "unsupported"
+}
+
+func sqlDataSelectColumns(dialect string, schema sqlDataSchema) string {
+	var expressions []string
+	for _, column := range schema.Columns {
+		name := sqlIdentifier(dialect, column.Name)
+		expr := "'[不支持类型，未读取]'"
+		if column.kind != "unsupported" {
+			if dialect == "mysql" {
+				expr = fmt.Sprintf("LEFT(CAST(%s AS CHAR CHARACTER SET utf8mb4), %d)", name, sqlDataCellMax+1)
+			} else {
+				switch column.kind {
+				case "number":
+					expr = "TO_CHAR(" + name + ", 'TM9', 'NLS_NUMERIC_CHARACTERS = ''.,''')"
+				case "oracle_date":
+					expr = "TO_CHAR(" + name + ", 'YYYY-MM-DD HH24:MI:SS')"
+				case "oracle_timestamp":
+					expr = "TO_CHAR(" + name + ", 'YYYY-MM-DD HH24:MI:SS.FF9')"
+				default:
+					expr = fmt.Sprintf("SUBSTR(%s, 1, %d)", name, sqlDataCellMax+1)
+				}
+			}
+		}
+		expressions = append(expressions, expr+" AS "+name)
+	}
+	return strings.Join(expressions, ", ")
+}
+
+func cloneSQLValues(values map[string]*string) map[string]*string {
+	copy := make(map[string]*string, len(values))
+	for key, value := range values {
+		if value == nil {
+			copy[key] = nil
+		} else {
+			text := *value
+			copy[key] = &text
+		}
+	}
+	return copy
+}
+
+func equalSQLCell(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func scanSQLDataRow(rows *sql.Rows, schema sqlDataSchema, hasPageNumber bool) (sqlDataRow, error) {
+	row := sqlDataRow{Values: map[string]*string{}, ReadOnlyReason: schema.ReadOnlyReason}
+	values := make([]sql.NullString, len(schema.Columns))
+	args := make([]any, len(values))
+	for i := range values {
+		args[i] = &values[i]
+	}
+	var pageNumber any
+	if hasPageNumber {
+		args = append(args, &pageNumber)
+	}
+	if err := rows.Scan(args...); err != nil {
+		return row, err
+	}
+	for i, column := range schema.Columns {
+		if column.kind == "unsupported" {
+			row.ReadOnlyReason = "该行含二进制、LOB 或不支持的字段类型，仅支持浏览"
+		}
+		if !values[i].Valid {
+			row.Values[column.Name] = nil
+			if column.PrimaryKey {
+				row.ReadOnlyReason = "主键值为空，无法安全定位该行"
+			}
+			continue
+		}
+		value := values[i].String
+		if !utf8.ValidString(value) {
+			value = strings.ToValidUTF8(value, "�")
+			row.ReadOnlyReason = "该行含非 UTF-8 字节，仅支持浏览"
+		}
+		if utf8.RuneCountInString(value) > sqlDataCellMax {
+			value = string([]rune(value)[:sqlDataCellMax]) + "…"
+			row.ReadOnlyReason, row.Truncated = "字段值过长已截断，请使用数据库工具处理", true
+		}
+		row.Values[column.Name] = &value
+	}
+	return row, nil
+}
+
+func sqlDataBind(dialect string, column sqlDataColumn, input *string, position int) (any, string, error) {
+	bind := sqlPlaceholder(dialect, position)
+	if input == nil {
+		if !column.Nullable {
+			return nil, "", fmt.Errorf("字段 %q 不允许 NULL", column.Name)
+		}
+		return nil, bind, nil
+	}
+	value := *input
+	if !utf8.ValidString(value) || utf8.RuneCountInString(value) > sqlDataCellMax {
+		return nil, "", fmt.Errorf("字段 %q 的值无效或超过 %d 字符", column.Name, sqlDataCellMax)
+	}
+	bad := func() (any, string, error) {
+		return nil, "", fmt.Errorf("字段 %q 的值不符合 %s 类型", column.Name, column.DataType)
+	}
+	switch column.kind {
+	case "unsupported":
+		return nil, "", fmt.Errorf("字段 %q 的类型不支持写入", column.Name)
+	case "text", "json":
+		if column.maxChars > 0 && int64(utf8.RuneCountInString(value)) > column.maxChars {
+			return bad()
+		}
+		if column.kind == "json" && !json.Valid([]byte(value)) {
+			return bad()
+		}
+		if dialect == "oracle" && value == "" {
+			if !column.Nullable {
+				return nil, "", fmt.Errorf("Oracle 空字符串等同 NULL，字段 %q 不允许 NULL", column.Name)
+			}
+			return nil, bind, nil
+		}
+	case "integer":
+		if !sqlIntegerValue.MatchString(value) {
+			return bad()
+		}
+		number, ok := new(big.Int).SetString(value, 10)
+		if !ok {
+			return bad()
+		}
+		bits := map[string]uint{"tinyint": 8, "smallint": 16, "mediumint": 24, "int": 32, "integer": 32, "bigint": 64}[column.baseType]
+		if bits == 0 {
+			return bad()
+		}
+		unsigned := strings.Contains(strings.ToLower(column.DataType), "unsigned")
+		if unsigned {
+			if number.Sign() < 0 || number.BitLen() > int(bits) {
+				return bad()
+			}
+		} else {
+			limit := new(big.Int).Lsh(big.NewInt(1), bits-1)
+			if number.Cmp(new(big.Int).Neg(new(big.Int).Set(limit))) < 0 || number.Cmp(limit) >= 0 {
+				return bad()
+			}
+		}
+	case "number":
+		normalized, digits, exponent, negative, err := sqlNormalizeNumber(value)
+		if err != nil {
+			return bad()
+		}
+		if dialect == "oracle" {
+			if len(digits) > 38 || (digits != "0" && (exponent < -130 || exponent > 125)) {
+				return bad()
+			}
+			number, err := goora.NewNumberFromString(normalized)
+			if err != nil {
+				return bad()
+			}
+			return number, bind, nil
+		}
+		if matches := sqlDecimalType.FindStringSubmatch(column.DataType); len(matches) == 3 && digits != "0" {
+			precision, _ := strconv.Atoi(matches[1])
+			scale, _ := strconv.Atoi(matches[2])
+			if exponent+1 > precision-scale || len(digits)-1-exponent > scale {
+				return bad()
+			}
+		}
+		if negative && strings.Contains(strings.ToLower(column.DataType), "unsigned") {
+			return bad()
+		}
+	case "date":
+		if _, err := time.Parse("2006-01-02", value); err != nil {
+			return bad()
+		}
+	case "datetime", "oracle_date", "oracle_timestamp":
+		layout := "2006-01-02 15:04:05"
+		parsed, err := time.Parse(layout, value)
+		if err != nil && column.kind == "oracle_date" {
+			parsed, err = time.Parse("2006-01-02", value)
+		}
+		if err != nil {
+			return bad()
+		}
+		if dialect == "oracle" {
+			if column.kind == "oracle_date" {
+				if parsed.Nanosecond() != 0 {
+					return bad()
+				}
+				return parsed.Format(layout), "TO_DATE(" + bind + ", 'YYYY-MM-DD HH24:MI:SS')", nil
+			}
+			return parsed.Format(layout + ".000000000"), "TO_TIMESTAMP(" + bind + ", 'YYYY-MM-DD HH24:MI:SS.FF9')", nil
+		}
+		if i := strings.IndexByte(value, '.'); i >= 0 && len(value)-i-1 > 6 {
+			return bad()
+		}
+	case "time":
+		if !sqlTimeValue.MatchString(value) {
+			return bad()
+		}
+		hours, _ := strconv.Atoi(strings.SplitN(strings.TrimPrefix(value, "-"), ":", 2)[0])
+		if hours > 838 {
+			return bad()
+		}
+	case "year":
+		if len(value) != 4 || !sqlIntegerValue.MatchString(value) {
+			return bad()
+		}
+		year, _ := strconv.Atoi(value)
+		if year != 0 && (year < 1901 || year > 2155) {
+			return bad()
+		}
+	}
+	return value, bind, nil
+}
+
+func sqlDataPrimaryWhere(dialect string, schema sqlDataSchema, values map[string]*string, offset int) (string, []any, error) {
+	if len(schema.PrimaryKey) == 0 {
+		return "", nil, fmt.Errorf("没有主键，不能定位单行")
+	}
+	columns := map[string]sqlDataColumn{}
+	for _, column := range schema.Columns {
+		columns[column.Name] = column
+	}
+	var where []string
+	var args []any
+	for _, key := range schema.PrimaryKey {
+		column, ok := columns[key]
+		value, exists := values[key]
+		if !ok || !exists || value == nil {
+			return "", nil, fmt.Errorf("主键快照不完整，请重新读取")
+		}
+		argument, bind, err := sqlDataBind(dialect, column, value, offset+len(args)+1)
+		if err != nil {
+			return "", nil, err
+		}
+		if argument == nil {
+			return "", nil, fmt.Errorf("主键快照不能为 NULL")
+		}
+		where, args = append(where, sqlIdentifier(dialect, key)+"="+bind), append(args, argument)
+	}
+	return strings.Join(where, " AND "), args, nil
+}
+
+func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayload, limit int) (string, []any, error) {
+	columns := map[string]sqlDataColumn{}
+	for _, column := range schema.Columns {
+		columns[column.Name] = column
+	}
+	query := "SELECT " + sqlDataSelectColumns(dialect, schema) + " FROM " + sqlIdentifier(dialect, schema.Table.Name)
+	var args []any
+	if p.FilterColumn != "" {
+		column, ok := columns[p.FilterColumn]
+		if !ok || column.kind == "unsupported" {
+			return "", nil, fmt.Errorf("筛选字段不存在或类型不支持")
+		}
+		name := sqlIdentifier(dialect, column.Name)
+		op := p.FilterOp
+		if op == "" {
+			op = "eq"
+		}
+		switch op {
+		case "is_null":
+			query += " WHERE " + name + " IS NULL"
+		case "not_null":
+			query += " WHERE " + name + " IS NOT NULL"
+		case "eq":
+			value, bind, err := sqlDataBind(dialect, column, &p.FilterValue, 1)
+			if err != nil {
+				return "", nil, err
+			}
+			if value == nil {
+				return "", nil, fmt.Errorf("Oracle 空字符串等同 NULL，请使用为空筛选")
+			}
+			query += " WHERE " + name + "=" + bind
+			args = append(args, value)
+		case "contains":
+			if column.kind != "text" && column.kind != "json" {
+				return "", nil, fmt.Errorf("包含筛选仅支持文本字段")
+			}
+			if !utf8.ValidString(p.FilterValue) || utf8.RuneCountInString(p.FilterValue) > sqlDataCellMax {
+				return "", nil, fmt.Errorf("筛选值过长或编码无效")
+			}
+			value := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(p.FilterValue)
+			query += " WHERE " + name + " LIKE " + sqlPlaceholder(dialect, 1) + " ESCAPE '!'"
+			args = append(args, "%"+value+"%")
+		default:
+			return "", nil, fmt.Errorf("不支持的筛选方式 %q", op)
+		}
+	} else if (p.FilterOp != "" && p.FilterOp != "eq") || p.FilterValue != "" {
+		return "", nil, fmt.Errorf("请先选择筛选字段")
+	}
+	var order []string
+	used := map[string]bool{}
+	if p.SortColumn != "" {
+		column, ok := columns[p.SortColumn]
+		if !ok || column.kind == "unsupported" {
+			return "", nil, fmt.Errorf("排序字段不存在或类型不支持")
+		}
+		direction := " ASC"
+		if p.SortDesc {
+			direction = " DESC"
+		}
+		order, used[p.SortColumn] = append(order, sqlIdentifier(dialect, p.SortColumn)+direction), true
+	}
+	for _, key := range schema.PrimaryKey {
+		column, exists := columns[key]
+		if exists && column.kind != "unsupported" && !used[key] {
+			order = append(order, sqlIdentifier(dialect, key)+" ASC")
+			used[key] = true
+		}
+	}
+	if len(order) == 0 {
+		for _, column := range schema.Columns {
+			if column.kind != "unsupported" {
+				order = append(order, sqlIdentifier(dialect, column.Name)+" ASC")
+				break
+			}
+		}
+	}
+	if len(order) > 0 {
+		query += " ORDER BY " + strings.Join(order, ", ")
+	}
+	if dialect == "mysql" {
+		return query + " LIMIT ? OFFSET ?", append(args, limit+1, p.Offset), nil
+	}
+	pageColumn := "JP_PAGE_0"
+	for index := 0; ; index++ {
+		collision := false
+		for _, column := range schema.Columns {
+			if strings.EqualFold(column.Name, pageColumn) {
+				collision = true
+				break
+			}
+		}
+		if !collision {
+			break
+		}
+		pageColumn = "JP_PAGE_" + strconv.Itoa(index+1)
+	}
+	pageAlias := sqlIdentifier(dialect, pageColumn)
+	upper, lower := sqlPlaceholder(dialect, len(args)+1), sqlPlaceholder(dialect, len(args)+2)
+	query = "SELECT jp_page.* FROM (SELECT jp_source.*, ROWNUM AS " + pageAlias + " FROM (" + query + ") jp_source WHERE ROWNUM <= " + upper + ") jp_page WHERE jp_page." + pageAlias + " > " + lower + " ORDER BY jp_page." + pageAlias
+	return query, append(args, p.Offset+limit+1, p.Offset), nil
+}

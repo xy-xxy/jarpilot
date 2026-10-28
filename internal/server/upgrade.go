@@ -32,6 +32,7 @@ type UpgradePlan struct {
 	Message         string    `json:"message"`
 	PreviousVersion string    `json:"previous_version"`
 	NewVersion      string    `json:"new_version"`
+	RequestedBy     string    `json:"requested_by,omitempty"`
 	SHA256          string    `json:"sha256"`
 	Target          string    `json:"target"`
 	Staged          string    `json:"staged"`
@@ -167,7 +168,7 @@ func (u *ServerUpdater) begin() error {
 
 func (u *ServerUpdater) release() { u.mu.Lock(); u.busy = false; u.mu.Unlock() }
 
-func (u *ServerUpdater) prepare(src, wantSHA string, size int64) (_ *UpgradePlan, err error) {
+func (u *ServerUpdater) prepare(src, wantSHA string, size int64, requester ...string) (_ *UpgradePlan, err error) {
 	workDir, err := os.Getwd()
 	if err != nil {
 		return nil, fmt.Errorf("无法确认控制端工作目录: %w", err)
@@ -184,6 +185,9 @@ func (u *ServerUpdater) prepare(src, wantSHA string, size int64) (_ *UpgradePlan
 	p := &UpgradePlan{ID: id, State: "preparing", Message: "文件已验证，准备重启控制端", PreviousVersion: agent.Version,
 		Target: u.exe, Staged: u.exe + ".new-" + id + suffix, Backup: u.exe + ".old-" + id,
 		Helper: u.exe + ".upgrade-helper-" + id + suffix, DataDir: u.dataDir, WorkDir: workDir, Mode: u.mode, ParentPID: os.Getpid(), SHA256: wantSHA}
+	if len(requester) > 0 {
+		p.RequestedBy = requester[0]
+	}
 	accepted := false
 	defer func() {
 		if !accepted {

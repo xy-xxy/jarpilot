@@ -82,9 +82,12 @@ func TestFileTreePaginationAndValidation(t *testing.T) {
 	if len(seen) != webTreeDirectoryLimit+7 || out["limited"] != false {
 		t.Fatalf("remaining page was lost: %d %#v", len(seen), out)
 	}
+	if _, err := c.ListFileTree("app", proto.FilePathPayload{Scope: "", Tree: true}); err != nil {
+		t.Fatalf("JAR 配置目录树应允许空 scope: %v", err)
+	}
 	for _, p := range []proto.FilePathPayload{
-		{Scope: ""}, {Scope: "web:-1"}, {Scope: "web:9"}, {Scope: "web", Path: "../outside"},
-		{Scope: "web", Path: root}, {Scope: "web", Offset: -1}, {Scope: "web", Offset: webTreeMaxOffset + 1},
+		{Scope: "web:-1", Tree: true}, {Scope: "web:9", Tree: true}, {Scope: "web", Path: "../outside", Tree: true},
+		{Scope: "web", Path: root, Tree: true}, {Scope: "web", Offset: -1, Tree: true}, {Scope: "web", Offset: webTreeMaxOffset + 1, Tree: true},
 	} {
 		if _, err := c.ListFileTree("app", p); err == nil {
 			t.Errorf("unsafe tree request accepted: %#v", p)

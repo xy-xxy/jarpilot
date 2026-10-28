@@ -20,6 +20,21 @@ func TestNginxResolvedDefaults(t *testing.T) {
 	}
 }
 
+func TestNginxResolvedKeepsSystemPrefixForDiscoveredConfig(t *testing.T) {
+	bin := filepath.Join("usr", "sbin", "nginx")
+	conf := filepath.Join("etc", "nginx", "custom.conf")
+	r := (&NginxConfig{Bin: bin, ConfFile: conf}).Resolved()
+	if r.Prefix != "" || r.ConfDir != filepath.Dir(conf) {
+		t.Fatalf("discovered custom config changed prefix: %+v", r)
+	}
+	if runtime.GOOS == "linux" {
+		r = (&NginxConfig{Bin: "/usr/sbin/nginx", ConfDir: "/etc/nginx"}).Resolved()
+		if r.Prefix != "" {
+			t.Fatalf("system nginx was forced to binary directory: %+v", r)
+		}
+	}
+}
+
 func TestCrestResolvedDefaults(t *testing.T) {
 	n := &NginxConfig{Type: "crest", Bin: filepath.Join("d", "crest", "crest.exe")}
 	r := n.Resolved()

@@ -7,6 +7,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from e2e_auth import add_auth
+
 
 def main():
     base, node1, node2, workspace = sys.argv[1:]
@@ -15,6 +17,7 @@ def main():
     def request(path, data=None, failure=False):
         req = urllib.request.Request(base + path, data=json.dumps(data).encode() if data is not None else None,
                                      headers={"Content-Type": "application/json"})
+        add_auth(req)
         try:
             with urllib.request.urlopen(req, timeout=30) as response:
                 result = json.load(response)

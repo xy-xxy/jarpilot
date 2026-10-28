@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -36,9 +37,18 @@ type Connector struct {
 	stopCh chan struct{}
 	doneCh chan struct{}
 	// cfgMu 保护 cfg.Nginx（面板可运行期修改，其余字段启动后只读）
-	cfgMu     sync.RWMutex
-	dbmgr     *DBManager
-	upgradeMu sync.Mutex
+	cfgMu       sync.RWMutex
+	dbmgr       *DBManager
+	upgradeMu   sync.Mutex
+	envMu       sync.Mutex
+	jdkMu       sync.Mutex
+	relayMu     sync.Mutex
+	relays      map[string]net.Conn
+	relayTimers map[string]*time.Timer
+	rebootMu    sync.Mutex
+	rebootAt    time.Time
+	rebootTimer *time.Timer
+	rebootExec  func() error
 }
 
 func (c *Connector) nginxCfg() *NginxConfig {
@@ -52,11 +62,13 @@ func NewConnector(cfg *AgentConfig, mgr *Manager, paths Paths) (*Connector, erro
 	if err != nil {
 		return nil, err
 	}
-	return &Connector{
+	c := &Connector{
 		cfg: cfg, mgr: mgr, paths: paths, nodeID: id,
 		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
-		dbmgr: NewDBManager(paths.Base),
-	}, nil
+		dbmgr: NewDBManager(paths.Base), rebootExec: executeMachineReboot,
+	}
+	c.restoreMachineReboot()
+	return c, nil
 }
 
 func loadOrCreateNodeID(paths Paths) (string, error) {
@@ -171,7 +183,7 @@ func (c *Connector) session(url string) error {
 			ID: c.nodeID, Name: name,
 			OS: runtime.GOOS, Arch: runtime.GOARCH,
 			Version: Version, DataDir: c.paths.Base, IP: localIP(),
-			PreserveUpgrade: true, ExistingServices: true, WebBackups: true, BackupDelete: true,
+			PreserveUpgrade: true, ExistingServices: true, ManagedProcesses: true, StartDependencies: true, WebBackups: true, WebDirNotes: true, WebRollback: true, BackupDelete: true, BackupNotes: true, DBData: true, MachineReboot: true, RebootControl: true, FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true, BinaryServiceInstall: true, ServiceConsole: true, CrestConsole: true, JdkCertImport: true, MachineEnv: true, SystemTime: true,
 		},
 	}); err != nil {
 		return err
@@ -263,10 +275,69 @@ func (c *Connector) pushStatus(send func(*proto.Message) error) error {
 }
 
 func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (json.RawMessage, error) {
-	if c.mgr.UpgradeInProgress() && msg.Action != proto.ActionList && msg.Action != proto.ActionGet && msg.Action != proto.ActionSysInfo && msg.Action != proto.ActionLogs {
+	switch msg.Action {
+	case proto.ActionRelayOpen, proto.ActionRelayRead, proto.ActionRelayWrite, proto.ActionRelayClose:
+		return c.handleRelay(msg.Action, msg.Payload)
+	}
+	if c.mgr.UpgradeInProgress() && msg.Action != proto.ActionPing && msg.Action != proto.ActionList && msg.Action != proto.ActionGet && msg.Action != proto.ActionSysInfo && msg.Action != proto.ActionLogs && msg.Action != proto.ActionMachineRebootStatus && msg.Action != proto.ActionMachineRebootCancel && msg.Action != proto.ActionMachineEnvGet && msg.Action != proto.ActionSystemTimeGet {
 		return nil, fmt.Errorf("Agent 正在交接业务进程，请稍后再操作")
 	}
 	switch msg.Action {
+	case proto.ActionSystemTimeGet:
+		return json.Marshal(currentSystemTime())
+	case proto.ActionSystemTimeSet:
+		var p proto.SystemTimePayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		result, err := syncSystemTime(p, platformSetZone, platformSetClock, time.Now)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
+	case proto.ActionMachineEnvGet:
+		result, err := readMachineEnv(c.paths)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
+	case proto.ActionMachineEnvSet:
+		var p MachineEnvPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		c.envMu.Lock()
+		defer c.envMu.Unlock()
+		current, err := readMachineEnv(c.paths)
+		if err != nil {
+			return nil, err
+		}
+		if p.Expected == "" || p.Expected != current.Revision {
+			return nil, fmt.Errorf("机器环境变量已变化，请刷新后重试")
+		}
+		updated, err := writeMachineEnv(c.paths, p.Values)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(updated)
+	case proto.ActionPing:
+		return json.RawMessage(`{}`), nil
+	case proto.ActionJarPreflight:
+		var spec ServiceSpec
+		if err := json.Unmarshal(msg.Payload, &spec); err != nil {
+			return nil, err
+		}
+		if err := spec.Validate(); err != nil {
+			return nil, err
+		}
+		if _, err := os.Stat(spec.JarPath); err != nil {
+			return nil, fmt.Errorf("读取目标 JAR 失败: %w", err)
+		}
+		result, err := CheckJarCompatibility(&spec, c.cfg, spec.JarPath)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
 	case proto.ActionClearLogs, proto.ActionAgentLogClear, proto.ActionNginxLogClear:
 		var p proto.LogsPayload
 		if len(msg.Payload) > 0 {
@@ -294,6 +365,12 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 			return nil, err
 		}
 		return json.Marshal(out)
+	case proto.ActionListJavaProcesses:
+		processes, err := ListManagedProcesses()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(processes)
 	case proto.ActionAddExisting:
 		var p ExistingServicePayload
 		if err := json.Unmarshal(msg.Payload, &p); err != nil {
@@ -305,6 +382,20 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		return json.Marshal(map[string]any{"result": "created", "adopted": p.PID > 0})
 	case proto.ActionList:
 		return json.Marshal(c.mgr.List())
+	case proto.ActionMachineReboot:
+		status, err := c.scheduleMachineReboot()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(status)
+	case proto.ActionMachineRebootStatus:
+		return json.Marshal(c.machineRebootStatus())
+	case proto.ActionMachineRebootCancel:
+		status, err := c.cancelMachineReboot()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(status)
 	case proto.ActionGet:
 		sup, err := c.mgr.Get(msg.Name)
 		if err != nil {
@@ -346,11 +437,11 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		}
 		switch msg.Action {
 		case proto.ActionStart:
-			err = sup.Start()
+			err = c.mgr.StartWithDependencies(msg.Name)
 		case proto.ActionStop:
 			err = sup.Stop()
 		default:
-			err = sup.Restart()
+			err = c.mgr.RestartWithDependencies(msg.Name)
 		}
 		return okResult(err)
 	case proto.ActionUpdateJar:
@@ -408,7 +499,7 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		if err := json.Unmarshal(msg.Payload, &pp); err != nil {
 			return nil, err
 		}
-		if err := c.dbmgr.Remove(pp.Name); err != nil {
+		if err := c.dbmgr.RemoveExpected(pp.Name, pp.Expected); err != nil {
 			return nil, err
 		}
 		return json.Marshal(map[string]string{"result": "ok"})
@@ -417,7 +508,7 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		if err := json.Unmarshal(msg.Payload, &pp); err != nil {
 			return nil, err
 		}
-		out, err := c.dbmgr.Ping(pp.Name)
+		out, err := c.dbmgr.PingExpected(pp.Name, pp.Expected)
 		if err != nil {
 			return nil, err
 		}
@@ -427,7 +518,17 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		if err := json.Unmarshal(msg.Payload, &pp); err != nil {
 			return nil, err
 		}
-		out, err := c.dbmgr.Query(pp.Name, pp.Query)
+		out, err := c.dbmgr.QueryExpected(pp.Name, pp.Query, pp.Expected)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	case proto.ActionDBData:
+		var pp proto.DBDataPayload
+		if err := json.Unmarshal(msg.Payload, &pp); err != nil {
+			return nil, err
+		}
+		out, err := c.dbmgr.Data(pp)
 		if err != nil {
 			return nil, err
 		}
@@ -476,6 +577,47 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		}
 		log.Printf("JDK 已安装 %s -> %v (java=%v)", p.Name, out["path"], out["has_java"])
 		return json.Marshal(out)
+	case proto.ActionJdkCertImport:
+		var p proto.JdkCertImportPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.JdkCertImport(p, downloaders...)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("JDK %s 已导入证书，别名 %s", p.Name, p.Alias)
+		return json.Marshal(out)
+	case proto.ActionNacosInstall:
+		var p proto.NacosInstallPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.NacosInstall(p, downloaders...)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	case proto.ActionNacosManage:
+		var p proto.NacosManagePayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.NacosManage(msg.Name, p)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	case proto.ActionBinaryServiceInstall:
+		var p proto.BinaryServiceInstallPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.BinaryServiceInstall(p, downloaders...)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
 	case proto.ActionJdkDelete:
 		var p proto.JdkNamePayload
 		if err := json.Unmarshal(msg.Payload, &p); err != nil {
@@ -493,6 +635,18 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 			return nil, err
 		}
 		return json.Marshal(out)
+	case proto.ActionCrestConsoleInfo:
+		_, path, err := c.crestConsoleTarget()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]string{"path": path})
+	case proto.ActionNginxDiscover:
+		out, err := DiscoverRunningNginx()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"processes": out})
 	case proto.ActionNginxSet:
 		var p NginxConfig
 		if err := json.Unmarshal(msg.Payload, &p); err != nil {
@@ -528,6 +682,16 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 			return nil, err
 		}
 		out, err := c.NginxRead(p)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	case proto.ActionNginxReadChunk:
+		var p proto.FileChunkPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.ReadNginxFileChunk(p)
 		if err != nil {
 			return nil, err
 		}
@@ -582,6 +746,39 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		}
 		log.Printf("反代配置文件已删除: %s", pp.Path)
 		return json.Marshal(out)
+	case proto.ActionNginxRenameFile:
+		var pp proto.RenameFilePayload
+		if err := json.Unmarshal(msg.Payload, &pp); err != nil {
+			return nil, err
+		}
+		out, err := c.NginxRenameFile(pp)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("反代配置文件已重命名: %s -> %s", pp.Path, out["path"])
+		return json.Marshal(out)
+	case proto.ActionNginxRenameDir:
+		var pp proto.RenameFilePayload
+		if err := json.Unmarshal(msg.Payload, &pp); err != nil {
+			return nil, err
+		}
+		out, err := c.NginxRenameDir(pp)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("反代配置目录已重命名: %s -> %s", pp.Path, out["path"])
+		return json.Marshal(out)
+	case proto.ActionNginxDeleteDir:
+		var pp proto.FilePathPayload
+		if err := json.Unmarshal(msg.Payload, &pp); err != nil {
+			return nil, err
+		}
+		out, err := c.NginxDeleteDir(pp)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("反代配置目录已删除: %s", pp.Path)
+		return json.Marshal(out)
 	case proto.ActionNginxExec:
 		var p proto.NginxExecPayload
 		if err := json.Unmarshal(msg.Payload, &p); err != nil {
@@ -620,13 +817,24 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		var out map[string]any
 		var err error
 		if msg.Action == proto.ActionWebBackup {
-			out, err = c.PrepareWebBackup(msg.Name, p.Scope)
+			out, err = c.PrepareWebBackup(msg.Name, p.Scope, p.Note)
 		} else {
 			out, err = c.ListWebBackups(msg.Name, p.Scope)
 		}
 		if err != nil {
 			return nil, err
 		}
+		return json.Marshal(out)
+	case proto.ActionWebRollback:
+		var p proto.WebRollbackPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.RollbackWebDir(msg.Name, p)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("前端目录已回滚 %s scope=%q file=%s", msg.Name, p.Scope, p.File)
 		return json.Marshal(out)
 	case proto.ActionRenameDir:
 		var p proto.RenameDirPayload
@@ -649,6 +857,16 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 			return nil, err
 		}
 		return json.Marshal(out)
+	case proto.ActionReadFileChunk:
+		var p proto.FileChunkPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.ReadServiceFileChunk(msg.Name, p)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
 	case proto.ActionRenameFile:
 		var p proto.RenameFilePayload
 		if err := json.Unmarshal(msg.Payload, &p); err != nil {
@@ -659,6 +877,28 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 			return nil, err
 		}
 		log.Printf("已重命名文件 %s/%s -> %s", msg.Name, p.Path, p.NewName)
+		return json.Marshal(out)
+	case proto.ActionCreateDir:
+		var p proto.FilePathPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.CreateServiceDir(msg.Name, p.Path)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("已创建服务文件夹 %s/%s", msg.Name, p.Path)
+		return json.Marshal(out)
+	case proto.ActionMoveFile:
+		var p proto.MoveFilePayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.MoveServiceFile(msg.Name, p)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("已移动服务文件 %s/%s -> %s", msg.Name, p.Path, p.Destination)
 		return json.Marshal(out)
 	case proto.ActionDeleteFile:
 		var p proto.FilePathPayload
@@ -700,6 +940,16 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 			return nil, err
 		}
 		return json.Marshal(map[string]any{"backups": infos})
+	case proto.ActionSetBackupNote:
+		var p proto.BackupNotePayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		out, err := c.SetBackupNote(msg.Name, p)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
 	case proto.ActionRollback:
 		var p proto.RollbackPayload
 		if len(msg.Payload) > 0 {

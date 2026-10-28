@@ -8,6 +8,9 @@ GO=${GO:-go1.20.14}
 command -v "$GO" >/dev/null 2>&1 || GO="$HOME/go/bin/go1.20.14"
 
 WORK=$(mktemp -d /tmp/jarpilot-e2e.XXXXXX)
+export CURL_HOME="$WORK"
+export JARPILOT_E2E_USERPASS="admin:e2e-admin-password-123"
+printf 'user = "admin:e2e-admin-password-123"\n' > "$WORK/.curlrc"
 PORT=17799
 BASE="http://127.0.0.1:$PORT"
 PASS=0; FAIL=0
@@ -22,7 +25,7 @@ check() { # check <desc> <cmd...>：命令输出含 EXPECT= 前缀比对
 expect_contains() { # expect_contains <desc> <needle> <cmd...>
   local desc=$1 needle=$2; shift 2
   local out; out=$("$@" 2>/dev/null)
-  if printf '%s' "$out" | grep -q "$needle"; then ok "$desc"; else bad "$desc（got: ${out:0:120}）"; fi
+  if printf '%s' "$out" | grep -q "$needle"; then ok "$desc"; else bad "${desc}（got: ${out:0:120}）"; fi
 }
 
 cleanup() {
@@ -38,9 +41,9 @@ say "== 构建 =="
 
 say "== 启动 server + 2 agents =="
 mkdir -p "$WORK/sd" "$WORK/a1/services" "$WORK/a2/services" "$WORK/apps1" "$WORK/apps2"
-printf 'listen_addr: 127.0.0.1:%s\ntoken: e2etok\ndial_agents: [127.0.0.1:17720]\n' "$PORT" > "$WORK/sd/server.yaml"
-printf 'listen_addr: 127.0.0.1:17717\nserver_url: ws://127.0.0.1:%s\ntoken: e2etok\nnode_name: e2e-n1\n' "$PORT" > "$WORK/a1/agent.yaml"
-printf 'listen_addr: 127.0.0.1:17718\ncontrol_listen: 127.0.0.1:17720\ncontrol_allow: [127.0.0.1]\ntoken: e2etok\nnode_name: e2e-n2\n' > "$WORK/a2/agent.yaml"
+printf 'listen_addr: 127.0.0.1:%s\nbase_path: /jarpilot\ntoken: e2etok\nui_password: e2e-admin-password-123\ndial_agents: [127.0.0.1:17720]\n' "$PORT" > "$WORK/sd/server.yaml"
+printf 'listen_addr: 127.0.0.1:17717\nserver_url: ws://127.0.0.1:%s/jarpilot\ntoken: e2etok\nnode_name: e2e-n1\n' "$PORT" > "$WORK/a1/agent.yaml"
+printf 'listen_addr: 127.0.0.1:17718\ncontrol_listen: 127.0.0.1:17720\ncontrol_allow: [127.0.0.1]\nrelay_allow: [127.0.0.1:17721]\ntoken: e2etok\nnode_name: e2e-n2\n' > "$WORK/a2/agent.yaml"
 # 可选：同时验证正向 TLS（需要 openssl），文件仍复用同一控制连接。
 if [ "${E2E_TLS:-0}" = "1" ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/tls.key" -out "$WORK/tls.crt" \
@@ -52,7 +55,7 @@ for i in 1 2; do
   cat > "$WORK/a$i/services/app.yaml" <<EOF
 name: app
 jar: $WORK/apps$i/app.jar
-exec: ["/bin/sh", "-c", "cat $WORK/apps$i/app.jar; sleep 300"]
+exec: ["/bin/sh", "-c", "env | grep '^JARPILOT_E2E_ENV='; cat $WORK/apps$i/app.jar; sleep 300"]
 auto_start: false
 restart:
   enabled: true
@@ -72,11 +75,124 @@ done
 
 say "== 断言 =="
 expect_contains "两个节点在线" '"online":true.*"online":true' sh -c "curl -s $BASE/api/nodes | tr -d '\n'"
+expect_contains "带 /jarpilot 前缀访问控制台 API" '"online":true' curl -s "$BASE/jarpilot/api/nodes"
 
 N1=$(curl -s "$BASE/api/nodes" | python3 -c "import json,sys;ns=json.load(sys.stdin);print([n['id'] for n in ns if n['name']=='e2e-n1'][0])")
 N2=$(curl -s "$BASE/api/nodes" | python3 -c "import json,sys;ns=json.load(sys.stdin);print([n['id'] for n in ns if n['name']=='e2e-n2'][0])")
 B1="$BASE/api/nodes/$N1/services/app"
 B2="$BASE/api/nodes/$N2/services/app"
+expect_contains "正向与反向 Agent 支持机器环境变量" '"machine_env":true.*"machine_env":true' sh -c "curl -s $BASE/api/nodes | tr -d '\n'"
+expect_contains "反向 Agent 可离线读取系统时间与时区" '"utc_ms":.*"time_zone":' curl -s "$BASE/api/nodes/$N1/system-time"
+expect_contains "正向 Agent 可离线读取系统时间与时区" '"utc_ms":.*"time_zone":' curl -s "$BASE/api/nodes/$N2/system-time"
+ENV_REV1=$(curl -s "$BASE/api/nodes/$N1/machine-env" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
+ENV_REV2=$(curl -s "$BASE/api/nodes/$N2/machine-env" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
+expect_contains "设置反向 Agent 机器环境变量" '"revision"' curl -s -X PUT "$BASE/api/nodes/$N1/machine-env" -d "{\"values\":{\"JARPILOT_E2E_ENV\":\"from-node-1\"},\"expected\":\"$ENV_REV1\"}"
+expect_contains "设置正向 Agent 机器环境变量" '"revision"' curl -s -X PUT "$BASE/api/nodes/$N2/machine-env" -d "{\"values\":{\"JARPILOT_E2E_ENV\":\"from-node-2\"},\"expected\":\"$ENV_REV2\"}"
+
+# Nacos official-package shape: both reverse and forward agents install an
+# isolated managed service without starting the fixture's placeholder JAR.
+python3 - "$WORK/nacos-server.zip" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+    archive.writestr('nacos/target/nacos-server.jar', b'fixture jar')
+    archive.writestr('nacos/bin/startup.sh', 'export MODE="cluster"\n')
+    archive.writestr('nacos/conf/application.properties', 'server.port=8848\n')
+    archive.writestr('nacos/conf/nacos-logback.xml', '<xml/>')
+EOF
+expect_contains "反向节点离线部署 Nacos 2.x" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N1/nacos" -F 'name=nacos-v2' -F 'major=2' -F 'port=17748' -F 'memory_mb=512' -F "file=@$WORK/nacos-server.zip"
+expect_contains "正向节点离线部署 Nacos 3.x" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N2/nacos" -F 'name=nacos-v3' -F 'major=3' -F 'port=17748' -F 'memory_mb=512' -F "file=@$WORK/nacos-server.zip"
+expect_contains "Nacos 注册为受管服务" '"kind":"nacos"' curl -s "$BASE/api/nodes/$N1/services/nacos-v2"
+check "Nacos 3.x 自动生成鉴权密钥" python3 - "$WORK/a2/apps/nacos-v3/nacos/conf/application.properties" <<'EOF'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+assert 'nacos.plugin.auth.nacos.token.secret.key=' in text
+assert 'nacos.core.auth.server.identity.value=' in text
+EOF
+
+# A local mock Nacos API verifies both authenticated API dialects through the
+# real reverse-WebSocket and forward-TCP JarPilot control paths.
+cat > "$WORK/nacos_api.py" <<'PY'
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit, parse_qs
+import json
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_): pass
+    def answer(self, data):
+        payload = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+    def serve_api(self):
+        parsed = urlsplit(self.path)
+        if parsed.path.endswith('/auth/login') or parsed.path.endswith('/auth/user/login'):
+            self.answer({'accessToken':'mock-token'})
+            return
+        if parsed.path.startswith('/nacos/v3/'):
+            assert self.headers.get('Authorization') == 'Bearer mock-token'
+        else:
+            assert parse_qs(parsed.query).get('accessToken') == ['mock-token']
+        if parsed.path.endswith('/namespace/list'):
+            self.answer({'code':0,'data':[{'namespace':'public','namespaceShowName':'public','configCount':1}]})
+        elif parsed.path.endswith('/cs/config/list') or parsed.path == '/nacos/v1/cs/configs':
+            page = {'totalCount':1,'pageNumber':1,'pageItems':[{'dataId':'app.yml','groupName':'DEFAULT_GROUP','type':'yaml'}]}
+            self.answer({'code':0,'data':page} if parsed.path.startswith('/nacos/v3/') else page)
+        elif parsed.path.endswith('/cs/config') and self.command == 'GET':
+            self.answer({'code':0,'data':{'content':'a: 1','type':'yaml'}})
+        else:
+            self.answer({'code':0,'data':True})
+    do_GET = serve_api
+    do_POST = serve_api
+    do_PUT = serve_api
+    do_DELETE = serve_api
+HTTPServer(('127.0.0.1',17748),Handler).serve_forever()
+PY
+python3 "$WORK/nacos_api.py" > "$WORK/nacos_api.log" 2>&1 &
+for i in $(seq 1 20); do
+  curl -s -X POST "http://127.0.0.1:17748/nacos/v3/auth/user/login" -d 'username=nacos&password=secret' >/dev/null 2>&1 && break
+  sleep 1
+done
+expect_contains "Nacos 2.x 鉴权后读取命名空间" '"id":"public"' curl -s -X POST "$BASE/api/nodes/$N1/services/nacos-v2/nacos" -d '{"op":"namespaces","major":2,"port":17748,"username":"nacos","password":"secret"}'
+expect_contains "Nacos 3.x 鉴权后读取配置列表" '"data_id":"app.yml"' curl -s -X POST "$BASE/api/nodes/$N2/services/nacos-v3/nacos" -d '{"op":"configs","major":3,"port":17748,"username":"nacos","password":"secret","namespace_id":"public","page_no":1,"page_size":50}'
+expect_contains "Nacos 3.x 发布配置" '"result":"ok"' curl -s -X POST "$BASE/api/nodes/$N2/services/nacos-v3/nacos" -d '{"op":"config_publish","major":3,"port":17748,"username":"nacos","password":"secret","namespace_id":"public","group":"DEFAULT_GROUP","data_id":"app.yml","content":"a: 2","config_type":"yaml"}'
+
+printf '#!/bin/sh\nwhile :; do sleep 1; done\n' > "$WORK/fake-service-bin"
+expect_contains "反向节点部署 Redis 缓存服务" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N1/binary-service" -F 'name=cache-e2e' -F 'kind=redis' -F 'bind=127.0.0.1' -F 'port=6379' -F "file=@$WORK/fake-service-bin"
+expect_contains "正向节点部署 MinIO 文件服务" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N2/binary-service" -F 'name=minio-e2e' -F 'kind=minio' -F 'bind=127.0.0.1' -F 'port=9000' -F 'console_port=9001' -F "file=@$WORK/fake-service-bin"
+expect_contains "反向节点部署 RustFS 文件服务" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N1/binary-service" -F 'name=rustfs-e2e' -F 'kind=rustfs' -F 'bind=127.0.0.1' -F 'port=9002' -F 'console_port=9003' -F "file=@$WORK/fake-service-bin"
+expect_contains "文件服务已注册并保留类型" '"kind":"rustfs"' curl -s "$BASE/api/nodes/$N1/services/rustfs-e2e"
+
+# JAR/JDK preflight reads class-file headers before a service is registered.
+mkdir -p "$WORK/jdk11/bin"
+printf '#!/bin/sh\necho "openjdk version \\"11.0.2\\"" >&2\n' > "$WORK/jdk11/bin/java"
+chmod +x "$WORK/jdk11/bin/java"
+python3 - "$WORK/apps1/java17.jar" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as jar:
+    jar.writestr('org/springframework/boot/loader/launch/JarLauncher.class', b'\xca\xfe\xba\xbe\0\0\0\x3d')
+EOF
+expect_contains "JAR/JDK 预检识别 Java 17 与 Java 11 不兼容" '"compatible":false' curl -s -X POST "$BASE/api/nodes/$N1/jar-preflight" -d "{\"name\":\"probe\",\"jar\":\"$WORK/apps1/java17.jar\",\"java_home\":\"$WORK/jdk11\"}"
+
+if python3 - "$BASE" "$N1" "$N2" <<'EOF'
+import base64, json, os, sys, time, urllib.request
+base, first, second = sys.argv[1:]
+auth = base64.b64encode(os.environ['JARPILOT_E2E_USERPASS'].encode()).decode()
+for _ in range(40):
+    request = urllib.request.Request(base + '/api/nodes', headers={'Authorization': 'Basic ' + auth})
+    with urllib.request.urlopen(request, timeout=3) as response:
+        nodes = {node['id']: node for node in json.load(response)}
+    if all(nodes.get(node_id, {}).get('latency_probe') and nodes[node_id].get('latency_ms', 0) > 0 for node_id in (first, second)):
+        break
+    time.sleep(.1)
+else:
+    sys.exit('latency missing for reverse or forward node')
+EOF
+then
+  ok "正向与反向节点均显示控制连接延迟"
+else
+  bad "正向与反向节点连接延迟"
+fi
 
 # 正向节点没有 server_url；文件大于两个分块，只能使用现有 TCP 连接完成。
 python3 -c 'import sys; sys.stdout.buffer.write(bytes(range(256))*4096)' > "$WORK/large.bin"
@@ -87,6 +203,13 @@ expect_contains "启动服务" '"result":"ok"' curl -s -X POST "$B1/start"
 sleep 1
 expect_contains "服务 running" '"state":"running"' curl -s "$BASE/api/nodes/$N1/services"
 expect_contains "读取日志" 'V1-node1' curl -s "$B1/logs?lines=5"
+expect_contains "反向 Agent 机器环境变量进入受管服务" 'JARPILOT_E2E_ENV=from-node-1' curl -s "$B1/logs?lines=10"
+
+if python3 scripts/test-dependency-e2e.py "$BASE" "$N1"; then
+  ok "服务启动依赖：先启动 B，再启动 A，B 已运行时不重启"
+else
+  bad "服务启动依赖联调"
+fi
 
 # 崩溃拉起
 PID=$(curl -s "$BASE/api/nodes/$N1/services" | python3 -c "import json,sys;print([s.get('pid',0) for s in json.load(sys.stdin) if s['name']=='app'][0])")
@@ -97,6 +220,13 @@ expect_contains "崩溃自动拉起" '"restarts":1' curl -s "$BASE/api/nodes/$N1
 expect_contains "写配置文件" '"result":"ok"' curl -s -X POST "$B1/files/write" -d '{"path":"app.yml","content":"k: v"}'
 expect_contains "读配置文件" 'k: v' curl -s -X POST "$B1/files/read" -d '{"path":"app.yml"}'
 expect_contains "路径穿越被拒" '错误\|非法\|error' curl -s -X POST "$B1/files/read" -d '{"path":"../agent.yaml"}'
+expect_contains "反向节点创建服务文件夹" '"result":"ok"' curl -s -X POST "$B1/files/mkdir" -d '{"path":"configs"}'
+expect_contains "反向节点移动配置文件" '"path":"configs/app.yml"' curl -s -X POST "$B1/files/move" -d '{"path":"app.yml","destination":"configs"}'
+expect_contains "子目录文件可读取" 'k: v' curl -s -X POST "$B1/files/read" -d '{"path":"configs/app.yml"}'
+expect_contains "移回服务根目录" '"path":"app.yml"' curl -s -X POST "$B1/files/move" -d '{"path":"configs/app.yml","destination":""}'
+expect_contains "正向节点创建服务文件夹" '"result":"ok"' curl -s -X POST "$B2/files/mkdir" -d '{"path":"archive"}'
+expect_contains "正向节点移动文件" '"path":"archive/large.bin"' curl -s -X POST "$B2/files/move" -d '{"path":"large.bin","destination":"archive"}'
+check "正向节点移动后字节不变" cmp "$WORK/large.bin" "$WORK/apps2/archive/large.bin"
 
 # 批量 jar 分发到两台
 echo "V2-batch" > "$WORK/new.jar"
@@ -104,6 +234,7 @@ expect_contains "批量部署两台成功" '"ok":true.*"ok":true' sh -c "curl -s
 sleep 1
 expect_contains "节点1新版生效" 'V2-batch' cat "$WORK/apps1/app.jar"
 expect_contains "节点2新版生效" 'V2-batch' cat "$WORK/apps2/app.jar"
+expect_contains "正向 Agent 机器环境变量进入受管服务" 'JARPILOT_E2E_ENV=from-node-2' curl -s "$B2/logs?lines=10"
 expect_contains "历史版本产生" '"file":' curl -s "$B1/backups"
 expect_contains "回滚成功" '"restored"' curl -s -X POST "$B1/rollback" -d '{}'
 
@@ -125,7 +256,7 @@ expect_contains "正向 TCP zip 解压到前端目录" '"extracted":2' curl -s -
 expect_contains "前端文件列表" 'assets/a.js' curl -s "$B2/files?scope=web:0"
 
 if python3 scripts/test-web-backup-e2e.py "$BASE" "$N1" "$N2" "$WORK"; then
-  ok "前后端备份：双向连接、自动压缩、单条删除、凭据撤销、业务文件及PID保留"
+  ok "前后端备份与回滚：双向连接、整目录恢复、单条删除、凭据撤销、业务文件及PID保留"
 else
   bad "前端自动压缩备份联调"
 fi
@@ -142,15 +273,61 @@ else
   bad "反向代理配置目录树联调"
 fi
 
+if python3 scripts/test-remote-web-e2e.py "$BASE" "$N1" "$N2" "$WORK"; then
+  ok "跨机前端：A 服务关联 B 目录、备份/下载与解除关联后保留文件"
+else
+  bad "跨机前端目录联调"
+fi
+
+if command -v mysqld >/dev/null && command -v mysql >/dev/null && command -v redis-server >/dev/null && command -v redis-cli >/dev/null; then
+  if python3 scripts/test-db-data-e2e.py "$BASE" "$N1" "$N2" "$WORK"; then
+    ok "数据库可视化：真实 MySQL/Redis、双向连接、增删改查、精度/NULL、过期时间与并发保护"
+  else
+    bad "数据库可视化 MySQL/Redis 联调"
+  fi
+else
+  say "  - 跳过数据库可视化联调（需要 mysqld/mysql/redis-server/redis-cli）"
+fi
+
+# No DM server is required here: verify the Agent accepts a Dameng connection
+# and invokes the embedded driver rather than rejecting the database type.
+expect_contains "达梦连接已登记" '"result":"ok"' curl -s -X POST "$BASE/api/nodes/$N1/db" -d '{"name":"dameng-e2e","type":"dm","host":"127.0.0.1","port":1,"user":"APP","db_name":"BUSINESS"}'
+expect_contains "达梦连接出现在列表" '"type":"dm"' curl -s "$BASE/api/nodes/$N1/db"
+expect_contains "达梦驱动已尝试连接" '"ok":false' curl -s -X POST "$BASE/api/nodes/$N1/db/dameng-e2e/ping" -d '{}'
+
+SPEC=$(curl -s "$B2" | python3 -c "import json,sys; s=json.load(sys.stdin)['spec']; s['web_dir_notes']={s['web_dirs'][0]:'site-main'}; print(json.dumps(s))")
+curl -s -X PUT "$B2" -d "$SPEC" > /dev/null
+expect_contains "前端目录备注出现在节点状态" 'site-main' curl -s "$BASE/api/nodes"
+expect_contains "前端目录重命名并同步服务配置" 'webroot-renamed' curl -s -X POST "$B2/webdir/rename" -d '{"scope":"web:0","new_name":"webroot-renamed"}'
+expect_contains "重命名后节点目录显示新名称" 'webroot-renamed' curl -s "$BASE/api/nodes"
+expect_contains "重命名后前端目录备注仍在" 'site-main' curl -s "$BASE/api/nodes"
+expect_contains "重命名后前端文件仍可读取" 'index.html' curl -s "$B2/files?scope=web:0"
+
 # JDK 安装/删除
 python3 - "$WORK" <<'EOF'
 import sys,zipfile,os
 w=sys.argv[1]
 with zipfile.ZipFile(os.path.join(w,'jdk.zip'),'w') as f:
     f.writestr('jdk-x/bin/java','#!/bin/sh\necho j')
+    keytool = zipfile.ZipInfo('jdk-x/bin/keytool')
+    keytool.external_attr = 0o100755 << 16
+    f.writestr(keytool, '#!/bin/sh\nread password\n[ "$password" = changeit ] || exit 7\nfor last; do :; done\nprintf imported >> "$last"\n')
+    f.writestr('jdk-x/lib/security/cacerts', 'original')
 EOF
 expect_contains "正向 TCP JDK 安装" '"has_java":true' curl -s -F "name=jdkE" -F "file=@$WORK/jdk.zip" "$BASE/api/nodes/$N2/jdks"
 expect_contains "JDK 列表" '"jdkE"' curl -s "$BASE/api/nodes/$N2/jdks"
+if command -v openssl >/dev/null 2>&1; then
+  if openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/e2e-cert.key" -out "$WORK/e2e-cert.crt" -days 1 -subj '/CN=jarpilot-e2e' >/dev/null 2>&1; then
+    expect_contains "正向 TCP JDK CRT 导入" '"alias":"e2e-ca"' curl -s -F 'alias=e2e-ca' -F "file=@$WORK/e2e-cert.crt" "$BASE/api/nodes/$N2/jdks/jdkE/certs"
+    expect_contains "JDK 列表显示手动导入证书" '"imported_certs":\[{"alias":"e2e-ca"' curl -s "$BASE/api/nodes/$N2/jdks"
+    check "JDK 原信任库已备份且 CRT 已导入" python3 - "$WORK/a2/jdk/jdkE/lib/security" <<'EOF'
+import pathlib,sys
+root=pathlib.Path(sys.argv[1])
+assert (root/'cacerts').read_bytes()==b'originalimported'
+assert any(p.read_bytes()==b'original' for p in root.glob('.jarpilot-cacerts-*.bak'))
+EOF
+  fi
+fi
 expect_contains "JDK 删除" '"result":"ok"' curl -s -X DELETE "$BASE/api/nodes/$N2/jdks/jdkE"
 
 # 配置导出
@@ -182,6 +359,37 @@ expect_contains "保留本次清空审计记录" '"path":"/api/audit/clear"' cur
 
 # 停止
 expect_contains "停止服务" '"result":"ok"' curl -s -X POST "$B1/stop"
+
+# A third Agent exposes only path-based WebSocket control; test direct and
+# jump-host dialing over the same HTTP-style path without a raw TCP listener.
+mkdir -p "$WORK/a3"
+printf 'listen_addr: 127.0.0.1:17719\ncontrol_ws_listen: 127.0.0.1:17721\ncontrol_ws_path: /jarpilot\ntoken: e2etok\nnode_name: e2e-ws\n' > "$WORK/a3/agent.yaml"
+if [ "${E2E_TLS:-0}" = "1" ]; then
+  printf 'control_tls_cert_file: %s/tls.crt\ncontrol_tls_key_file: %s/tls.key\n' "$WORK" "$WORK" >> "$WORK/a3/agent.yaml"
+fi
+"$WORK/agent" run --data-dir "$WORK/a3" > "$WORK/a3.log" 2>&1 &
+expect_contains "正向路径 WebSocket 拨号已保存" '"result":"ok"' curl -s -X POST "$BASE/api/dial" -d '{"endpoint":"127.0.0.1:17721/jarpilot"}'
+N3=""
+for i in $(seq 1 30); do
+  N3=$(curl -s "$BASE/api/nodes" | python3 -c 'import json,sys; print(next((n["id"] for n in json.load(sys.stdin) if n["name"]=="e2e-ws" and n["online"]), ""))' 2>/dev/null)
+  [ -n "$N3" ] && break
+  sleep 1
+done
+check "正向路径 WebSocket 节点上线" test -n "$N3"
+curl -s -X POST "$BASE/api/dial/remove" -d '{"endpoint":"127.0.0.1:17721/jarpilot"}' > /dev/null
+for i in $(seq 1 10); do
+  online=$(curl -s "$BASE/api/nodes" | python3 -c 'import json,sys; print(any(n["name"]=="e2e-ws" and n["online"] for n in json.load(sys.stdin)))' 2>/dev/null)
+  [ "$online" = "False" ] && break
+  sleep 1
+done
+expect_contains "跳板路径拨号已保存" '"result":"ok"' curl -s -X POST "$BASE/api/dial" -d "{\"endpoint\":\"via://$N2/127.0.0.1:17721/jarpilot\"}"
+online="False"
+for i in $(seq 1 30); do
+  online=$(curl -s "$BASE/api/nodes" | python3 -c 'import json,sys; print(any(n["name"]=="e2e-ws" and n["online"] for n in json.load(sys.stdin)))' 2>/dev/null)
+  [ "$online" = "True" ] && break
+  sleep 1
+done
+check "跳板 via://IP:端口/路径 WebSocket 节点上线" test "$online" = "True"
 
 say ""
 say "== 结果: PASS=$PASS FAIL=$FAIL =="

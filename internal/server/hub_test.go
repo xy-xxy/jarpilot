@@ -50,7 +50,7 @@ func TestHubOriginPolicy(t *testing.T) {
 
 func TestProgramAgentWebSocketOriginAndToken(t *testing.T) {
 	p := NewProgram(t.TempDir())
-	config := "token: tok\nallowed_origins: [https://console.example.com]\n"
+	config := "listen_addr: 127.0.0.1:7700\ntoken: tok\nui_password: a-long-admin-password\nallowed_origins: [https://console.example.com]\n"
 	if err := os.WriteFile(p.paths.Config(), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

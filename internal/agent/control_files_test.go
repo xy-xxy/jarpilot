@@ -261,6 +261,8 @@ func TestControlFileDownloaderReachesEveryUploadAction(t *testing.T) {
 		{"nginx archive", proto.ActionNginxPutFile, proto.PutFilePayload{Extract: true}},
 		{"nginx subdirectory archive", proto.ActionNginxPutFile, proto.PutFilePayload{Path: "nested", Extract: true}},
 		{"jdk", proto.ActionJdkInstall, proto.JdkInstallPayload{Name: "jdk-test", Format: "zip"}},
+		{"nacos", proto.ActionNacosInstall, proto.NacosInstallPayload{Name: "nacos-test", Major: 2, Format: "zip", Port: 8848, MemoryMB: 512}},
+		{"binary service", proto.ActionBinaryServiceInstall, proto.BinaryServiceInstallPayload{Name: "redis-test", Kind: "redis", Bind: "127.0.0.1", Port: 6379, Size: 123}},
 		{"agent", proto.ActionAgentUpdate, proto.PutFilePayload{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -317,8 +319,8 @@ func TestTCPSessionFileTransferWithoutHTTP(t *testing.T) {
 	if err := reader.Decode(&registration); err != nil {
 		t.Fatal(err)
 	}
-	if registration.Node == nil || !registration.Node.ControlFiles {
-		t.Fatal("file capability not advertised")
+	if registration.Node == nil || !registration.Node.ControlFiles || !registration.Node.ServiceConsole || !registration.Node.MachineEnv {
+		t.Fatal("forward TCP capabilities not advertised")
 	}
 	if err := reader.Decode(&status); err != nil || status.Type != proto.TypeStatus {
 		t.Fatalf("initial status: %v", err)

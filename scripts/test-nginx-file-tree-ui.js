@@ -9,19 +9,19 @@ if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executabl
 
 const setup = `<script>
 const proxyConfig = root => ({ type: 'nginx', bin: '/usr/sbin/nginx', prefix: '/usr/share/nginx', conf_dir: root, conf_file: '' });
-window.ngTest = { calls: [], uploads: [], pendingUploads: [], pendingTrees: [], pendingReads: [], pendingWrites: [], choices: [], prompts: [], confirm: true,
+window.ngTest = { calls: [], uploads: [], downloads: [], pendingUploads: [], pendingTrees: [], pendingReads: [], pendingWrites: [], choices: [], prompts: [], renamePrompts: [], promptAnswer: null, confirm: true,
   holdTree: null, holdRead: false, holdWrite: false, holdUpload: false, testOK: true, rootOverride: null, deleted: new Set(),
   configs: { n1: proxyConfig('/etc/nginx'), n2: proxyConfig('/srv/proxy'), old: proxyConfig('/legacy/conf') },
-  nodes: ['n1', 'n2', 'old'].map(id => ({ id, name: id === 'n1' ? 'First node' : id === 'n2' ? 'Second node' : 'Old Agent', online: true, os: 'linux', arch: 'amd64', version: '0.21.0', preserve_upgrade: true, services: [] })) };
+  nodes: ['n1', 'n2', 'old'].map(id => ({ id, name: id === 'n1' ? 'First node' : id === 'n2' ? 'Second node' : 'Old Agent', online: true, os: 'linux', arch: 'amd64', version: '0.21.0', preserve_upgrade: true, file_download: id !== 'old', nginx_dir_manage: id !== 'old', nginx_file_rename: id !== 'old', services: [] })) };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
-const file = name => ({ name, editable: true, size: 12, mod_time: '2026-10-12 09:00:00' });
+const file = name => ({ name, editable: true, is_regular: true, size: 12, mod_time: '2026-10-12 09:00:00' });
 const dir = name => ({ name, is_dir: true });
 const hostile = "quote' <img src=x onerror=window.ngInjected=1>.conf";
 const treeData = (node, path, offset) => {
   const root = ngTest.rootOverride || ngTest.configs[node].conf_dir;
   if (node === 'old') return { conf_dir: root, files: [file('legacy/deep/site.conf'), file('legacy.conf')] };
   let files = [];
-  if (!path) files = [dir('conf.d'), dir('empty'), dir('many'), { name: 'linked', is_dir: true, is_link: true }, file('nginx.conf'), file(hostile)];
+  if (!path) files = [dir('conf.d'), dir('empty'), dir('many'), { name: 'linked', is_dir: true, is_link: true }, file('nginx.conf'), { ...file('large.bin'), editable: false }, file(hostile)];
   if (path === 'conf.d') files = [dir('conf.d/deep'), file('conf.d/site.conf')];
   if (path === 'conf.d/deep') files = [dir('conf.d/deep/level')];
   if (path === 'conf.d/deep/level') files = [file('conf.d/deep/level/deep.conf')];
@@ -29,6 +29,7 @@ const treeData = (node, path, offset) => {
   return { tree: true, dir: root, conf_dir: root, path, files: files.filter(item => !ngTest.deleted.has(node + ':' + item.name)), limited: path === 'many' && offset === 0, next_offset: path === 'many' && offset === 0 ? 1000 : 0, offset, limit: 1000 };
 };
 window.confirm = text => { ngTest.prompts.push(text); return ngTest.confirm; };
+window.prompt = (text, value) => { ngTest.renamePrompts.push({ text, value }); return ngTest.promptAnswer; };
 window.fetch = async (url, options = {}) => {
   const method = options.method || 'GET', body = options.body ? JSON.parse(options.body) : undefined, request = { url, method, body };
   ngTest.calls.push(request);
@@ -45,6 +46,7 @@ window.fetch = async (url, options = {}) => {
   const node = decodeURIComponent(match[1]), action = match[2] || '';
   if (!action && method === 'GET') return response({ configured: true, conf_ok: true, bin_ok: true, file_ok: true, config: { ...ngTest.configs[node] }, raw: { ...ngTest.configs[node] } });
   if (!action && method === 'PUT') { ngTest.configs[node] = { ...body }; return response({ config: { ...body } }); }
+  if (action === 'discover') return response({ processes: node === 'old' ? [] : [{ pid: 123, bin: '/opt/nginx/sbin/nginx', prefix: '/opt/nginx', conf_dir: '/opt/nginx/conf', conf_file: '/opt/nginx/conf/custom.conf' }] });
   if (action === 'files') {
     const path = parsed.searchParams.get('path') || '', offset = Number(parsed.searchParams.get('offset') || 0), data = treeData(node, path, offset);
     if (ngTest.holdTree === path) return new Promise(resolve => ngTest.pendingTrees.push({ ...request, node, path, data, resolve }));
@@ -59,10 +61,14 @@ window.fetch = async (url, options = {}) => {
     return response({ result: 'saved' });
   }
   if (action === 'delete') { ngTest.deleted.add(node + ':' + body.path); return response({ result: 'deleted' }); }
+  if (action === 'rename-file') return response({ result: 'ok', path: body.path.split('/').slice(0, -1).concat(body.new_name).join('/') });
+  if (action === 'rename-dir') return response({ result: 'ok', path: body.path.split('/').slice(0, -1).concat(body.new_name).join('/') });
+  if (action === 'delete-dir') { ngTest.deleted.add(node + ':' + body.path); return response({ result: 'ok' }); }
   if (action === 'exec') return response({ ok: body.op === 'test' ? ngTest.testOK : true, command: 'nginx ' + body.op, output: body.op === 'test' && !ngTest.testOK ? 'invalid configuration' : 'OK' });
   throw new Error('Unexpected Nginx API: ' + method + ' ' + url);
 };
 localStorage.clear(); sessionStorage.clear();
+document.addEventListener('click', event => { const link = event.target.closest('a[download]'); if (link) { ngTest.downloads.push({ href: link.href, filename: link.download }); event.preventDefault(); } }, true);
 </script>`;
 
 const run = `<script>
@@ -81,13 +87,41 @@ const run = `<script>
   ['ngUpFiles', 'ngUpDir', 'ngBinFile', 'ngBinDir', 'agentUpFile'].forEach(id => { el(id).click = () => ngTest.choices.push(id); });
   uploadWithProgress = async (url, data) => { const upload = { url, data }; ngTest.uploads.push(upload); if (ngTest.holdUpload) return new Promise(resolve => ngTest.pendingUploads.push({ ...upload, resolve })); return { result: 'uploaded', extracted: 2 }; };
   await refresh(); await sleep(0); await open('n1');
-  assert(el('ngFileTreeBody') && button('toggle', 'conf.d') && !button('delete', 'conf.d') && !button('edit', 'linked') && !button('delete', 'linked') && !button('toggle', 'linked'), 'directory/link controls are unsafe or tree is missing');
+  const writesBeforeDiscovery = posts().length;
+  ngRender('setup'); await ngDiscoverRunning();
+  const discovered = document.querySelector('[data-ng-discovery="0"]');
+  assert(discovered && el('ngDiscoverResults').textContent.includes('PID 123'), 'running nginx was not offered');
+  discovered.click();
+  assert(el('ng_bin').value === '/opt/nginx/sbin/nginx' && el('ng_prefix').value === '/opt/nginx' && el('ng_conf_file').value === '/opt/nginx/conf/custom.conf', 'discovered nginx paths were not filled');
+  assert(posts().length === writesBeforeDiscovery, 'discovery saved configuration without confirmation');
+  ngRender('main');
+  assert(el('ngFileTreeBody') && button('toggle', 'conf.d') && button('upload', 'conf.d') && button('rename-dir', 'conf.d') && button('delete-dir', 'conf.d') && button('rename-file', 'nginx.conf') && button('rename-file', 'large.bin') && button('download', 'large.bin') && !button('edit', 'large.bin') && !button('download', 'conf.d') && !button('download', 'linked') && !button('rename-file', 'conf.d') && !button('rename-file', 'linked') && !button('upload', 'linked') && !button('rename-dir', 'linked') && !button('delete-dir', 'linked') && !button('delete', 'conf.d') && !button('edit', 'linked') && !button('delete', 'linked') && !button('toggle', 'linked'), 'directory/link controls are unsafe or tree is missing');
+  const treeStyle = action => getComputedStyle(button(action, action === 'rename-file' ? 'nginx.conf' : 'conf.d'));
+  assert(['upload', 'rename-dir', 'delete-dir'].every(action => treeStyle(action).borderTopWidth === '0px' && treeStyle(action).backgroundColor === 'rgba(0, 0, 0, 0)'), 'proxy tree actions still have button chrome');
+  assert(treeStyle('upload').color !== treeStyle('rename-dir').color && treeStyle('rename-dir').color !== treeStyle('delete-dir').color, 'proxy tree action colors are not distinct');
+  await clickTree('download', 'large.bin');
+  const download = new URL(ngTest.downloads.at(-1).href);
+  assert(download.pathname.endsWith('/api/nodes/n1/nginx/download') && download.searchParams.get('path') === 'large.bin' && ngTest.downloads.at(-1).filename === 'large.bin', 'proxy tree download lost full file path');
   assert(!window.ngInjected && !el('ngFileTreeBody').querySelector('img') && button('edit', hostile), 'filename was executed as markup or lost its literal path');
   const beforeDirectoryCalls = posts().length;
   await ngDelFile('conf.d'); await ngEdit('linked'); assert(posts().length === beforeDirectoryCalls, 'direct handlers operated on directory/link');
   await clickTree('toggle', 'empty'); assert([...document.querySelectorAll('[data-ng-file-path]')].find(item => item.dataset.ngFilePath === 'empty').textContent.includes('空目录'), 'empty directory is missing');
   for (const path of ['conf.d', 'conf.d/deep', 'conf.d/deep/level']) await clickTree('toggle', path);
   assert(button('edit', 'conf.d/deep/level/deep.conf'), 'deep configuration file cannot be reached');
+  el('ng_subdir').value = 'unrelated/input';
+  await clickTree('upload', 'conf.d/deep');
+  assert(ngTest.choices.at(-1) === 'ngUpFiles' && ngUploadSelections.files.sub === 'conf.d/deep', 'folder upload did not pin its directory');
+  picker('ngUpFiles', [new File(['new'], 'uploaded.conf')]);
+  await waitFor(() => !ngUploadActive, 'folder upload completion');
+  assert(ngTest.uploads.at(-1).data.get('path') === 'conf.d/deep/uploaded.conf' && ngTest.prompts.at(-1).includes('/etc/nginx/conf.d/deep'), 'folder upload used toolbar subdirectory instead of clicked folder');
+  const oldFolderUpload = button('upload', 'conf.d/deep');
+  await open('n2');
+  const chooserCount = ngTest.choices.length;
+  oldFolderUpload.click(); await sleep(0);
+  assert(ngTest.choices.length === chooserCount, 'detached folder upload retargeted another node');
+  ngTest.uploads.length = 0;
+  await open('n1');
+  for (const path of ['conf.d', 'conf.d/deep', 'conf.d/deep/level']) if (button('toggle', path)?.getAttribute('aria-expanded') === 'false') await clickTree('toggle', path);
   await clickTree('toggle', 'many');
   assert(button('more', 'many') && button('edit', 'many/1000.conf'), 'first 1000-item page is incomplete');
   await clickTree('more', 'many');
@@ -183,14 +217,31 @@ const run = `<script>
   await open('n2'); ngTest.holdUpload = false; program.resolve({ result: 'uploaded' }); await waitFor(() => !ngUploadActive, 'program upload completion');
   assert(ngTest.uploads.slice(2).length === 2 && ngTest.uploads.slice(2).every(item => item.url === '/api/nodes/n1/nginx/upload' && item.data.get('dest') === 'bin') && ngTest.uploads[3].data.get('path') === 'modules/module.so', 'program folder upload lost node/destination/relative path');
 
+  await open('n1');
+  ngTest.promptAnswer = 'renamed.conf';
+  await clickTree('rename-file', 'nginx.conf');
+  assert(posts().at(-1).url === '/api/nodes/n1/nginx/rename-file' && posts().at(-1).body.path === 'nginx.conf' && posts().at(-1).body.new_name === 'renamed.conf' && ngTest.renamePrompts.at(-1).value === 'nginx.conf', 'file rename lost source or new name');
+  assert(ngTest.prompts.at(-1).includes(ngTest.configs.n1.conf_dir + '/nginx.conf'), 'file rename confirmation omitted full path');
+  ngTest.promptAnswer = 'new-conf';
+  await clickTree('rename-dir', 'conf.d');
+  assert(posts().at(-1).url === '/api/nodes/n1/nginx/rename-dir' && posts().at(-1).body.path === 'conf.d' && posts().at(-1).body.new_name === 'new-conf' && ngTest.renamePrompts.at(-1).value === 'conf.d', 'folder rename lost source or new name');
+  assert(ngTest.prompts.at(-1).includes(ngTest.configs.n1.conf_dir + '/conf.d'), 'rename confirmation omitted folder path');
+  const beforeDelete = posts().length;
+  ngTest.confirm = false; await clickTree('delete-dir', 'empty');
+  assert(posts().length === beforeDelete, 'cancelled folder deletion reached Agent');
+  ngTest.confirm = true; await clickTree('delete-dir', 'empty');
+  assert(posts().at(-1).url === '/api/nodes/n1/nginx/delete-dir' && posts().at(-1).body.path === 'empty' && ngTest.prompts.at(-1).includes('所有文件'), 'folder deletion did not confirm recursive target');
+  assert(!button('delete-dir', 'empty'), 'deleted folder remained in tree');
+
   await open('old');
   assert(el('ngFileTreeBody').textContent.includes('旧 Agent') && el('ngBody').textContent.includes('/legacy/conf'), 'legacy flat response has no compatibility warning/root');
+  assert(!button('rename-dir', 'legacy') && !button('delete-dir', 'legacy') && !button('rename-file', 'legacy.conf') && !button('download', 'legacy.conf') && el('ngFileTreeBody').textContent.includes('更新该节点 Agent'), 'old Agent exposes unsupported file or folder operations');
   const legacyReads = ngTest.calls.filter(call => call.url.includes('/nginx/files')).length;
   await clickTree('toggle', 'legacy'); await clickTree('toggle', 'legacy/deep');
   assert(button('edit', 'legacy/deep/site.conf') && ngTest.calls.filter(call => call.url.includes('/nginx/files')).length === legacyReads, 'legacy list was not folded locally into a tree');
   el('ngTreeUpgradeAgent').click(); assert(ngTest.choices.at(-1) === 'agentUpFile', 'same-version legacy Agent has no upgrade entry');
   myRole = 'viewer'; ngRender('main'); before = posts().length;
-  assert(!document.querySelector('[data-ng-tree-action="edit"], [data-ng-tree-action="delete"]'), 'viewer has writable file controls');
+  assert(!document.querySelector('[data-ng-tree-action="edit"], [data-ng-tree-action="delete"], [data-ng-tree-action="upload"], [data-ng-tree-action="rename-dir"], [data-ng-tree-action="delete-dir"], [data-ng-tree-action="rename-file"], [data-ng-tree-action="download"]'), 'viewer has writable file or folder controls');
   await ngEdit('legacy.conf'); await ngDelFile('legacy.conf'); pickNgUp(false); await ngExec('reload'); ngRender('setup'); await ngSaveSetup();
   assert(posts().length === before, 'viewer handler bypass mutated/read config through forbidden POST');
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer);

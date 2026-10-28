@@ -12,15 +12,22 @@ if ! command -v "$GO" >/dev/null 2>&1; then
   fi
 fi
 
-VERSION=${VERSION:-0.22.0}
+VERSION=${VERSION:-0.54.0}
 LDFLAGS="-s -w -X jarpilot/internal/agent.Version=$VERSION"
 mkdir -p dist
 
 build() {
   local name=$1 goos=$2 goarch=$3 suffix=$4
   echo "building $name $goos/$goarch ..."
-  GOOS=$goos GOARCH=$goarch CGO_ENABLED=0 "$GO" build -trimpath \
-    -ldflags "$LDFLAGS" -o "dist/${name}-${goos}-${goarch}${suffix}" "./cmd/${name}"
+  if [ "$name" = jarpilot-agent ]; then
+    # Agent runs on every managed machine. Disabling inlining trims its
+    # executable while preserving the existing single-file feature set.
+    GOOS=$goos GOARCH=$goarch CGO_ENABLED=0 "$GO" build -trimpath -gcflags=all=-l \
+      -ldflags "$LDFLAGS" -o "dist/${name}-${goos}-${goarch}${suffix}" "./cmd/${name}"
+  else
+    GOOS=$goos GOARCH=$goarch CGO_ENABLED=0 "$GO" build -trimpath \
+      -ldflags "$LDFLAGS" -o "dist/${name}-${goos}-${goarch}${suffix}" "./cmd/${name}"
+  fi
 }
 
 for name in jarpilot-agent jarpilot-server; do

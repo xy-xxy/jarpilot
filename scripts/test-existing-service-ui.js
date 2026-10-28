@@ -8,8 +8,8 @@ if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executabl
 
 const setup = `<script>
 window.exTest = { calls: [], inspect: [], saves: [], uploads: [], prompts: [], confirm: true, nodeReads: 0,
-  nodes: [{ id: 'n1', name: 'Linux', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, services: [], existing_services: true, preserve_upgrade: true },
-    { id: 'n2', name: 'Windows', os: 'windows', arch: 'amd64', version: '0.21.0', online: true, services: [], existing_services: true, preserve_upgrade: true },
+  nodes: [{ id: 'n1', name: 'Linux', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, services: [], existing_services: true, start_dependencies: true, preserve_upgrade: true, jar_preflight: true },
+    { id: 'n2', name: 'Windows', os: 'windows', arch: 'amd64', version: '0.21.0', online: true, services: [], existing_services: true, preserve_upgrade: true, jar_preflight: true },
     { id: 'old', name: 'Old', os: 'linux', arch: 'amd64', version: '0.20.0', online: true, services: [] }] };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 window.confirm = text => { exTest.prompts.push(text); return exTest.confirm; };
@@ -20,6 +20,7 @@ window.fetch = async (url, options = {}) => {
   if (url === '/api/nodes') { exTest.nodeReads++; return response(exTest.nodes); }
   if (url === '/api/server/info') return response({ version: '0.22.0', sysinfo: {}, upgrade: { supported: false } });
   if (url === '/api/dial') return response({ endpoints: [] });
+  if (url.endsWith('/jar-preflight')) return response({ compatible: true, required_java: 17, selected_java: 17 });
   if (url.endsWith('/existing-service/inspect')) return new Promise(resolve => exTest.inspect.push({ url, body, resolve }));
   if (url.endsWith('/existing-service')) return new Promise(resolve => exTest.saves.push({ url, body, resolve }));
   if (url.endsWith('/nginx')) return response({ configured: false });
@@ -96,7 +97,7 @@ const run = `<script>
   await clickSave();
   feedback('JAR', 'jar');
   assert(exTest.saves.length === 0, 'registration without JAR was submitted');
-  input('name', 'existing-app'); input('label', 'draft label'); input('jar', '/apps/existing service.jar'); input('jvm', '-Dlabel=two words');
+  input('name', 'existing-app'); input('label', 'draft label'); input('jar', '/apps/existing service.jar'); input('depends', 'database'); input('jvm', '-Dlabel=two words');
   input('args', 'one argument\\n\\nthree');
   [...drawer.querySelectorAll('.d-head button')].find(button => button.textContent === '关闭').click();
   assert(!drawer.classList.contains('open'), 'existing-service drawer close button failed');
@@ -115,10 +116,11 @@ const run = `<script>
   assert(exTest.nodeReads > reads, 'five-second refresh did not run');
   assert(el('label') === field && field.value === 'draft label' && document.activeElement === field && field.selectionStart === 2, 'refresh lost input/focus');
   el('save').click(); el('save').click(); await sleep(0);
-  assert(exTest.saves.length === 1, 'duplicate save was sent');
+  assert(exTest.saves.length === 1, 'duplicate save was sent: count=' + exTest.saves.length + ' message=' + el('message').textContent);
   assert(el('save').disabled && el('save').textContent.includes('正在保存'), 'pending save has no busy feedback');
   let save = exTest.saves.pop();
   assert(save.body.pid === 0 && save.body.identity === '' && !save.body.spec.auto_start, 'registration tried to adopt/start');
+  assert(JSON.stringify(save.body.spec.depends_on) === JSON.stringify(['database']), 'existing-service dependency was not submitted');
   assert(save.body.spec.jvm_opts[0] === '-Dlabel=two words', 'JVM value split at spaces');
   assert(save.body.spec.args.length === 3 && save.body.spec.args[1] === '', 'argument lines/empty arg lost');
   save.resolve(response({ error: 'path missing' }, 400)); await sleep(0);
@@ -206,6 +208,8 @@ const run = `<script>
   assert(el('name').value === 'windows-app' && el('jar').value === '', 'old-node inspection populated new node');
   mode('process');
   await inspect(201, info(201, { jar: 'C:\\\\apps\\\\live.jar', workdir: '', args: [''], jvm_opts: [] }));
+  assert(el('name').value === 'windows-app' && el('workdir').value === 'C:\\\\apps', 'inspection replaced a custom name or failed to default the JAR directory');
+  input('workdir', '');
   await clickSave();
   assert(exTest.saves.length === 0 && el('message').textContent.includes('工作目录'), 'unknown Windows cwd was accepted');
   feedback('工作目录', 'workdir');
@@ -235,7 +239,7 @@ const run = `<script>
   renderMain();
   myRole = 'viewer';
   await clickSave();
-  assert(exTest.saves.length === 0 && /权限|管理/.test(document.getElementById('toast').textContent), 'save without permission silently returned or dispatched a request');
+  assert(exTest.saves.length === 0 && /权限|管理/.test(document.getElementById('toast').textContent), 'save without permission silently returned or dispatched a request: ' + document.getElementById('toast').textContent);
 
   renderMain();
   assert(!document.getElementById('existingServiceBtn') && !document.getElementById('existingForm'), 'viewer has existing-service controls');

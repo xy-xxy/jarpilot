@@ -81,7 +81,11 @@ func main() {
 				}
 				fmt.Printf("已注册系统服务 %s，数据目录: %s\n", server.ServerServiceName, dataDir)
 				fmt.Printf("监听地址: %s\nagent 接入令牌: %s\n", cfg.ListenAddr, cfg.Token)
-				fmt.Println("下一步: jarpilot-server start，然后浏览器打开 http://<本机IP>:7700")
+				if cfg.UIPassword != "" {
+					fmt.Printf("初始管理员密码: %s\n", cfg.UIPassword)
+				}
+				fmt.Println("请安全保存面板管理密码。非回环监听要求至少 16 位 ui_password；TLS 可选，明文 HTTP 仅建议用于可信内网。")
+				fmt.Println("本机反向代理方案请将 listen_addr 设为 127.0.0.1:7700，并在代理上启用 HTTPS。")
 				return nil
 			},
 		},
@@ -175,6 +179,52 @@ func main() {
 			},
 		},
 	)
+	var resetUIPassword bool
+	passwordCmd := &cobra.Command{
+		Use: "ui-password [用户名]", Short: "查看初始密码，或重置账号密码（敏感信息）", Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			paths := server.NewPaths(dataDir)
+			if err := paths.EnsureDirs(); err != nil {
+				return err
+			}
+			username := "admin"
+			if len(args) == 1 {
+				username = args[0]
+			}
+			if _, err := os.Stat(paths.UsersFile()); err == nil {
+				if !resetUIPassword {
+					return fmt.Errorf("账号密码已按哈希保存，无法查看；使用 ui-password --reset [用户名] 重置")
+				}
+				password, err := server.ResetAccountPassword(paths.UsersFile(), username)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("账号 %s 的新密码: %s\n请重启控制端，使新密码生效并清除旧登录会话。\n", username, password)
+				return nil
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			if username != "admin" {
+				return fmt.Errorf("初始化前只能查看管理员密码")
+			}
+			if resetUIPassword {
+				password, err := server.ResetLegacyUIPassword(paths.Config())
+				if err != nil {
+					return err
+				}
+				fmt.Println(password)
+				return nil
+			}
+			cfg, err := server.LoadOrInitConfig(paths.Config())
+			if err != nil {
+				return err
+			}
+			fmt.Println(cfg.UIPassword)
+			return nil
+		},
+	}
+	passwordCmd.Flags().BoolVar(&resetUIPassword, "reset", false, "生成新随机密码（运行中的服务需重启）")
+	root.AddCommand(passwordCmd)
 	var planPath string
 	finishUpgrade := &cobra.Command{
 		Use: "_finish-upgrade", Hidden: true, Args: cobra.NoArgs,

@@ -6,12 +6,12 @@ for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(file => fs.existsSync(file));
 if (!browser) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
 const setup = String.raw`<script>
-const file = name => ({ name, size: 16, editable: true, mod_time: '2026-10-12 12:00:00' });
+const file = name => ({ name, size: 16, editable: true, is_regular: true, mod_time: '2026-10-12 12:00:00' });
 const directory = name => ({ name, is_dir: true, size: 0 });
 const service = (name, dirs) => ({ name, jar: '/apps/' + name + '.jar', state: 'stopped', web_dirs: dirs, restarts: 0 });
-window.treeTest = { calls: [], reads: [], posts: [], pending: [], holdPath: null, holdRead: false, pendingRead: null, failPath: null, upgrades: 0, nodes: [
-  { id: 'n1', name: 'First', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, preserve_upgrade: true, services: [service('app', ['/web/site', '/web/second']), service('other', ['/web/other'])] },
-  { id: 'n2', name: 'Second', os: 'windows', arch: 'amd64', version: '0.21.0', online: true, preserve_upgrade: true, services: [service('app', ['C:/web'])] },
+window.treeTest = { calls: [], reads: [], posts: [], downloads: [], pending: [], holdPath: null, holdRead: false, pendingRead: null, failPath: null, upgrades: 0, nodes: [
+  { id: 'n1', name: 'First', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, preserve_upgrade: true, file_download: true, services: [service('app', ['/web/site', '/web/second']), service('other', ['/web/other'])] },
+  { id: 'n2', name: 'Second', os: 'windows', arch: 'amd64', version: '0.21.0', online: true, preserve_upgrade: true, file_download: true, services: [service('app', ['C:/web'])] },
   { id: 'old', name: 'Old', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, preserve_upgrade: true, services: [service('app', ['/old'])] }
 ] };
 const xssName = "quote'\"><img src=x onerror=window.treeXSS=1>.txt";
@@ -39,6 +39,7 @@ window.fetch = async (url, options = {}) => {
   if (url === '/api/node-groups') return response({ groups: [] });
   if (url === '/api/server/info') return response({ version: '0.21.0', sysinfo: {}, upgrade: { supported: false } });
   if (url === '/api/dial') return response({ endpoints: [] });
+  if (url.endsWith('/remote-web') && method === 'GET') return response({ links: [] });
   if (url.endsWith('/nginx')) return response({ configured: false });
   if (url.endsWith('/jdks')) return response({ jdks: [] });
   if (url.endsWith('/db')) return response({ conns: [] });
@@ -51,7 +52,7 @@ window.fetch = async (url, options = {}) => {
   }
   if (method === 'GET' && url.includes('/files')) {
     const parsed = new URL(url, 'https://test.invalid'), parts = parsed.pathname.split('/');
-    if (!parsed.searchParams.has('scope')) return response({ files: [] });
+    if (!parsed.searchParams.has('scope')) return response({ tree: true, path: '', files: [file('settings.yml')] });
     const node = parts[3], serviceName = parts[5], scope = parsed.searchParams.get('scope'), path = parsed.searchParams.get('path') || '', offset = Number(parsed.searchParams.get('offset') || 0);
     const request = { node, serviceName, scope, path, offset }; treeTest.reads.push(request);
     if (path === treeTest.failPath) return response({ error: 'directory unavailable' }, 500);
@@ -62,6 +63,7 @@ window.fetch = async (url, options = {}) => {
   throw new Error('Unexpected API: ' + method + ' ' + url);
 };
 localStorage.clear(); sessionStorage.clear();
+document.addEventListener('click', event => { const link = event.target.closest('a[download]'); if (link) { treeTest.downloads.push({ href: link.href, filename: link.download }); event.preventDefault(); } }, true);
 </script>`;
 const run = `<script>
 (async () => {
@@ -74,6 +76,8 @@ const run = `<script>
   const open = async (node, service = 'app') => { selNode(node); await sleep(0); await openUpdate(service); el('webTreeToggle').click(); await sleep(0); };
   const scope = async index => { el('webDirSelect').value = String(index); el('webDirSelect').dispatchEvent(new Event('change', { bubbles: true })); await sleep(0); };
   await refresh(); await sleep(0); await open('n1');
+  const styles = [control('assets', 'toggle'), document.querySelector('#serviceFileTreeBody [data-cfg-tree-action="download"]')].map(button => getComputedStyle(button));
+  assert(styles.every(style => style.borderTopWidth === '0px' && style.backgroundColor === 'rgba(0, 0, 0, 0)'), 'web or JAR tree button still has border/background');
   assert(control('assets') && control('empty') && !control("assets/quote'file.js", 'edit'), 'root did not start as direct collapsed directories');
   assert(treeTest.reads.every(read => !read.path), 'initial listing recursively scanned child directories');
   assert(!tree().querySelector('img') && !window.treeXSS && tree().textContent.includes(xssName), 'file names were interpreted as HTML');
@@ -81,6 +85,13 @@ const run = `<script>
   await click('empty'); assert(tree().textContent.includes('空目录'), 'empty directory vanished');
   await click('assets'); await click('assets/nested');
   assert(control("assets/quote'file.js", 'edit') && control('assets/nested/app.js', 'delete'), 'nested children lost full relative paths');
+  await click('assets/nested/app.js', 'download');
+  let download = new URL(treeTest.downloads.at(-1).href);
+  assert(download.pathname.endsWith('/api/nodes/n1/services/app/files/download') && download.searchParams.get('scope') === 'web:0' && download.searchParams.get('path') === 'assets/nested/app.js' && treeTest.downloads.at(-1).filename === 'app.js', 'web tree download lost target or filename');
+  const serviceDownload = document.querySelector('[data-cfg-tree-action="download"][data-cfg-tree-path="settings.yml"]');
+  assert(serviceDownload, 'JAR configuration tree download missing'); serviceDownload.click();
+  download = new URL(treeTest.downloads.at(-1).href);
+  assert(download.pathname.endsWith('/api/nodes/n1/services/app/files/download') && download.searchParams.get('scope') === null && download.searchParams.get('path') === 'settings.yml', 'JAR tree download used wrong scope or path');
   let deep = 'deep';
   for (let i = 0; i < 8; i++) { await click(deep); if (i < 7) deep += '/level'; }
   assert(control(deep + '/bottom.js', 'edit'), 'file below the old four-level limit vanished');

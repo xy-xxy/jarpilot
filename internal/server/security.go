@@ -109,7 +109,7 @@ func uploadRequest(r *http.Request) bool {
 	if !strings.HasPrefix(r.URL.Path, "/api/nodes/") || len(parts) < 2 || parts[0] == "" {
 		return false
 	}
-	return (len(parts) == 2 && (parts[1] == "agent" || parts[1] == "jdks")) ||
+	return (len(parts) == 2 && (parts[1] == "agent" || parts[1] == "jdks" || parts[1] == "nacos" || parts[1] == "binary-service")) ||
 		(len(parts) == 3 && parts[1] == "nginx" && parts[2] == "upload") ||
 		(len(parts) == 4 && parts[1] == "services" && (parts[3] == "jar" || parts[3] == "file"))
 }

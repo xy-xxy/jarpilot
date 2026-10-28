@@ -72,6 +72,13 @@ const run = `<script>
     source.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer })); await sleep(0);
   };
   await refresh(); await sleep(0); await clickNode('n1');
+  const actionLabels = name => [...rows().find(row => row.dataset.service === name).querySelectorAll('.svc-actions button')]
+    .map(button => button.textContent.trim()).filter(label => ['启动', '停止', '重启'].includes(label));
+  assert(JSON.stringify(actionLabels('alpha')) === JSON.stringify(['启动']) && JSON.stringify(actionLabels('gamma')) === JSON.stringify(['启动']), 'inactive services still show stop/restart');
+  for (const name of ['beta', 'delta', 'epsilon']) assert(JSON.stringify(actionLabels(name)) === JSON.stringify(['停止', '重启']), name + ' still shows start or hides active actions');
+  selectionAPI.nodes[0].services.find(service => service.name === 'alpha').state = 'running'; await refresh(); await sleep(0);
+  assert(JSON.stringify(actionLabels('alpha')) === JSON.stringify(['停止', '重启']), 'status change did not switch visible buttons');
+  selectionAPI.nodes[0].services.find(service => service.name === 'alpha').state = 'stopped'; await refresh(); await sleep(0);
   assert(el('svcSelectAll') && rows().length === 6 && document.querySelectorAll('#svcTbody input.svc-select').length === 6, 'managed service checkboxes are missing or include nginx');
   assert(document.querySelectorAll('#svcTbody tr').length > rows().length, 'nginx fixture did not render');
   expectChosen([], 'initial selection is not empty');

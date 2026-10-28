@@ -21,12 +21,14 @@ type Auditor struct {
 }
 
 type AuditEntry struct {
-	Time   string `json:"time"`
-	Role   string `json:"role"`
-	IP     string `json:"ip"`
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Status int    `json:"status"`
+	Time       string `json:"time"`
+	Role       string `json:"role"`
+	Username   string `json:"username,omitempty"`
+	IP         string `json:"ip"`
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	Status     int    `json:"status"`
+	DurationMs int64  `json:"duration_ms,omitempty"`
 }
 
 func NewAuditor(path string) *Auditor { return &Auditor{path: path} }
@@ -50,17 +52,27 @@ func (a *Auditor) Clear() error {
 }
 
 func (a *Auditor) Log(role string, r *http.Request, status int) {
+	a.LogUser(role, "", r, status)
+}
+
+func (a *Auditor) LogUser(role, username string, r *http.Request, status int) {
+	a.LogUserDuration(role, username, r, status, 0)
+}
+
+func (a *Auditor) LogUserDuration(role, username string, r *http.Request, status int, durationMs int64) {
 	ip := r.RemoteAddr
 	if h, _, err := net.SplitHostPort(ip); err == nil {
 		ip = h
 	}
 	e := AuditEntry{
-		Time:   time.Now().Format("2006-01-02 15:04:05"),
-		Role:   role,
-		IP:     ip,
-		Method: r.Method,
-		Path:   r.URL.Path,
-		Status: status,
+		Time:       time.Now().Format("2006-01-02 15:04:05"),
+		Role:       role,
+		Username:   username,
+		IP:         ip,
+		Method:     r.Method,
+		Path:       r.URL.Path,
+		Status:     status,
+		DurationMs: durationMs,
 	}
 	data, err := json.Marshal(e)
 	if err != nil {

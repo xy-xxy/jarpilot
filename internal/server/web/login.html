@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · JarPilot</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzI1NjNlYiIvPjxwYXRoIGQ9Ik0zLjQgMjAgTDIxIDEyIEwzLjQgNCBWMTAgTDE0LjUgMTIgTDMuNCAxNCBaIiBmaWxsPSIjZmZmIi8+PC9zdmc+">
+<script>
+(function () {
+  var choice = 'system';
+  try { choice = localStorage.getItem('jp_theme') || 'system'; } catch (e) {}
+  if (!['system', 'light', 'dark'].includes(choice)) choice = 'system';
+  var systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = choice === 'dark' || choice === 'system' && systemDark ? 'dark' : 'light';
+})();
+</script>
+<style>
+  :root { color-scheme: light; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    --bg:#f5f7fb; --panel:#ffffff; --text:#1f2430; --muted:#6b7280; --border:#e2e5ea;
+    --input:#ffffff; --glow:#dce9ff; --accent:#2563eb; --bad:#b91c1c; }
+  :root[data-theme="dark"] { color-scheme: dark;
+    --bg:#0b1220; --panel:#111b2d; --text:#e7edf7; --muted:#aab9cd; --border:#2b3b52;
+    --input:#101a2b; --glow:#1d365c; --accent:#81adff; --bad:#fb7185; }
+  * { box-sizing: border-box; }
+  body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 24px; color: var(--text); background: radial-gradient(circle at 20% 10%, var(--glow), transparent 38%), var(--bg); }
+  .card { width: min(100%, 400px); padding: 32px; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 20px 60px rgba(0, 0, 0, .12); }
+  .theme-control { display:flex; align-items:center; justify-content:flex-end; gap:7px; margin-bottom:16px; color:var(--muted); font-size:12px; }
+  .theme-control select { border:1px solid var(--border); border-radius:7px; background:var(--input); color:var(--text); padding:5px 7px; font:inherit; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; font-size: 21px; font-weight: 700; }
+  .brand svg { width: 34px; height: 34px; flex: none; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  .note { color: var(--muted); font-size: 13px; margin: 0 0 26px; line-height: 1.5; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 16px 0 7px; }
+  input { width: 100%; height: 42px; border: 1px solid var(--border); border-radius: 8px; padding: 0 12px; font: inherit; outline: none; color:var(--text); background:var(--input); }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,.18); }
+  button { width: 100%; height: 42px; margin-top: 24px; background: #2563eb; color: white; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  #message { min-height: 20px; margin-top: 14px; color: var(--bad); font-size: 13px; }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="theme-control"><label for="themeSel">主题</label><select id="themeSel" onchange="themeChanged()"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
+  <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="5" fill="#2563eb"/><path d="M3.4 20 21 12 3.4 4v6L14.5 12 3.4 14Z" fill="white"/></svg>JarPilot</div>
+  <h1>登录控制台</h1>
+  <p class="note">使用你的 JarPilot 账号登录。</p>
+  <form id="loginForm">
+    <label for="username">用户名</label>
+    <input id="username" name="username" autocomplete="username" required autofocus>
+    <label for="password">密码</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button id="submit" type="submit">登录</button>
+    <div id="message" role="alert" aria-live="polite"></div>
+  </form>
+</main>
+<script>
+const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function themeChoice() {
+  try { const choice = localStorage.getItem('jp_theme'); return ['light', 'dark'].includes(choice) ? choice : 'system'; }
+  catch (e) { return 'system'; }
+}
+function applyTheme(choice, save = false) {
+  if (!['system', 'light', 'dark'].includes(choice)) choice = 'system';
+  document.documentElement.dataset.theme = choice === 'dark' || choice === 'system' && themeMedia && themeMedia.matches ? 'dark' : 'light';
+  document.getElementById('themeSel').value = choice;
+  if (save) { try { localStorage.setItem('jp_theme', choice); } catch (e) {} }
+}
+function themeChanged() { applyTheme(document.getElementById('themeSel').value, true); }
+applyTheme(themeChoice());
+if (themeMedia) {
+  const onSystemTheme = () => { if (themeChoice() === 'system') applyTheme('system'); };
+  if (themeMedia.addEventListener) themeMedia.addEventListener('change', onSystemTheme);
+  else if (themeMedia.addListener) themeMedia.addListener(onSystemTheme);
+}
+window.addEventListener('storage', event => { if (event.key === 'jp_theme') applyTheme(themeChoice()); });
+document.getElementById('loginForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = document.getElementById('submit');
+  const message = document.getElementById('message');
+  button.disabled = true; message.textContent = '';
+  try {
+    const base = /^https?:$/.test(location.protocol) ? location.pathname.replace(/\/login\/?$/, '').replace(/\/$/, '') : '';
+    const response = await fetch(base + '/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin', body:JSON.stringify({username:document.getElementById('username').value.trim(), password:document.getElementById('password').value}) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '登录失败');
+    location.replace(base + '/');
+  } catch (error) {
+    message.textContent = error.message || '登录失败，请重试';
+    document.getElementById('password').value = '';
+    button.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

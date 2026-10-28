@@ -85,6 +85,7 @@ func (c *Connector) DeleteBackup(name string, p proto.DeleteBackupPayload) (map[
 	if err := os.Remove(target); err != nil {
 		return nil, fmt.Errorf("删除备份失败: %w", err)
 	}
+	removeBackupNote(dir, p.File)
 	if web {
 		for id, receipt := range c.mgr.webBackupReceipts {
 			if receipt.backup != nil && pathsEqual(receipt.backup.Path, target) {

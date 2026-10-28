@@ -140,6 +140,9 @@ func TestUpgradeAPIAuthenticationUploadAndBusy(t *testing.T) {
 	if response.ID == "" || response.SHA != fmt.Sprintf("%x", sha256.Sum256(contents)) || spawned != 1 || scheduled != 1 {
 		t.Fatal("acceptance metadata incomplete")
 	}
+	if plan := u.Status(); plan.RequestedBy != "admin" {
+		t.Fatalf("upgrade requester was not recorded: %q", plan.RequestedBy)
+	}
 	got, _ := os.ReadFile(exe)
 	if string(got) != "old server" {
 		t.Fatal("HTTP handler replaced live executable before helper takeover")

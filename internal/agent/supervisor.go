@@ -33,18 +33,22 @@ const (
 )
 
 type Status struct {
-	Name      string    `json:"name"`
-	Label     string    `json:"label,omitempty"`
-	State     State     `json:"state"`
-	PID       int       `json:"pid,omitempty"`
-	StartedAt time.Time `json:"started_at,omitempty"`
-	UptimeSec int64     `json:"uptime_sec"`
-	Restarts  int       `json:"restarts"`
-	Healthy   *bool     `json:"healthy,omitempty"`
-	LastError string    `json:"last_error,omitempty"`
-	AutoStart bool      `json:"auto_start"`
-	Jar       string    `json:"jar"`
-	WebDirs   []string  `json:"web_dirs,omitempty"`
+	Name         string            `json:"name"`
+	Kind         string            `json:"kind,omitempty"`
+	NacosMajor   int               `json:"nacos_major,omitempty"`
+	Label        string            `json:"label,omitempty"`
+	State        State             `json:"state"`
+	PID          int               `json:"pid,omitempty"`
+	StartedAt    time.Time         `json:"started_at,omitempty"`
+	UptimeSec    int64             `json:"uptime_sec"`
+	Restarts     int               `json:"restarts"`
+	Healthy      *bool             `json:"healthy,omitempty"`
+	LastError    string            `json:"last_error,omitempty"`
+	AutoStart    bool              `json:"auto_start"`
+	Jar          string            `json:"jar"`
+	WebDirs      []string          `json:"web_dirs,omitempty"`
+	FrontendOnly bool              `json:"frontend_only,omitempty"`
+	WebDirNotes  map[string]string `json:"web_dir_notes,omitempty"`
 	// HealthTarget 健康检查目标（端口或 URL），未配置为空
 	HealthTarget string `json:"health_target,omitempty"`
 	// MemRSS 进程常驻内存（字节），仅 running 时有值
@@ -74,6 +78,7 @@ type Supervisor struct {
 	record     *processRecord
 	waitDone   <-chan error
 	blockedErr error
+	deploying  bool
 }
 
 var errSupervisorDetached = errors.New("supervision handed off")
@@ -98,15 +103,19 @@ func (s *Supervisor) SetSpec(spec *ServiceSpec) {
 func (s *Supervisor) Status() Status {
 	s.mu.Lock()
 	st := Status{
-		Name:      s.spec.Name,
-		Label:     s.spec.Label,
-		State:     s.state,
-		Restarts:  s.restarts,
-		Healthy:   s.healthy,
-		LastError: s.lastErr,
-		AutoStart: s.spec.AutoStart,
-		Jar:       s.spec.JarPath,
-		WebDirs:   s.spec.WebDirs,
+		Name:         s.spec.Name,
+		Kind:         s.spec.Kind,
+		NacosMajor:   s.spec.NacosMajor,
+		Label:        s.spec.Label,
+		State:        s.state,
+		Restarts:     s.restarts,
+		Healthy:      s.healthy,
+		LastError:    s.lastErr,
+		AutoStart:    s.spec.AutoStart,
+		Jar:          s.spec.JarPath,
+		WebDirs:      s.spec.WebDirs,
+		FrontendOnly: s.spec.FrontendOnly,
+		WebDirNotes:  s.spec.WebDirNotes,
 	}
 	if s.spec.HealthCheck != nil {
 		st.HealthTarget = s.spec.HealthCheck.Target
@@ -124,15 +133,63 @@ func (s *Supervisor) Status() Status {
 	return st
 }
 
+func (s *Supervisor) startState() (State, string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state, s.lastErr, s.desired
+}
+
 func (s *Supervisor) Start() error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if s.isDeploying() {
+		return fmt.Errorf("服务 %s 正在发布，请等待完成", s.Spec().Name)
+	}
+	return s.start()
+}
+
+func (s *Supervisor) isDeploying() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deploying
+}
+
+func (s *Supervisor) beginDeployment() error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deploying {
+		return fmt.Errorf("服务 %s 正在发布", s.spec.Name)
+	}
+	s.deploying = true
+	return nil
+}
+
+func (s *Supervisor) endDeployment() {
+	s.mu.Lock()
+	s.deploying = false
+	s.mu.Unlock()
+}
+
+func (s *Supervisor) deploymentStart() error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	return s.start()
 }
 
+func (s *Supervisor) deploymentStop() error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.stop()
+}
+
 func (s *Supervisor) start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.spec.FrontendOnly {
+		return fmt.Errorf("纯前端站点没有需要启动的进程")
+	}
 	if s.handoff {
 		return fmt.Errorf("Agent 正在升级，服务操作已暂停")
 	}
@@ -141,6 +198,15 @@ func (s *Supervisor) start() error {
 	}
 	if s.desired {
 		return nil
+	}
+	if s.spec.JarPath != "" && len(s.spec.Exec) == 0 {
+		preflight, err := CheckJarCompatibility(s.spec, s.cfg, s.spec.JarPath)
+		if err != nil {
+			return fmt.Errorf("JAR/JDK 预检失败: %w", err)
+		}
+		if err := preflight.CompatibilityError(); err != nil {
+			return err
+		}
 	}
 	if err := s.checkBeforeStartLocked(); err != nil {
 		return err
@@ -152,6 +218,7 @@ func (s *Supervisor) start() error {
 	s.stopCh = make(chan struct{}, 1)
 	s.done = make(chan struct{})
 	s.detachCh = make(chan struct{})
+	log.Printf("服务 %s 请求启动", s.spec.Name)
 	go s.loop(s.stopCh, s.detachCh, s.done, nil)
 	return nil
 }
@@ -159,6 +226,9 @@ func (s *Supervisor) start() error {
 func (s *Supervisor) Stop() error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	if s.isDeploying() {
+		return fmt.Errorf("服务 %s 正在发布，请等待完成", s.Spec().Name)
+	}
 	return s.stop()
 }
 
@@ -184,6 +254,9 @@ func (s *Supervisor) stop() error {
 	if !wasDesired && done == nil {
 		return nil
 	}
+	if wasDesired {
+		log.Printf("服务 %s 收到停止请求", s.Spec().Name)
+	}
 	select {
 	case stopCh <- struct{}{}:
 	default:
@@ -207,6 +280,10 @@ func (s *Supervisor) stop() error {
 func (s *Supervisor) Restart() error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	if s.isDeploying() {
+		return fmt.Errorf("服务 %s 正在发布，请等待完成", s.Spec().Name)
+	}
+	log.Printf("服务 %s 收到重启请求", s.Spec().Name)
 	if err := s.stop(); err != nil {
 		return err
 	}
@@ -240,23 +317,28 @@ func (s *Supervisor) loop(stopCh, detachCh chan struct{}, done chan struct{}, fi
 		}
 		if !s.desired {
 			s.state = StateStopped
+			name := s.spec.Name
 			s.mu.Unlock()
+			log.Printf("服务 %s 已停止", name)
 			return
 		}
 		if err != nil {
 			s.lastErr = err.Error()
 		}
+		name := s.spec.Name
 		s.failures++
 		pol := s.spec.Restart
 		if !pol.Enabled || (pol.MaxRetries > 0 && s.failures > pol.MaxRetries) {
 			s.state = StateFailed
 			s.desired = false
 			s.mu.Unlock()
+			log.Printf("服务 %s 已失败，停止自动重试: %v", name, err)
 			return
 		}
 		delay := backoffDelay(pol.BackoffSeconds, s.failures)
 		s.state = StateBackoff
 		s.mu.Unlock()
+		log.Printf("服务 %s 进程退出或启动失败: %v；%s 后重试", name, err, delay)
 		select {
 		case <-detachCh:
 			return
@@ -302,10 +384,19 @@ func (s *Supervisor) runOnce(stopCh, detachCh chan struct{}) error {
 	}
 	defer logF.Close()
 
-	cmd, err := buildCommand(spec, cfg)
+	machineEnv, err := readMachineEnv(s.paths)
+	if err != nil {
+		return fmt.Errorf("读取机器环境变量失败: %w", err)
+	}
+	effectiveCfg := *cfg
+	if spec.JavaHome == "" && effectiveCfg.JavaHome == "" && machineEnv.Values["JAVA_HOME"] != "" {
+		effectiveCfg.JavaHome = machineEnv.Values["JAVA_HOME"]
+	}
+	cmd, err := buildCommand(spec, &effectiveCfg)
 	if err != nil {
 		return err
 	}
+	cmd.Env = serviceEnvironment(machineEnv.Values, spec.Env)
 	cmd.Stdout = logF
 	cmd.Stderr = logF
 	applySysProcAttr(cmd)
@@ -340,6 +431,7 @@ func (s *Supervisor) runOnce(stopCh, detachCh chan struct{}) error {
 	s.startedAt = startedAt
 	s.state = StateRunning
 	s.mu.Unlock()
+	log.Printf("服务 %s 进程已启动 PID %d", spec.Name, record.PID)
 	return s.monitorProcess(stopCh, detachCh)
 }
 
@@ -367,6 +459,7 @@ func (s *Supervisor) monitorProcess(stopCh, detachCh chan struct{}) error {
 		case <-detachCh:
 			return errSupervisorDetached
 		case <-stopCh:
+			log.Printf("服务 %s 正在停止 PID %d", record.Name, record.PID)
 			if err := s.stopRecordedProcess(record); err != nil {
 				s.blockProcess(err)
 				return err
@@ -426,14 +519,20 @@ func (s *Supervisor) healthLoop(hc *HealthCheck, stop chan struct{}) {
 		h := ok
 		s.healthy = &h
 		name := s.spec.Name
+		deploying := s.deploying
 		s.mu.Unlock()
 		if ok {
 			fails = 0
 		} else {
 			fails++
-			if hc.RestartAfterFails > 0 && fails >= hc.RestartAfterFails {
+			if !deploying && hc.RestartAfterFails > 0 && fails >= hc.RestartAfterFails {
 				log.Printf("服务 %s 健康检查连续 %d 次失败，触发自动重启", name, fails)
 				s.opMu.Lock()
+				if s.isDeploying() {
+					s.opMu.Unlock()
+					fails = 0
+					continue
+				}
 				select {
 				case <-stop:
 				default:
@@ -487,6 +586,22 @@ func buildCommand(spec *ServiceSpec, cfg *AgentConfig) (*exec.Cmd, error) {
 		cmd = exec.Command(spec.Exec[0], spec.Exec[1:]...)
 	} else {
 		args := append([]string{}, spec.JvmOpts...)
+		if spec.Kind == "nacos" {
+			mode, err := nacosDefaultMode(spec)
+			if err != nil {
+				return nil, err
+			}
+			filtered := args[:0]
+			for _, option := range args {
+				if option != "-Dnacos.standalone=true" {
+					filtered = append(filtered, option)
+				}
+			}
+			args = filtered
+			if mode == "standalone" {
+				args = append(args, "-Dnacos.standalone=true")
+			}
+		}
 		args = append(args, "-jar", spec.JarPath)
 		args = append(args, spec.Args...)
 		cmd = exec.Command(ResolveJava(spec, cfg), args...)

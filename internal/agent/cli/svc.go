@@ -28,6 +28,7 @@ var (
 	addWorkdir    string
 	addEnv        []string
 	addAutoStart  bool
+	addDependsOn  []string
 	addNoRestart  bool
 	addMaxRetries int
 	addBackoff    int
@@ -61,6 +62,7 @@ var svcAddCmd = &cobra.Command{
 			Args:      strings.Fields(addArgs),
 			WorkDir:   addWorkdir,
 			AutoStart: addAutoStart,
+			DependsOn: append([]string(nil), addDependsOn...),
 			Restart: agent.RestartPolicy{
 				Enabled:        !addNoRestart,
 				MaxRetries:     addMaxRetries,
@@ -303,6 +305,7 @@ func init() {
 	f.StringVar(&addWorkdir, "workdir", "", "工作目录（默认 jar 所在目录）")
 	f.StringArrayVar(&addEnv, "env", nil, "环境变量 KEY=VALUE，可重复")
 	f.BoolVar(&addAutoStart, "auto-start", true, "agent 启动时自动拉起")
+	f.StringSliceVar(&addDependsOn, "depends-on", nil, "先启动的本机服务名，可重复或用逗号分隔")
 	f.BoolVar(&addNoRestart, "no-restart", false, "进程退出后不自动重启")
 	f.IntVar(&addMaxRetries, "max-retries", 10, "连续失败多少次后放弃（0=不限）")
 	f.IntVar(&addBackoff, "backoff", 3, "重启退避基础秒数（指数递增，上限 60s）")

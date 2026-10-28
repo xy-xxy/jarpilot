@@ -19,8 +19,8 @@ func (c *Connector) ListFileTree(name string, p proto.FilePathPayload) (map[stri
 	if p.Offset < 0 || p.Offset > webTreeMaxOffset {
 		return nil, fmt.Errorf("目录分页位置必须在 0 到 %d 之间", webTreeMaxOffset)
 	}
-	if !isWebScope(p.Scope) {
-		return nil, fmt.Errorf("树形浏览仅支持前端目录")
+	if p.Scope != "" && !isWebScope(p.Scope) {
+		return nil, fmt.Errorf("未知文件树操作范围 %q", p.Scope)
 	}
 	sup, err := c.mgr.Get(name)
 	if err != nil {
@@ -30,7 +30,7 @@ func (c *Connector) ListFileTree(name string, p proto.FilePathPayload) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	return listDirectoryTree(configured, p, true)
+	return listDirectoryTree(configured, p, isWebScope(p.Scope))
 }
 
 // listDirectoryTree is shared by service web roots and proxy configuration
@@ -107,7 +107,7 @@ func listDirectoryTree(configured string, p proto.FilePathPayload, allowMissingR
 			rel = p.Path + "/" + entry.Name()
 		}
 		files = append(files, proto.FileInfo{Name: rel, Size: info.Size(), ModTime: info.ModTime().Format("2006-01-02 15:04:05"),
-			IsDir: info.IsDir(), IsLink: info.Mode()&os.ModeSymlink != 0,
+			IsDir: info.IsDir(), IsLink: info.Mode()&os.ModeSymlink != 0, IsRegular: info.Mode().IsRegular(),
 			Editable: info.Mode().IsRegular() && info.Size() <= maxEditSize && validRelativePath(rel)})
 	}
 	sort.Slice(files, func(i, j int) bool {

@@ -16,20 +16,26 @@ const browser = process.env.BROWSER_BIN || [
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
 
 const setup = `<script>
-window.dialTestAPI = { nodeReads: 0, posts: [], reads: [], holdReads: false, holdPosts: false };
+window.dialTestAPI = { nodeReads: 0, posts: [], postedEndpoints: [], certUploads: [], reads: [], holdReads: false, holdPosts: false, tlsEndpoint: '' };
 const testResponse = (data, ok = true) => ({ ok, status: ok ? 200 : 500, text: async () => JSON.stringify(data) });
 window.fetch = async (url, options = {}) => {
   const mock = window.dialTestAPI;
   if (url === '/api/me') return testResponse({ role: 'admin' });
   if (url === '/api/nodes') { mock.nodeReads++; return testResponse([]); }
   if (url === '/api/server/info') return testResponse({ sysinfo: {}, nodes: 0, online: 0 });
+  if (url === '/api/dial/cert' && options.method === 'POST') {
+    mock.certUploads.push({ endpoint: options.body.get('endpoint'), file: options.body.get('file').name });
+    mock.tlsEndpoint = options.body.get('endpoint');
+    return testResponse({ result: 'ok' });
+  }
   if (url === '/api/dial' && options.method === 'POST') {
+    mock.postedEndpoints.push(JSON.parse(options.body).endpoint);
     if (mock.holdPosts) return new Promise(resolve => mock.posts.push(resolve));
     return testResponse({ result: 'ok' });
   }
   if (url === '/api/dial') {
     if (mock.holdReads) return new Promise(resolve => mock.reads.push(resolve));
-    return testResponse({ endpoints: ['127.0.0.1:7720'] });
+    return testResponse({ endpoints: ['127.0.0.1:7720', ...(mock.tlsEndpoint ? [mock.tlsEndpoint] : [])], tls_certificates: mock.tlsEndpoint ? { [mock.tlsEndpoint]: true } : {} });
   }
   throw new Error('Unexpected API call: ' + url);
 };
@@ -46,6 +52,10 @@ const run = `<script>
   await refresh();
   dialOpen = true;
   await renderDial();
+  assert(dialHasPath('via://jump/172.163.12.22:7777/jarpilot') && !dialHasPath('172.163.12.22:7720'), 'path-based forward dial was not distinguished from raw TCP');
+  dialEndpoints.push('via://jump/172.163.12.22:7777/jarpilot'); drawDial(document.getElementById('dialWrap'));
+  const pathRow=[...document.querySelectorAll('#dialRows tr')].find(row=>row.textContent.includes('/jarpilot'));
+  assert(pathRow && !pathRow.querySelector('[onclick*="toggleLegacyDial"]'), 'path-based WebSocket dial exposed legacy handshake');
   const original = input();
   type('192.168.1.50:7720');
   original.focus();
@@ -107,6 +117,32 @@ const run = `<script>
   mock.posts.pop()(testResponse({ result: 'ok' }));
   await concurrentEdit;
   assert(input().value === 'second:7720' && dialDraft === 'second:7720', 'successful add erased a newer draft');
+  const tlsCheck = document.getElementById('dialUseTLS');
+  tlsCheck.click();
+  type('secure.example.com:7720');
+  const tlsAdd = addDial();
+  mock.posts.pop()(testResponse({ result: 'ok' }));
+  await tlsAdd;
+  assert(mock.postedEndpoints[mock.postedEndpoints.length - 1] === 'tls://secure.example.com:7720', 'TLS checkbox did not set the endpoint mode');
+  mock.holdPosts = false;
+  type('pinned.example.com:7720');
+  assert(!document.getElementById('dialCertWrap').hidden, 'TLS certificate chooser is hidden');
+  const certificate = new File(['test-crt'], 'agent.crt', { type: 'application/x-x509-ca-cert' });
+  const chosen = new DataTransfer(); chosen.items.add(certificate);
+  document.getElementById('dialCertFile').files = chosen.files;
+  await addDial();
+  assert(mock.certUploads.length === 1 && mock.certUploads[0].endpoint === 'tls://pinned.example.com:7720' && mock.certUploads[0].file === 'agent.crt', 'adding a TLS node did not upload its certificate');
+  await renderDial();
+  const row = [...document.querySelectorAll('#dialRows tr')].find(r => r.textContent.includes('pinned.example.com'));
+  assert(row && row.cells[0].textContent.includes('CRT 已上传'), 'uploaded certificate status missing');
+  assert(row.cells[1].textContent.includes('更新证书'), 'certificate update action is not in the operation column');
+  const updateInput = document.getElementById('dialCertUpdateFile');
+  dialCertTarget = 'tls://pinned.example.com:7720';
+  const replacement = new DataTransfer(); replacement.items.add(new File(['new-crt'], 'replacement.crt'));
+  updateInput.files = replacement.files;
+  await updateDialCertificate(updateInput.files[0]);
+  assert(mock.certUploads.length === 2 && mock.certUploads[1].file === 'replacement.crt', 'certificate update was not uploaded');
+  assert(document.getElementById('dialCertUpdateFile') === updateInput, 'refresh replaced the stable certificate file input');
   applyPageRefresh(0);
   if (svTimer) clearInterval(svTimer);
   document.documentElement.setAttribute('data-dial-test', 'PASS');
@@ -170,7 +206,7 @@ try {
     const failure = result.stdout.match(/<pre id="dial-test-error">([\s\S]*?)<\/pre>/);
     throw new Error(failure ? failure[1] : result.stderr || 'Browser tests did not complete');
   }
-  console.log('PASS: JavaScript syntax; five-second refresh preserves draft/focus/selection; stale responses; remount; collapse; failed/successful/concurrent add.');
+  console.log('PASS: dial refresh and draft; TLS CRT upload, operation-column update and stable file input.');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

@@ -9,6 +9,8 @@ import urllib.request
 import uuid
 import zipfile
 
+from e2e_auth import add_auth
+
 
 def main():
     base, node1, node2, workspace = sys.argv[1:]
@@ -18,6 +20,7 @@ def main():
         if isinstance(data, dict):
             data = json.dumps(data).encode()
         req = urllib.request.Request(base + path, data=data, method=method)
+        add_auth(req)
         req.add_header("Content-Type", content_type)
         try:
             with urllib.request.urlopen(req, timeout=90) as response:
@@ -40,7 +43,7 @@ def main():
         return request(endpoint + "/file", bytes(body), "multipart/form-data; boundary=" + boundary, failure=failure)
 
     nodes = request("/api/nodes")
-    assert all(next(n for n in nodes if n["id"] == node)["web_backups"] and next(n for n in nodes if n["id"] == node)["backup_delete"] for node in [node1, node2])
+    assert all(next(n for n in nodes if n["id"] == node)["web_backups"] and next(n for n in nodes if n["id"] == node)["web_rollback"] and next(n for n in nodes if n["id"] == node)["backup_delete"] for node in [node1, node2])
     for index, node in enumerate([node1, node2], 1):
         endpoint = f"/api/nodes/{node}/services/app"
         root = work / ("backup-web-" + str(index))
@@ -73,6 +76,21 @@ def main():
             assert old.read("index.html") == b"new homepage"
         upload(endpoint, b"must not write", {"scope": "web:0", "path": "index.html", "web_backup_id": "not-a-receipt"}, failure=True)
         assert (root / "index.html").read_text() == "direct update"
+        request(endpoint + "/webdir/rollback", {"scope": "web:0", "file": prepared["backup"]["file"], "expected_path": str(work / "wrong.zip")}, failure=True)
+        assert (root / "index.html").read_text() == "direct update", "stale rollback path changed current files"
+        pid_before = request(endpoint)["status"].get("pid")
+        rolled = request(endpoint + "/webdir/rollback", {"scope": "web:0", "file": prepared["backup"]["file"], "expected_path": archive})
+        assert rolled["restored"] == prepared["backup"]["file"] and rolled["files"] == 2
+        assert (root / "index.html").read_text() == "original homepage"
+        assert (root / "assets" / "old.js").read_text() == "original script"
+        assert not (root / "assets" / "new.js").exists() and not (root / "settings.json").exists(), "rollback kept files added after backup"
+        with zipfile.ZipFile(rolled["before_backup"]["path"]) as current:
+            assert current.read("index.html") == b"direct update"
+            assert current.read("settings.json") == b"settings"
+        markers = {backup["file"]: backup.get("rollback_role") for backup in request(endpoint + "/webdir/backups?scope=web:0")["backups"]}
+        assert markers[prepared["backup"]["file"]] == "target" and markers[rolled["before_backup"]["file"]] == "before", markers
+        assert request(endpoint)["status"].get("pid") == pid_before, "web rollback restarted the JAR service"
+        upload(endpoint, b"direct update", {"scope": "web:0", "path": "index.html"})
         for _ in range(6):
             request(endpoint + "/webdir/backup", {"scope": "web:0"})
         backups = request(endpoint + "/webdir/backups?scope=web:0")["backups"]
@@ -108,7 +126,7 @@ def main():
         upload(endpoint, b"must not write", {"scope": "web:0", "path": "index.html"}, failure=True)
         assert (root / "index.html").read_text() == "direct update", "failed backup allowed overwrite"
         assert outside.read_text() == "outside secret"
-        print("  backup creation/deletion OK:", "reverse WebSocket" if index == 1 else "forward TCP")
+        print("  backup/rollback/deletion OK:", "reverse WebSocket" if index == 1 else "forward TCP")
 
 
 if __name__ == "__main__":

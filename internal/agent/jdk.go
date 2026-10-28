@@ -19,6 +19,8 @@ func jdkJavaPath(dir string) string {
 }
 
 func (c *Connector) JdkList() ([]proto.JdkInfo, error) {
+	c.jdkMu.Lock()
+	defer c.jdkMu.Unlock()
 	root := c.paths.JDKDir()
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -41,9 +43,15 @@ func (c *Connector) JdkList() ([]proto.JdkInfo, error) {
 		if _, err := os.Stat(jdkJavaPath(dir)); err == nil {
 			hasJava = true
 		}
+		certs, certErr := readJdkCertRecords(dir)
+		certError := ""
+		if certErr != nil {
+			certError = certErr.Error()
+		}
 		out = append(out, proto.JdkInfo{
 			Name: e.Name(), Path: dir, HasJava: hasJava,
-			ModTime: fi.ModTime().Format("2006-01-02 15:04:05"),
+			ModTime:       fi.ModTime().Format("2006-01-02 15:04:05"),
+			ImportedCerts: certs, CertError: certError,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -52,6 +60,8 @@ func (c *Connector) JdkList() ([]proto.JdkInfo, error) {
 
 // JdkInstall 下载压缩包并解压到 jdk/<name>/；已存在则整体替换
 func (c *Connector) JdkInstall(p proto.JdkInstallPayload, downloaders ...fileDownloader) (map[string]any, error) {
+	c.jdkMu.Lock()
+	defer c.jdkMu.Unlock()
 	if !validFileName(p.Name) {
 		return nil, fmt.Errorf("非法 JDK 名称 %q（如 jdk8、jdk17）", p.Name)
 	}
@@ -106,6 +116,8 @@ func (c *Connector) JdkInstall(p proto.JdkInstallPayload, downloaders ...fileDow
 }
 
 func (c *Connector) JdkDelete(p proto.JdkNamePayload) (map[string]any, error) {
+	c.jdkMu.Lock()
+	defer c.jdkMu.Unlock()
 	if !validFileName(p.Name) {
 		return nil, fmt.Errorf("非法 JDK 名称 %q", p.Name)
 	}

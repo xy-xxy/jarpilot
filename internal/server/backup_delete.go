@@ -19,8 +19,8 @@ func (a *apiServer) handleDeleteBackup(w http.ResponseWriter, r *http.Request, n
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("删除备份需要 POST 请求"))
 		return
 	}
-	if a.roleOf(r) != "admin" {
-		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可删除备份"))
+	if !canManageFilesAndBackups(a.roleOf(r)) {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权删除备份"))
 		return
 	}
 	a.hub.mu.Lock()

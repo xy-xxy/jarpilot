@@ -206,7 +206,7 @@ var (
 
 func init() {
 	listenCmd.Flags().StringVar(&listenToken, "token", "", "控制端认证令牌")
-	listenCmd.Flags().StringSliceVar(&listenAllow, "allow", nil, "来源 IP 白名单（控制端 IP 或 CIDR，可逗号分隔/多次），只接受列表内拨号；留空=不限")
+	listenCmd.Flags().StringSliceVar(&listenAllow, "allow", nil, "来源 IP 白名单（控制端 IP 或 CIDR，可逗号分隔/多次）；控制端 IP 固定时建议设置")
 }
 
 var listenCmd = &cobra.Command{
@@ -236,7 +236,7 @@ var listenCmd = &cobra.Command{
 		if len(cfg.ControlAllow) > 0 {
 			fmt.Printf("来源 IP 白名单: %v\n", cfg.ControlAllow)
 		} else {
-			fmt.Println("提示: 未设 --allow,任何能连上此端口且持有 token 者均可控制本机;建议配合防火墙或加白名单")
+			fmt.Println("提示: 未设 --allow，将只依赖 Token 认证；内网动态来源可这样使用，公网建议配置 TLS")
 		}
 		fmt.Println("控制端用该 IP:端口 添加拨号即可；执行 jarpilot-agent restart 生效")
 		return nil

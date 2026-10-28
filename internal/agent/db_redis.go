@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -12,6 +13,24 @@ import (
 )
 
 const redisDialTimeout = 5 * time.Second
+
+const (
+	// Worst-case JSON escaping expands one byte to six characters. Keep raw
+	// command replies below the 32 MiB Agent control-message frame even then.
+	redisReplyMaxBytes = 4 << 20
+	redisReplyMaxItems = 16384
+	redisReplyMaxDepth = 32
+	redisReplyMaxLine  = 64 << 10
+)
+
+type redisReply struct {
+	kind  byte
+	text  string
+	array []redisReply
+	isNil bool
+}
+
+type redisReplyBudget struct{ bytes, items int }
 
 type redisClient struct {
 	conn net.Conn
@@ -28,8 +47,12 @@ func redisConnect(c proto.DBConn) (*redisClient, error) {
 	}
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	rc := &redisClient{conn: conn, r: bufio.NewReader(conn)}
-	if c.Password != "" {
-		if _, err := rc.do("AUTH", c.Password); err != nil {
+	if c.Password != "" || c.User != "" {
+		args := []string{"AUTH", c.Password}
+		if c.User != "" {
+			args = []string{"AUTH", c.User, c.Password}
+		}
+		if _, err := rc.do(args...); err != nil {
 			conn.Close()
 			return nil, fmt.Errorf("AUTH 失败: %w", err)
 		}
@@ -47,63 +70,145 @@ func (rc *redisClient) close() { rc.conn.Close() }
 
 // do 发送命令并读取一个回复，格式化为字符串
 func (rc *redisClient) do(args ...string) (string, error) {
+	reply, err := rc.doValue(args...)
+	if err != nil {
+		return "", err
+	}
+	return formatRedisReply(reply)
+}
+
+func (rc *redisClient) doValue(args ...string) (redisReply, error) {
+	_ = rc.conn.SetDeadline(time.Now().Add(10 * time.Second))
 	var b strings.Builder
 	fmt.Fprintf(&b, "*%d\r\n", len(args))
 	for _, a := range args {
 		fmt.Fprintf(&b, "$%d\r\n%s\r\n", len(a), a)
 	}
-	if _, err := rc.conn.Write([]byte(b.String())); err != nil {
-		return "", err
+	data := []byte(b.String())
+	for len(data) > 0 {
+		n, err := rc.conn.Write(data)
+		if err != nil {
+			return redisReply{}, err
+		}
+		if n == 0 {
+			return redisReply{}, io.ErrShortWrite
+		}
+		data = data[n:]
 	}
-	return rc.readReply(0)
+	reply, err := rc.readRESP(0, &redisReplyBudget{bytes: redisReplyMaxBytes, items: redisReplyMaxItems})
+	if err == nil && reply.kind == '-' {
+		err = fmt.Errorf("%s", reply.text)
+	}
+	return reply, err
 }
 
 func (rc *redisClient) readReply(depth int) (string, error) {
-	line, err := rc.r.ReadString('\n')
+	reply, err := rc.readRESP(depth, &redisReplyBudget{bytes: redisReplyMaxBytes, items: redisReplyMaxItems})
 	if err != nil {
 		return "", err
 	}
-	if len(line) < 3 {
-		return "", fmt.Errorf("协议错误")
+	return formatRedisReply(reply)
+}
+
+func formatRedisReply(reply redisReply) (string, error) {
+	if reply.isNil {
+		return "(nil)", nil
 	}
-	typ := line[0]
-	body := strings.TrimRight(line[1:], "\r\n")
-	switch typ {
-	case '+':
-		return body, nil
-	case '-':
-		return "", fmt.Errorf("%s", body)
-	case ':':
-		return body, nil
-	case '$':
-		n, _ := strconv.Atoi(body)
-		if n < 0 {
-			return "(nil)", nil
-		}
-		buf := make([]byte, n+2)
-		if _, err := readFull(rc.r, buf); err != nil {
+	if reply.kind == '-' {
+		return "", fmt.Errorf("%s", reply.text)
+	}
+	if reply.kind != '*' {
+		return reply.text, nil
+	}
+	if len(reply.array) == 0 {
+		return "(empty)", nil
+	}
+	parts := make([]string, 0, len(reply.array))
+	for i, item := range reply.array {
+		value, err := formatRedisReply(item)
+		if err != nil {
 			return "", err
 		}
-		return string(buf[:n]), nil
-	case '*':
-		n, _ := strconv.Atoi(body)
-		if n < 0 {
-			return "(nil)", nil
+		parts = append(parts, fmt.Sprintf("%d) %s", i+1, value))
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
+func (rc *redisClient) readRESP(depth int, budget *redisReplyBudget) (redisReply, error) {
+	if depth < 0 || depth > redisReplyMaxDepth || budget.items <= 0 {
+		return redisReply{}, fmt.Errorf("Redis 回复嵌套层数或元素数超出限制")
+	}
+	budget.items--
+	var line []byte
+	for {
+		part, err := rc.r.ReadSlice('\n')
+		budget.bytes -= len(part)
+		if budget.bytes < 0 || len(line)+len(part) > redisReplyMaxLine {
+			return redisReply{}, fmt.Errorf("Redis 回复超出大小限制")
 		}
-		var parts []string
-		for i := 0; i < n; i++ {
-			p, err := rc.readReply(depth + 1)
-			if err != nil {
-				return "", err
+		line = append(line, part...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			return redisReply{}, err
+		}
+		break
+	}
+	if len(line) < 3 || line[len(line)-2] != '\r' {
+		return redisReply{}, fmt.Errorf("Redis 协议错误：缺少 CRLF")
+	}
+	reply := redisReply{kind: line[0], text: string(line[1 : len(line)-2])}
+	switch reply.kind {
+	case '+', '-':
+		return reply, nil
+	case ':':
+		if _, err := strconv.ParseInt(reply.text, 10, 64); err != nil {
+			return redisReply{}, fmt.Errorf("Redis 整数回复无效")
+		}
+		return reply, nil
+	case '$', '*':
+		n, err := strconv.ParseInt(reply.text, 10, 64)
+		if err != nil || n < -1 {
+			return redisReply{}, fmt.Errorf("Redis 回复长度无效")
+		}
+		if n == -1 {
+			reply.isNil = true
+			return reply, nil
+		}
+		if reply.kind == '$' {
+			if n > int64(budget.bytes)-2 {
+				return redisReply{}, fmt.Errorf("Redis 回复超出大小限制")
 			}
-			parts = append(parts, fmt.Sprintf("%d) %s", i+1, p))
+			buf := make([]byte, int(n)+2)
+			if _, err := io.ReadFull(rc.r, buf); err != nil {
+				return redisReply{}, err
+			}
+			budget.bytes -= len(buf)
+			if buf[len(buf)-2] != '\r' || buf[len(buf)-1] != '\n' {
+				return redisReply{}, fmt.Errorf("Redis bulk 回复缺少 CRLF")
+			}
+			reply.text = string(buf[:len(buf)-2])
+			return reply, nil
 		}
-		if len(parts) == 0 {
-			return "(empty)", nil
+		if n > int64(budget.items) {
+			return redisReply{}, fmt.Errorf("Redis 数组回复超出元素数限制")
 		}
-		return strings.Join(parts, "\n"), nil
+		capacity := int(n)
+		if capacity > 256 {
+			capacity = 256
+		}
+		reply.array = make([]redisReply, 0, capacity)
+		for i := int64(0); i < n; i++ {
+			child, err := rc.readRESP(depth+1, budget)
+			if err != nil {
+				return redisReply{}, err
+			}
+			reply.array = append(reply.array, child)
+		}
+		return reply, nil
 	default:
-		return "", fmt.Errorf("未知回复类型 %c", typ)
+		return redisReply{}, fmt.Errorf("未知 Redis 回复类型 %c", reply.kind)
 	}
 }
 
@@ -151,7 +256,7 @@ func redisPing(c proto.DBConn) (map[string]any, error) {
 func redisQuery(c proto.DBConn, cmd string) (map[string]any, error) {
 	args := splitRedisArgs(cmd)
 	if len(args) == 0 {
-		return nil, fmt.Errorf("请输入 redis 命令，如 KEYS * 或 GET foo")
+		return nil, fmt.Errorf("请输入 redis 命令，如 SCAN 0 或 GET foo")
 	}
 	rc, err := redisConnect(c)
 	if err != nil {

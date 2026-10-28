@@ -646,6 +646,9 @@ func (m *Manager) AddExisting(spec *ServiceSpec, pid int, identity string) error
 	if err := m.jarConflictLocked(spec); err != nil {
 		return err
 	}
+	if err := m.validateProposedDependenciesLocked(spec); err != nil {
+		return err
+	}
 	for _, path := range []string{m.paths.ServiceSpec(spec.Name), processRecordPath(m.paths, spec.Name)} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			return fmt.Errorf("服务配置或进程记录已存在，拒绝覆盖: %s", path)

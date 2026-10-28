@@ -11,8 +11,8 @@ const setup = `<script>
 const service = (name, dirs) => ({ name, jar: '/apps/' + name + '.jar', state: 'stopped', web_dirs: dirs, restarts: 0 });
 window.webTest = { calls: [], prepares: [], pendingBackups: [], uploads: [], pendingUploads: [], choices: [], prompts: [], confirm: true,
   holdBackup: false, failBackup: false, malformedBackup: false, skipBackup: false, holdUpload: false, failUpload: false, records: new Map(), nodes: [
-    { id: 'n1', name: 'First node', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: true, preserve_upgrade: true, services: [service('app', ['/web/dist', '/web/admin']), service('other', ['/web/other'])] },
-    { id: 'n2', name: 'Second node', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: true, preserve_upgrade: true, services: [service('app', ['/srv/site'])] },
+    { id: 'n1', name: 'First node', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: true, web_dir_notes: true, preserve_upgrade: true, services: [service('app', ['/web/dist', '/web/admin']), service('other', ['/web/other'])] },
+    { id: 'n2', name: 'Second node', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: true, web_dir_notes: true, preserve_upgrade: true, services: [service('app', ['/srv/site'])] },
     { id: 'old', name: 'Same-version older Agent', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: false, preserve_upgrade: true, services: [service('app', ['/old/site'])] }
   ] };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
@@ -28,11 +28,30 @@ window.fetch = async (url, options = {}) => {
   if (url === '/api/nodes') return response(webTest.nodes);
   if (url === '/api/server/info') return response({ version: '0.21.0', sysinfo: {}, upgrade: { supported: false } });
   if (url === '/api/dial') return response({ endpoints: [] });
+  if (url.endsWith('/remote-web') && method === 'GET') return response({ links: [] });
   if (url.endsWith('/nginx')) return response({ configured: false });
   if (url.endsWith('/jdks')) return response({ jdks: [] });
   if (url.endsWith('/db')) return response({ conns: [] });
   if (url.endsWith('/sysinfo')) return response({});
   if (url.includes('/logs?')) return response({ lines: ['original node log'] });
+  const serviceRoute = url.startsWith('/api/nodes/') && url.split('/').length === 6 ? url.split('/') : null;
+  if (serviceRoute) {
+    const node = webTest.nodes.find(item => item.id === serviceRoute[3]);
+    const service = node.services.find(item => item.name === serviceRoute[5]);
+    if (method === 'GET') return response({ spec: { name: service.name, jar: service.jar, web_dirs: service.web_dirs.slice(), web_dir_notes: { ...(service.web_dir_notes || {}) } } });
+    if (method === 'PUT') { service.web_dirs = body.web_dirs || []; service.web_dir_notes = body.web_dir_notes || {}; return response({ result: 'ok' }); }
+  }
+  if (method === 'POST' && url.endsWith('/webdir/rename')) {
+    const parts = url.split('/'), node = webTest.nodes.find(item => item.id === parts[3]);
+    const service = node.services.find(item => item.name === parts[5]);
+    const index = Number(body.scope.split(':')[1]), old = service.web_dirs[index];
+    const renamed = old.slice(0, old.lastIndexOf('/') + 1) + body.new_name;
+    service.web_dirs[index] = renamed;
+    if (service.web_dir_notes && service.web_dir_notes[old]) {
+      service.web_dir_notes[renamed] = service.web_dir_notes[old]; delete service.web_dir_notes[old];
+    }
+    return response({ result: 'ok', from: old, to: renamed });
+  }
   if (url.includes('/webdir/backups?')) {
     const parsed = new URL(url, 'https://test.invalid'), key = parsed.pathname.replace('/webdir/backups', '') + '/' + parsed.searchParams.get('scope');
     return response({ backups: storedBackups(key), path: '/backup/' + parsed.pathname.split('/')[3] });
@@ -60,7 +79,7 @@ const run = `<script>
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const el = id => document.getElementById(id);
   const waitFor = async (predicate, label) => { for (let i = 0; i < 300; i++) { if (predicate()) return; await sleep(10); } throw new Error('Timed out: ' + label); };
-  const idle = async () => { await waitFor(() => !webUploadActive, 'web upload completion'); await sleep(0); };
+  const idle = async () => { try { await waitFor(() => !webUploadActive, 'web upload completion'); } catch (e) { throw new Error(e.message + '; active=' + JSON.stringify(webUploadActive) + '; current=' + JSON.stringify(currentWebTarget()) + '; selected=' + JSON.stringify({selId,updNodeId,updSvc,open:el('updDrawer').classList.contains('open')}) + '; toast=' + el('toast').textContent + '; last=' + JSON.stringify(webTest.calls.slice(-3))); } await sleep(0); };
   const open = async (id, name = 'app') => { selNode(id); await sleep(0); await openUpdate(name); await sleep(0); };
   const directory = async index => { el('webDirSelect').value = String(index); el('webDirSelect').dispatchEvent(new Event('change', { bubbles: true })); await sleep(0); };
   const files = () => [new File(['<html>new version</html>'], 'index.html'), new File(['console.log("new")'], 'app.js')];
@@ -174,6 +193,16 @@ const run = `<script>
   await open('n1'); myRole = 'viewer'; renderUpd();
   pickWebUp(false); await webUploadFiles(files(), false);
   assert(webTest.prepares.length === count && webTest.uploads.length === oldUploads, 'viewer prepared or uploaded frontend files');
+  myRole = 'admin'; await open('n1');
+  window.prompt = () => '官网首页';
+  await editWebDirNote();
+  assert(el('webDirSelect').selectedOptions[0].textContent === '官网首页（dist）' && updSvcStatus().web_dir_notes['/web/dist'] === '官网首页', 'web directory note did not appear alongside real folder name');
+  window.prompt = () => 'dist-renamed';
+  await renameWebDir();
+  assert(el('webDirSelect').selectedOptions[0].textContent === '官网首页（dist-renamed）' && updSvcStatus().web_dirs[0] === '/web/dist-renamed' && updSvcStatus().web_dir_notes['/web/dist-renamed'] === '官网首页', 'rename did not preserve note and refresh displayed directory');
+  window.prompt = () => '';
+  await editWebDirNote();
+  assert(el('webDirSelect').selectedOptions[0].textContent === 'dist-renamed' && updSvcStatus().web_dirs[0] === '/web/dist-renamed', 'clearing display note changed real directory');
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer); if (updTimer) clearInterval(updTimer);
   document.documentElement.setAttribute('data-web-backup-test', 'PASS');
 })().catch(error => { document.documentElement.setAttribute('data-web-backup-test', 'FAIL'); const out = document.createElement('pre'); out.id = 'web-backup-test-error'; out.textContent = error.stack; document.body.appendChild(out); });
@@ -195,7 +224,8 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-web-backup-ui-'));
         child.once('close', complete); kill('SIGTERM');
       };
       const timer = setTimeout(() => finish(new Error('Browser timed out: ' + stderr)), 40000);
-      child.stdout.on('data', data => { stdout += data; if (stdout.includes('</html>')) finish(); });
+      child.stdout.on('data', data => { stdout += data; });
+      child.on('close', () => finish());
       child.stderr.on('data', data => { stderr += data; }); child.on('error', finish);
       child.on('exit', () => { if (!done && !stdout) finish(new Error(stderr || 'Browser exited without output')); });
     });

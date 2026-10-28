@@ -27,14 +27,15 @@ func ServiceConfig(dataDir string) *service.Config {
 }
 
 type Program struct {
-	dataDir string
-	paths   Paths
-	cfg     *Config
-	hub     *Hub
-	dialer  *Dialer
-	httpSrv *http.Server
-	logFile *os.File
-	updater *ServerUpdater
+	dataDir  string
+	paths    Paths
+	cfg      *Config
+	hub      *Hub
+	dialer   *Dialer
+	httpSrv  *http.Server
+	logFile  *os.File
+	updater  *ServerUpdater
+	accounts *accountStore
 }
 
 func NewProgram(dataDir string) *Program {
@@ -60,6 +61,21 @@ func (p *Program) setup() error {
 	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
 		return fmt.Errorf("TLS 配置必须同时提供 tls_cert_file 和 tls_key_file")
 	}
+	if isExternallyBound(cfg.ListenAddr) && cfg.UIPassword != "" {
+		if err := validateAccountPassword(cfg.UIPassword); err != nil {
+			return fmt.Errorf("非回环监听的 ui_password 无效: %w", err)
+		}
+	}
+	accounts, err := openAccounts(p.paths.UsersFile(), cfg)
+	if err != nil {
+		return err
+	}
+	if cfg.UIPassword != "" || cfg.ViewerPassword != "" {
+		cfg.UIPassword, cfg.ViewerPassword = "", ""
+		if err := saveServerConfig(p.paths.Config(), cfg); err != nil {
+			return fmt.Errorf("迁移面板密码失败: %w", err)
+		}
+	}
 	f, err := os.OpenFile(p.paths.ServerLog(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
@@ -79,21 +95,23 @@ func (p *Program) setup() error {
 	}
 
 	p.cfg = cfg
+	p.accounts = accounts
 	p.hub = NewHub(cfg.Token, p.paths.NodesFile(), cfg.AllowedOrigins)
 	dialTLS, err := dialTLSConfig(cfg)
 	if err != nil {
 		return fmt.Errorf("正向连接 TLS 配置无效: %w", err)
 	}
-	p.dialer = NewDialer(p.hub, cfg.Token, p.paths.DialAgents(), cfg.DialAgents, dialTLS)
+	p.dialer = newDialer(p.hub, cfg.Token, p.paths.DialAgents(), cfg.DialAgents, dialTLS, cfg.DialTLS)
 	p.updater = NewServerUpdater(p.dataDir, func() {
 		_ = p.Stop(nil)
 		os.Exit(0)
 	})
 	p.httpSrv = &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           NewHandler(p.hub, cfg, p.paths, p.dialer, p.updater),
+		Handler:           newHandler(p.hub, cfg, p.paths, p.dialer, accounts, p.updater),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    32 << 10,
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	return nil
@@ -101,6 +119,9 @@ func (p *Program) setup() error {
 
 func (p *Program) serve() {
 	log.Printf("jarpilot-server 启动，监听 %s，数据目录 %s", p.cfg.ListenAddr, p.dataDir)
+	if isExternallyBound(p.cfg.ListenAddr) && p.cfg.TLSCertFile == "" {
+		log.Printf("安全警告：当前监听未启用 TLS，管理密码和 Agent Token 将以明文传输；请仅用于可信内网，公网部署应启用 TLS")
+	}
 	// Bind and validate TLS before acknowledging an upgraded process as ready.
 	ln, err := net.Listen("tcp", p.httpSrv.Addr)
 	if err != nil {
@@ -130,6 +151,9 @@ func (p *Program) serve() {
 func (p *Program) Stop(s service.Service) error {
 	log.Printf("jarpilot-server 停止中")
 	if p.httpSrv != nil {
+		if h, ok := p.httpSrv.Handler.(*handlerWithConsoles); ok {
+			h.consoles.Close()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = p.httpSrv.Shutdown(ctx)

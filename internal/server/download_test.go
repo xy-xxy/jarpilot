@@ -37,6 +37,8 @@ func TestAllUploadRoutesUseControlTransfer(t *testing.T) {
 		{"/api/agents/upgrade", proto.ActionAgentUpdate},
 		{"/api/nodes/n/agent", proto.ActionAgentUpdate},
 		{"/api/nodes/n/jdks", proto.ActionJdkInstall},
+		{"/api/nodes/n/nacos", proto.ActionNacosInstall},
+		{"/api/nodes/n/binary-service", proto.ActionBinaryServiceInstall},
 		{"/api/nodes/n/nginx/upload", proto.ActionNginxPutFile},
 		{"/api/nodes/n/services/app/jar", proto.ActionUpdateJar},
 		{"/api/nodes/n/services/app/file", proto.ActionPutFile},
@@ -46,7 +48,7 @@ func TestAllUploadRoutesUseControlTransfer(t *testing.T) {
 			if err := paths.EnsureDirs(); err != nil {
 				t.Fatal(err)
 			}
-			cfg := &Config{ListenAddr: "0.0.0.0:7700", Token: "test-token"}
+			cfg := &Config{ListenAddr: "0.0.0.0:7700", Token: "test-token", UIPassword: "test-admin-password"}
 			h := NewHub(cfg.Token, paths.NodesFile())
 			ac := &agentConn{localHost: "192.168.5.10", pending: map[string]chan *proto.Message{}}
 			var received []proto.Message
@@ -77,10 +79,10 @@ func TestAllUploadRoutesUseControlTransfer(t *testing.T) {
 				ch <- &proto.Message{OK: true, Data: json.RawMessage(`{}`)}
 				return nil
 			}
-			h.nodes["n"] = &nodeEntry{conn: ac, info: proto.NodeInfo{ControlFiles: true, PreserveUpgrade: true}}
+			h.nodes["n"] = &nodeEntry{conn: ac, info: proto.NodeInfo{ControlFiles: true, PreserveUpgrade: true, SafeDeploy: true, NacosInstall: true, BinaryServiceInstall: true}}
 			var body bytes.Buffer
 			mw := multipart.NewWriter(&body)
-			for k, v := range map[string]string{"name": "jdk-test", "path": "app.conf", "targets": "n"} {
+			for k, v := range map[string]string{"name": "jdk-test", "path": "app.conf", "targets": "n", "major": "2", "port": "8848", "memory_mb": "512", "kind": "redis", "bind": "127.0.0.1", "auth_configured": "1", "auth_enabled": "1", "token_secret": "example-base64", "identity_key": "key", "identity_value": "value"} {
 				if err := mw.WriteField(k, v); err != nil {
 					t.Fatal(err)
 				}
@@ -97,6 +99,7 @@ func TestAllUploadRoutesUseControlTransfer(t *testing.T) {
 			}
 			r := httptest.NewRequest(http.MethodPost, "http://untrusted-host.example"+tt.path, &body)
 			r.Header.Set("Content-Type", mw.FormDataContentType())
+			r.SetBasicAuth("admin", cfg.UIPassword)
 			r.Header.Set("X-Forwarded-Host", "another-untrusted.example")
 			w := httptest.NewRecorder()
 			NewHandler(h, cfg, paths, nil).ServeHTTP(w, r)
@@ -112,6 +115,12 @@ func TestAllUploadRoutesUseControlTransfer(t *testing.T) {
 			}
 			if p.DownloadBaseURL != "" || p.TransferID == "" || p.FileID == "" || p.SHA256 == "" || p.Size != 13 {
 				t.Fatalf("incomplete download metadata: %+v", p)
+			}
+			if tt.action == proto.ActionNacosInstall {
+				var nacos proto.NacosInstallPayload
+				if err := json.Unmarshal(received[0].Payload, &nacos); err != nil || !nacos.AuthConfigured || !nacos.AuthEnabled || nacos.TokenSecret != "example-base64" || nacos.IdentityKey != "key" || nacos.IdentityValue != "value" {
+					t.Fatalf("Nacos auth settings were not forwarded: %+v %v", nacos, err)
+				}
 			}
 			if len(ac.files) != 0 {
 				t.Fatal("grant retained after operation")

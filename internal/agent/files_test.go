@@ -21,7 +21,7 @@ func testConnector(t *testing.T, spec *ServiceSpec) *Connector {
 			t.Fatal(err)
 		}
 	}
-	c, err := NewConnector(&AgentConfig{ServerURL: "ws://127.0.0.1:1"}, mgr, paths)
+	c, err := NewConnector(&AgentConfig{ServerURL: "ws://127.0.0.1:1", Token: "test-token"}, mgr, paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,8 +89,15 @@ func TestDeleteFileJarProtection(t *testing.T) {
 
 func TestRenameWebDir(t *testing.T) {
 	web := t.TempDir()
+	webTestWrite(t, web, "index.html", "old frontend")
 	spec := testSpec(t, web)
+	spec.WebDirNotes = map[string]string{web: "官网首页"}
 	c := testConnector(t, spec)
+	prepared, err := c.PrepareWebBackup("app", "web:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBackup := prepared["backup"].(*webBackupInfo)
 	out, err := c.RenameWebDir("app", proto.RenameDirPayload{Scope: "web:0", NewName: "dist_bak"})
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +105,57 @@ func TestRenameWebDir(t *testing.T) {
 	if _, err := os.Stat(out["to"].(string)); err != nil {
 		t.Errorf("重命名后目录不存在: %v", err)
 	}
+	if current, err := c.mgr.Get("app"); err != nil || current.Spec().WebDirs[0] != out["to"] {
+		t.Fatalf("内存中的前端目录未更新: %v %v", current, err)
+	}
+	if current, _ := c.mgr.Get("app"); current.Spec().WebDirNotes[out["to"].(string)] != "官网首页" || current.Spec().WebDirNotes[web] != "" || current.Status().WebDirNotes[out["to"].(string)] != "官网首页" {
+		t.Fatal("前端目录备注未随真实目录迁移")
+	}
+	stored, err := LoadServiceSpec(c.paths.ServiceSpec("app"))
+	if err != nil || stored.WebDirs[0] != out["to"] || stored.WebDirNotes[out["to"].(string)] != "官网首页" {
+		t.Fatalf("持久化前端目录未更新: %#v %v", stored, err)
+	}
+	backups := webTestBackups(t, c, "app", "web:0")
+	if len(backups) != 1 || backups[0].File != oldBackup.File || backups[0].Path == oldBackup.Path {
+		t.Fatalf("重命名后旧备份未迁移: %#v", backups)
+	}
+	if _, err := os.Stat(backups[0].Path); err != nil {
+		t.Fatalf("迁移后的备份不存在: %v", err)
+	}
 	if _, err := c.RenameWebDir("app", proto.RenameDirPayload{Scope: "web:0", NewName: "../evil"}); err == nil {
 		t.Error("非法目录名应被拒绝")
+	}
+}
+
+func TestRenameWebDirRestoresDirectoryWhenConfigSaveFails(t *testing.T) {
+	web := t.TempDir()
+	webTestWrite(t, web, "index.html", "old")
+	c := testConnector(t, testSpec(t, web))
+	if _, err := c.PrepareWebBackup("app", "web:0"); err != nil {
+		t.Fatal(err)
+	}
+	config := c.paths.ServiceSpec("app")
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(config, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(filepath.Dir(web), "renamed")
+	if _, err := c.RenameWebDir("app", proto.RenameDirPayload{Scope: "web:0", NewName: "renamed"}); err == nil {
+		t.Fatal("configuration save failure did not stop rename")
+	}
+	if _, err := os.Stat(web); err != nil {
+		t.Fatalf("old directory was not restored: %v", err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("new directory remained after failed save: %v", err)
+	}
+	if got, err := c.mgr.Get("app"); err != nil || got.Spec().WebDirs[0] != web {
+		t.Fatal("in-memory service definition changed after failed save")
+	}
+	if backups := webTestBackups(t, c, "app", "web:0"); len(backups) != 1 {
+		t.Fatalf("backups were not restored: %#v", backups)
 	}
 }
 

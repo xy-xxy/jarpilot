@@ -42,8 +42,8 @@ func (a *apiServer) handleWebBackup(w http.ResponseWriter, r *http.Request, node
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
 		return
 	}
-	if method == http.MethodPost && a.roleOf(r) != "admin" {
-		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可创建前端备份"))
+	if method == http.MethodPost && !canManageFilesAndBackups(a.roleOf(r)) {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权创建前端备份"))
 		return
 	}
 	if !a.nodeHasWebBackups(nodeID) {
@@ -60,6 +60,18 @@ func (a *apiServer) handleWebBackup(w http.ResponseWriter, r *http.Request, node
 	if payload.Path != "" || !validWebBackupScope(payload.Scope) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("请指定有效的前端目录 scope（web 或 web:N）"))
 		return
+	}
+	if method == http.MethodPost {
+		note, err := proto.NormalizeBackupNote(payload.Note)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		payload.Note = note
+		if note != "" && !a.nodeHasBackupNotes(nodeID) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("请先升级目标 Agent，再使用备份备注"))
+			return
+		}
 	}
 	data, err := a.hub.CallT(nodeID, action, serviceName, payload, updateJarTimeout)
 	if err != nil {

@@ -17,6 +17,10 @@ func (a *apiServer) handleServerUpgrade(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
 		return
 	}
+	if active := a.operations.others(r); len(active) > 0 {
+		writeErr(w, http.StatusConflict, fmt.Errorf("仍有 %d 项用户操作正在执行，请先到“操作任务”查看", len(active)))
+		return
+	}
 	if err := a.updater.begin(); err != nil {
 		code := http.StatusServiceUnavailable
 		if errors.Is(err, errUpgradeBusy) {
@@ -33,11 +37,15 @@ func (a *apiServer) handleServerUpgrade(w http.ResponseWriter, r *http.Request) 
 	}
 	src := filepath.Join(a.paths.UploadsDir(), id)
 	defer os.Remove(src)
+	if active := a.operations.others(r); len(active) > 0 {
+		writeErr(w, http.StatusConflict, fmt.Errorf("上传期间又有 %d 项用户操作开始执行，请先等待完成", len(active)))
+		return
+	}
 	if size == 0 {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("升级文件为空"))
 		return
 	}
-	p, err := a.updater.prepare(src, sha, size)
+	p, err := a.updater.prepare(src, sha, size, a.principalOf(r).Username)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

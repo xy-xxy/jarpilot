@@ -28,6 +28,7 @@ window.fetch = async (url, options = {}) => {
   if (url === '/api/nodes') return response(deleteTest.nodes);
   if (url === '/api/server/info') return response({ version: '0.21.0', sysinfo: {}, upgrade: { supported: false } });
   if (url === '/api/dial') return response({ endpoints: [] });
+  if (url.endsWith('/remote-web') && method === 'GET') return response({ links: [] });
   if (url.endsWith('/nginx')) return response({ configured: false });
   if (url.endsWith('/jdks')) return response({ jdks: [] });
   if (url.endsWith('/db')) return response({ conns: [] });

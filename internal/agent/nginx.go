@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,7 +56,7 @@ func (c *Connector) NginxGet() (map[string]any, error) {
 		}
 	}
 	fileOK := true
-	if ng.Type == "crest" {
+	if ng.Type == "crest" || ng.ConfFile != "" {
 		fileOK = false
 		if ng.ConfFile != "" {
 			if _, err := os.Stat(ng.ConfFile); err == nil {
@@ -66,17 +68,22 @@ func (c *Connector) NginxGet() (map[string]any, error) {
 	if cur != nil {
 		raw = *cur
 	}
+	consoleConfigured := ng.ConsoleURL != ""
+	// The URL contains a bearer token. Do not expose it through the general proxy read API.
+	ng.ConsoleURL = ""
+	raw.ConsoleURL = ""
 	running, pid, listen := c.nginxProc(ng, binOK)
 	return map[string]any{
-		"configured": configured,
-		"config":     ng,  // 补全默认值后的生效配置（运行态展示用）
-		"raw":        raw, // 原始存储值（设置表单回填用，空字段保持为空）
-		"bin_ok":     binOK,
-		"conf_ok":    confOK,
-		"file_ok":    fileOK,
-		"running":    running,
-		"pid":        pid,
-		"listen":     listen,
+		"configured":         configured,
+		"console_configured": consoleConfigured,
+		"config":             ng,  // 补全默认值后的生效配置（运行态展示用）
+		"raw":                raw, // 原始存储值（设置表单回填用，空字段保持为空）
+		"bin_ok":             binOK,
+		"conf_ok":            confOK,
+		"file_ok":            fileOK,
+		"running":            running,
+		"pid":                pid,
+		"listen":             listen,
 	}, nil
 }
 
@@ -86,7 +93,7 @@ var (
 )
 
 // nginxProc 探测反代进程运行状态/PID/监听端口：
-// crest 通过控制通道 -s status（即 crest 的 UI/控制端口）判活；nginx 读 pid 文件
+// Crest 通过 -s status 判活并读取业务监听地址；独立 Web 控制页面从 console_url 取得。
 func (c *Connector) nginxProc(ng NginxConfig, binOK bool) (bool, int, string) {
 	if !binOK {
 		return false, 0, ""
@@ -122,15 +129,41 @@ func (c *Connector) nginxProc(ng NginxConfig, binOK bool) (bool, int, string) {
 	if base == "." || base == "" {
 		return false, 0, ""
 	}
-	data, err := os.ReadFile(filepath.Join(base, "logs", "nginx.pid"))
+	paths := []string{filepath.Join(base, "logs", "nginx.pid")}
+	if runtime.GOOS == "linux" {
+		paths = append(paths, "/run/nginx.pid", "/var/run/nginx.pid")
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+		if pid > 0 && processAlive(pid) && nginxPIDMatchesBinary(pid, ng.Bin) {
+			return true, pid, ""
+		}
+	}
+	return false, 0, ""
+}
+
+func nginxPIDMatchesBinary(pid int, bin string) bool {
+	if runtime.GOOS != "linux" {
+		return true
+	}
+	if !filepath.IsAbs(bin) {
+		resolved, err := exec.LookPath(bin)
+		if err != nil {
+			return false
+		}
+		bin = resolved
+	}
+	actual, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
 	if err != nil {
-		return false, 0, ""
+		return false
 	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	if pid <= 0 {
-		return false, 0, ""
-	}
-	return processAlive(pid), pid, ""
+	wantInfo, wantErr := os.Stat(bin)
+	actualInfo, actualErr := os.Stat(actual)
+	return wantErr == nil && actualErr == nil && os.SameFile(wantInfo, actualInfo)
 }
 
 // nginxLogDir 反代日志目录：crest = <程序目录>/log；nginx = <prefix>/logs
@@ -227,19 +260,129 @@ func (c *Connector) NginxDeleteFile(p proto.FilePathPayload) (map[string]any, er
 	return map[string]any{"result": "ok"}, nil
 }
 
+// NginxRenameFile renames a regular file within its current proxy directory.
+func (c *Connector) NginxRenameFile(p proto.RenameFilePayload) (map[string]any, error) {
+	if p.Scope != "" || !validFileName(p.NewName) {
+		return nil, fmt.Errorf("非法文件名或操作范围")
+	}
+	source, err := c.nginxFilePath(p.Path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(source)
+	if err != nil {
+		return nil, fmt.Errorf("文件不存在: %s", p.Path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("只能重命名普通配置文件，不能重命名目录或符号链接")
+	}
+	destinationRel := path.Join(path.Dir(p.Path), p.NewName)
+	if destinationRel == p.Path {
+		return map[string]any{"result": "ok", "path": p.Path}, nil
+	}
+	destination, err := c.nginxFilePath(destinationRel)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(destination); err == nil {
+		return nil, fmt.Errorf("目标文件已存在: %s", destinationRel)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err := os.Rename(source, destination); err != nil {
+		return nil, fmt.Errorf("重命名文件失败: %w", err)
+	}
+	return map[string]any{"result": "ok", "path": destinationRel}, nil
+}
+
+// NginxRenameDir renames one directory beneath the configured proxy root.
+// The target name is a single path component, never an arbitrary path.
+func (c *Connector) NginxRenameDir(p proto.RenameFilePayload) (map[string]any, error) {
+	if p.Scope != "" {
+		return nil, fmt.Errorf("反向代理目录操作不接受前端文件范围")
+	}
+	if !validFileName(p.NewName) {
+		return nil, fmt.Errorf("非法目录名 %q", p.NewName)
+	}
+	source, err := c.nginxFilePath(p.Path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(source)
+	if err != nil {
+		return nil, fmt.Errorf("目录不存在: %s", p.Path)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("只能重命名普通目录")
+	}
+	destinationRel := path.Join(path.Dir(p.Path), p.NewName)
+	if destinationRel == p.Path {
+		return map[string]any{"result": "ok", "path": p.Path}, nil
+	}
+	destination, err := c.nginxFilePath(destinationRel)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(destination); err == nil {
+		return nil, fmt.Errorf("目标目录已存在: %s", destinationRel)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err := os.Rename(source, destination); err != nil {
+		return nil, fmt.Errorf("重命名目录失败: %w", err)
+	}
+	return map[string]any{"result": "ok", "path": destinationRel}, nil
+}
+
+// NginxDeleteDir removes a selected directory and its contents, without
+// allowing the configured root or a symlink target to be selected.
+func (c *Connector) NginxDeleteDir(p proto.FilePathPayload) (map[string]any, error) {
+	if p.Scope != "" || p.Tree || p.Offset != 0 {
+		return nil, fmt.Errorf("反向代理目录操作参数无效")
+	}
+	target, err := c.nginxFilePath(p.Path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		return nil, fmt.Errorf("目录不存在: %s", p.Path)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("只能删除普通目录，不能删除文件或符号链接")
+	}
+	if err := os.RemoveAll(target); err != nil {
+		return nil, fmt.Errorf("删除目录失败: %w", err)
+	}
+	return map[string]any{"result": "ok"}, nil
+}
+
 func (c *Connector) NginxSet(p NginxConfig) (map[string]any, error) {
 	t := strings.TrimSpace(p.Type)
 	if t != "" && t != "nginx" && t != "crest" {
 		return nil, fmt.Errorf("未知反向代理类型 %q", t)
 	}
+	consoleURL := strings.TrimSpace(p.ConsoleURL)
+	if t == "crest" && consoleURL != "" {
+		if _, _, err := crestConsoleTarget(consoleURL); err != nil {
+			return nil, err
+		}
+	}
+	if t == "crest" && consoleURL == "" && !p.ClearConsoleURL {
+		old := c.nginxCfg()
+		if old != nil && old.Type == "crest" {
+			consoleURL = old.ConsoleURL
+		}
+	}
 	c.cfgMu.Lock()
 	candidate := *c.cfg
 	candidate.Nginx = &NginxConfig{
-		Type:     t,
-		Bin:      strings.TrimSpace(p.Bin),
-		Prefix:   strings.TrimSpace(p.Prefix),
-		ConfDir:  strings.TrimSpace(p.ConfDir),
-		ConfFile: strings.TrimSpace(p.ConfFile),
+		Type:       t,
+		Bin:        strings.TrimSpace(p.Bin),
+		Prefix:     strings.TrimSpace(p.Prefix),
+		ConfDir:    strings.TrimSpace(p.ConfDir),
+		ConfFile:   strings.TrimSpace(p.ConfFile),
+		ConsoleURL: consoleURL,
 	}
 	err := SaveAgentConfig(c.paths.AgentConfig(), &candidate)
 	if err == nil {
@@ -496,6 +639,9 @@ func (c *Connector) NginxExec(p proto.NginxExecPayload) (map[string]any, error) 
 			args = append(args, "-p", ng.Prefix)
 			workDir = ng.Prefix
 		}
+		if ng.ConfFile != "" {
+			args = append(args, "-c", ng.ConfFile)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), nginxExecTimeout)
 	defer cancel()
@@ -537,6 +683,9 @@ func (c *Connector) nginxStart(ng NginxConfig) (map[string]any, error) {
 		if ng.Prefix != "" {
 			args = append(args, "-p", ng.Prefix)
 			workDir = ng.Prefix
+		}
+		if ng.ConfFile != "" {
+			args = append(args, "-c", ng.ConfFile)
 		}
 	}
 	cmd := exec.Command(ng.Bin, args...)

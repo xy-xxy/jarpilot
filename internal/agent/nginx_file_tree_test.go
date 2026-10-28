@@ -32,6 +32,88 @@ func nginxTreeFiles(t *testing.T, c *Connector, path string, offset int) ([]prot
 	return out["files"].([]proto.FileInfo), out
 }
 
+func TestNginxFileRenameKeepsPathAndRejectsUnsafeTargets(t *testing.T) {
+	for _, proxyType := range []string{"nginx", "crest"} {
+		t.Run(proxyType, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			webTestWrite(t, root, "sites/old.conf", "old content")
+			webTestWrite(t, root, "sites/existing.conf", "existing content")
+			webTestWrite(t, outside, "external.conf", "outside")
+			makePathTestSymlink(t, filepath.Join(outside, "external.conf"), filepath.Join(root, "sites", "linked.conf"))
+			c := nginxTreeConnector(t, proxyType, root)
+			for _, p := range []proto.RenameFilePayload{
+				{Path: "sites/old.conf", NewName: "existing.conf"},
+				{Path: "sites/old.conf", NewName: "../escape.conf"},
+				{Path: "../outside", NewName: "new.conf"},
+				{Path: "sites", NewName: "new"},
+				{Path: "sites/linked.conf", NewName: "renamed.conf"},
+				{Path: "sites/old.conf", NewName: "new.conf", Scope: "web:0"},
+			} {
+				if _, err := c.NginxRenameFile(p); err == nil {
+					t.Fatalf("unsafe file rename accepted: %+v", p)
+				}
+			}
+			payload, _ := json.Marshal(proto.RenameFilePayload{Path: "sites/old.conf", NewName: "new.conf"})
+			data, err := c.handle(&proto.Message{Action: proto.ActionNginxRenameFile, Payload: payload})
+			if err != nil || !strings.Contains(string(data), `"path":"sites/new.conf"`) {
+				t.Fatalf("file rename RPC failed: %s %v", data, err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, "sites", "old.conf")); !os.IsNotExist(err) {
+				t.Fatalf("old file still exists: %v", err)
+			}
+			if content, err := os.ReadFile(filepath.Join(root, "sites", "new.conf")); err != nil || string(content) != "old content" {
+				t.Fatalf("renamed file changed content: %q %v", content, err)
+			}
+			if content, err := os.ReadFile(filepath.Join(outside, "external.conf")); err != nil || string(content) != "outside" {
+				t.Fatalf("outside file changed: %q %v", content, err)
+			}
+		})
+	}
+}
+
+func TestNginxDirectoryRenameAndRecursiveDelete(t *testing.T) {
+	for _, proxyType := range []string{"nginx", "crest"} {
+		t.Run(proxyType, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			webTestWrite(t, root, "sites/old/assets/app.js", "app")
+			webTestWrite(t, root, "sites/taken/existing.conf", "existing")
+			webTestWrite(t, outside, "keep.conf", "keep")
+			c := nginxTreeConnector(t, proxyType, root)
+			if _, err := c.NginxRenameDir(proto.RenameFilePayload{Path: "sites/old", NewName: "taken"}); err == nil {
+				t.Fatal("rename replaced an existing directory")
+			}
+			for _, p := range []proto.RenameFilePayload{{Path: "", NewName: "root"}, {Path: "../outside", NewName: "bad"}, {Path: "sites/old", NewName: "../outside"}, {Path: "sites/old/assets/app.js", NewName: "file"}} {
+				if _, err := c.NginxRenameDir(p); err == nil {
+					t.Fatalf("unsafe directory rename accepted: %+v", p)
+				}
+			}
+			out, err := c.NginxRenameDir(proto.RenameFilePayload{Path: "sites/old", NewName: "new"})
+			if err != nil || out["path"] != "sites/new" {
+				t.Fatalf("rename result: %#v %v", out, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(root, "sites", "new", "assets", "app.js")); err != nil || string(data) != "app" {
+				t.Fatalf("renamed directory lost content: %q %v", data, err)
+			}
+			makePathTestSymlink(t, outside, filepath.Join(root, "sites", "new", "outside-link"))
+			for _, p := range []string{"", "../outside", "sites/new/assets/app.js", "sites/taken/existing.conf", "sites/new/outside-link"} {
+				if _, err := c.NginxDeleteDir(proto.FilePathPayload{Path: p}); err == nil {
+					t.Fatalf("unsafe directory deletion accepted: %q", p)
+				}
+			}
+			payload, _ := json.Marshal(proto.FilePathPayload{Path: "sites/new"})
+			if _, err := c.handle(&proto.Message{Action: proto.ActionNginxDeleteDir, Payload: payload}); err != nil {
+				t.Fatalf("directory delete RPC: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, "sites", "new")); !os.IsNotExist(err) {
+				t.Fatalf("directory still exists: %v", err)
+			}
+			if data, err := os.ReadFile(filepath.Join(outside, "keep.conf")); err != nil || string(data) != "keep" {
+				t.Fatalf("directory deletion followed a symlink: %q %v", data, err)
+			}
+		})
+	}
+}
+
 func TestNginxFileTreeLazyDepthEmptyAndLegacyCompatibility(t *testing.T) {
 	for _, proxyType := range []string{"nginx", "crest"} {
 		t.Run(proxyType, func(t *testing.T) {

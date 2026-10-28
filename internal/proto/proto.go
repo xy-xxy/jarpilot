@@ -1,7 +1,22 @@
 // Package proto 定义 Agent 与 Server 之间 WebSocket 消息格式
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+const BackupNoteMaxRunes = 500
+
+func NormalizeBackupNote(note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if !utf8.ValidString(note) || utf8.RuneCountInString(note) > BackupNoteMaxRunes {
+		return "", fmt.Errorf("备份备注最多 %d 个字符，且必须是有效文本", BackupNoteMaxRunes)
+	}
+	return note, nil
+}
 
 const (
 	TypeRegister     = "register" // agent -> server，连接后第一条
@@ -14,53 +29,79 @@ const (
 
 // 远程操作（与 agent 本地 API 语义一致）
 const (
-	ActionList            = "list"
-	ActionGet             = "get"
-	ActionAdd             = "add" // 严格新建：名称或 jar 路径冲突则拒绝
-	ActionUpsert          = "upsert"
-	ActionRemove          = "remove"
-	ActionStart           = "start"
-	ActionStop            = "stop"
-	ActionRestart         = "restart"
-	ActionInspectExisting = "inspect_existing"
-	ActionAddExisting     = "add_existing"
-	ActionLogs            = "logs"
-	ActionClearLogs       = "clear_logs"
+	ActionList              = "list"
+	ActionPing              = "ping"
+	ActionJarPreflight      = "jar_preflight"
+	ActionGet               = "get"
+	ActionAdd               = "add" // 严格新建：名称或 jar 路径冲突则拒绝
+	ActionUpsert            = "upsert"
+	ActionRemove            = "remove"
+	ActionStart             = "start"
+	ActionStop              = "stop"
+	ActionRestart           = "restart"
+	ActionInspectExisting   = "inspect_existing"
+	ActionListJavaProcesses = "list_java_processes"
+	ActionAddExisting       = "add_existing"
+	ActionLogs              = "logs"
+	ActionClearLogs         = "clear_logs"
 	// 阶段三：jar 分发与回滚
-	ActionUpdateJar    = "update_jar"
-	ActionBackups      = "list_backups"
-	ActionDeleteBackup = "delete_backup"
-	ActionRollback     = "rollback"
-	ActionPutFile      = "put_file"
+	ActionUpdateJar     = "update_jar"
+	ActionBackups       = "list_backups"
+	ActionDeleteBackup  = "delete_backup"
+	ActionSetBackupNote = "set_backup_note"
+	ActionRollback      = "rollback"
+	ActionPutFile       = "put_file"
 	// 配置文件在线编辑
-	ActionListFiles  = "list_files"
-	ActionReadFile   = "read_file"
-	ActionWriteFile  = "write_file"
-	ActionDeleteFile = "delete_file"
-	ActionRenameFile = "rename_file"
+	ActionListFiles     = "list_files"
+	ActionReadFile      = "read_file"
+	ActionReadFileChunk = "read_file_chunk"
+	ActionWriteFile     = "write_file"
+	ActionDeleteFile    = "delete_file"
+	ActionRenameFile    = "rename_file"
+	ActionCreateDir     = "create_dir"
+	ActionMoveFile      = "move_file"
 	// 前端目录整体重命名（发版备份用）
-	ActionRenameDir  = "web_rename_dir"
-	ActionWebBackup  = "web_backup"
-	ActionWebBackups = "web_backups"
+	ActionRenameDir   = "web_rename_dir"
+	ActionWebBackup   = "web_backup"
+	ActionWebBackups  = "web_backups"
+	ActionWebRollback = "web_rollback"
 	// nginx 管理（节点级）
-	ActionNginxGet   = "nginx_get"
-	ActionNginxSet   = "nginx_set"
-	ActionNginxFiles = "nginx_files"
-	ActionNginxRead  = "nginx_read"
-	ActionNginxWrite = "nginx_write"
-	ActionNginxExec  = "nginx_exec"
+	ActionNginxGet         = "nginx_get"
+	ActionCrestConsoleInfo = "crest_console_info"
+	ActionNginxDiscover    = "nginx_discover"
+	ActionNginxSet         = "nginx_set"
+	ActionNginxFiles       = "nginx_files"
+	ActionNginxRead        = "nginx_read"
+	ActionNginxReadChunk   = "nginx_read_chunk"
+	ActionNginxWrite       = "nginx_write"
+	ActionNginxExec        = "nginx_exec"
 	// 上传文件到反向代理配置目录
 	ActionNginxPutFile    = "nginx_put_file"
 	ActionNginxDeleteFile = "nginx_delete_file"
+	ActionNginxRenameFile = "nginx_rename_file"
+	ActionNginxRenameDir  = "nginx_rename_dir"
+	ActionNginxDeleteDir  = "nginx_delete_dir"
 	ActionNginxLogList    = "nginx_log_list"
 	ActionNginxLogTail    = "nginx_log_tail"
 	ActionNginxLogClear   = "nginx_log_clear"
 	// 机器实时信息（CPU/内存/磁盘等）
-	ActionSysInfo = "sysinfo"
+	ActionSysInfo             = "sysinfo"
+	ActionMachineReboot       = "machine_reboot"
+	ActionMachineRebootStatus = "machine_reboot_status"
+	ActionMachineRebootCancel = "machine_reboot_cancel"
+
 	// JDK 管理：上传压缩包解压安装 / 列表 / 删除
-	ActionJdkList    = "jdk_list"
-	ActionJdkInstall = "jdk_install"
-	ActionJdkDelete  = "jdk_delete"
+	ActionJdkList              = "jdk_list"
+	ActionJdkInstall           = "jdk_install"
+	ActionJdkDelete            = "jdk_delete"
+	ActionJdkCertImport        = "jdk_cert_import"
+	ActionNacosInstall         = "nacos_install"
+	ActionNacosManage          = "nacos_manage"
+	ActionBinaryServiceInstall = "binary_service_install"
+	ActionMachineEnvGet        = "machine_env_get"
+	ActionMachineEnvSet        = "machine_env_set"
+	ActionSystemTimeGet        = "system_time_get"
+	ActionSystemTimeSet        = "system_time_set"
 	// agent 自升级：下发新二进制，换血后自动重启
 	ActionAgentUpdate = "agent_update"
 	// 导出该节点全部服务定义
@@ -74,45 +115,132 @@ const (
 	ActionDBRemove = "db_remove"
 	ActionDBPing   = "db_ping"
 	ActionDBQuery  = "db_query"
+	ActionDBData   = "db_data"
+	// Agent TCP relay, used by the controller to reach another Agent through this one.
+	ActionRelayOpen  = "relay_open"
+	ActionRelayRead  = "relay_read"
+	ActionRelayWrite = "relay_write"
+	ActionRelayClose = "relay_close"
 )
+
+type RelayPayload struct {
+	ID      string `json:"id"`
+	Address string `json:"address,omitempty"`
+	Service string `json:"service,omitempty"`
+	Data    []byte `json:"data,omitempty"`
+	Max     int    `json:"max,omitempty"`
+	WaitMS  int    `json:"wait_ms,omitempty"`
+}
+
+type RelayReadResult struct {
+	Data []byte `json:"data,omitempty"`
+	EOF  bool   `json:"eof,omitempty"`
+}
+
+// SystemTimePayload carries the administrator browser's own UTC clock and
+// IANA time zone. The controller never substitutes its local clock.
+type SystemTimePayload struct {
+	ClientUTCMS       int64  `json:"client_utc_ms"`
+	TimeZone          string `json:"time_zone"`
+	EstimatedOneWayMS int64  `json:"estimated_one_way_ms,omitempty"`
+}
 
 // DBConn 数据库连接定义
 type DBConn struct {
 	Name     string `json:"name" yaml:"name"`
-	Type     string `json:"type" yaml:"type"` // redis | mysql | oracle
+	Type     string `json:"type" yaml:"type"` // redis | mysql | oracle | dm
 	Host     string `json:"host" yaml:"host"`
 	Port     int    `json:"port" yaml:"port"`
 	User     string `json:"user,omitempty" yaml:"user,omitempty"`
 	Password string `json:"password,omitempty" yaml:"password,omitempty"`
-	// DBName redis=库号(0)；mysql=schema；oracle=service name 或 SID
+	// DBName redis=库号(0)；mysql=schema；oracle=service name 或 SID；dm=登录后的默认 Schema
 	DBName string `json:"db_name,omitempty" yaml:"db_name,omitempty"`
 	// PasswordSet 仅用于 set 请求：true=按 Password 字段设置（空=清空）；false 且空=保留原密码。不持久化
-	PasswordSet bool `json:"password_set,omitempty" yaml:"-"`
+	PasswordSet bool   `json:"password_set,omitempty" yaml:"-"`
+	Revision    string `json:"revision,omitempty" yaml:"-"`
+	CreateOnly  bool   `json:"create_only,omitempty" yaml:"-"`
+}
+
+// DBDataPayload describes structured database operations. Values are strings
+// or explicit NULLs, keeping large integers out of JavaScript number conversion.
+type DBDataPayload struct {
+	Name         string             `json:"name"`
+	Op           string             `json:"op"`
+	Expected     string             `json:"expected,omitempty"`
+	Table        string             `json:"table,omitempty"`
+	Limit        int                `json:"limit,omitempty"`
+	Offset       int                `json:"offset,omitempty"`
+	FilterColumn string             `json:"filter_column,omitempty"`
+	FilterOp     string             `json:"filter_op,omitempty"`
+	FilterValue  string             `json:"filter_value,omitempty"`
+	SortColumn   string             `json:"sort_column,omitempty"`
+	SortDesc     bool               `json:"sort_desc,omitempty"`
+	Values       map[string]*string `json:"values,omitempty"`
+	RowToken     string             `json:"row_token,omitempty"`
+	Key          string             `json:"key"`
+	Pattern      string             `json:"pattern,omitempty"`
+	Cursor       string             `json:"cursor,omitempty"`
+	Value        string             `json:"value"`
+	KeyType      string             `json:"key_type,omitempty"`
+	Entries      []DBRedisEntry     `json:"entries,omitempty"`
+	TTL          *int64             `json:"ttl,omitempty"`
+}
+
+type DBRedisEntry struct {
+	Field string `json:"field"`
+	Value string `json:"value"`
+	Score string `json:"score,omitempty"`
 }
 
 type DBQueryPayload struct {
-	Name string `json:"name"`
+	Name     string `json:"name"`
+	Expected string `json:"expected,omitempty"`
 	// Query mysql/oracle=SQL；redis=命令行（空格分隔）
 	Query string `json:"query"`
 }
 
 type DBNamePayload struct {
-	Name string `json:"name"`
+	Name     string `json:"name"`
+	Expected string `json:"expected,omitempty"`
 }
 
 type NodeInfo struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	OS               string `json:"os"`
-	Arch             string `json:"arch"`
-	Version          string `json:"version"`
-	DataDir          string `json:"data_dir"`
-	IP               string `json:"ip,omitempty"`
-	ControlFiles     bool   `json:"control_files,omitempty"`
-	PreserveUpgrade  bool   `json:"preserve_upgrade,omitempty"`
-	ExistingServices bool   `json:"existing_services,omitempty"`
-	WebBackups       bool   `json:"web_backups,omitempty"`
-	BackupDelete     bool   `json:"backup_delete,omitempty"`
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	OS                   string `json:"os"`
+	Arch                 string `json:"arch"`
+	Version              string `json:"version"`
+	DataDir              string `json:"data_dir"`
+	IP                   string `json:"ip,omitempty"`
+	ControlFiles         bool   `json:"control_files,omitempty"`
+	PreserveUpgrade      bool   `json:"preserve_upgrade,omitempty"`
+	ExistingServices     bool   `json:"existing_services,omitempty"`
+	ManagedProcesses     bool   `json:"managed_processes,omitempty"`
+	StartDependencies    bool   `json:"start_dependencies,omitempty"`
+	WebBackups           bool   `json:"web_backups,omitempty"`
+	WebDirNotes          bool   `json:"web_dir_notes,omitempty"`
+	WebRollback          bool   `json:"web_rollback,omitempty"`
+	BackupDelete         bool   `json:"backup_delete,omitempty"`
+	BackupNotes          bool   `json:"backup_notes,omitempty"`
+	DBData               bool   `json:"db_data,omitempty"`
+	MachineReboot        bool   `json:"machine_reboot,omitempty"`
+	RebootControl        bool   `json:"reboot_control,omitempty"`
+	FileManage           bool   `json:"file_manage,omitempty"`
+	FileDownload         bool   `json:"file_download,omitempty"`
+	FrontendOnly         bool   `json:"frontend_only,omitempty"`
+	NginxDirManage       bool   `json:"nginx_dir_manage,omitempty"`
+	NginxFileRename      bool   `json:"nginx_file_rename,omitempty"`
+	LatencyProbe         bool   `json:"latency_probe,omitempty"`
+	JarPreflight         bool   `json:"jar_preflight,omitempty"`
+	SafeDeploy           bool   `json:"safe_deploy,omitempty"`
+	NacosInstall         bool   `json:"nacos_install,omitempty"`
+	NacosManage          bool   `json:"nacos_manage,omitempty"`
+	BinaryServiceInstall bool   `json:"binary_service_install,omitempty"`
+	ServiceConsole       bool   `json:"service_console,omitempty"`
+	CrestConsole         bool   `json:"crest_console,omitempty"`
+	JdkCertImport        bool   `json:"jdk_cert_import,omitempty"`
+	MachineEnv           bool   `json:"machine_env,omitempty"`
+	SystemTime           bool   `json:"system_time,omitempty"`
 }
 
 type Message struct {
@@ -149,6 +277,7 @@ type UpdateJarPayload struct {
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
 	Restart bool   `json:"restart"`
+	Note    string `json:"note,omitempty"`
 	// DownloadBaseURL 可选；正向连接时由控制端提供 HTTP(S) 文件下载基址。
 	DownloadBaseURL string `json:"download_base_url,omitempty"`
 	TransferID      string `json:"transfer_id,omitempty"`
@@ -167,6 +296,7 @@ type PutFilePayload struct {
 	Scope string `json:"scope,omitempty"`
 	// WebBackupID reuses one verified pre-update snapshot across a multi-file web upload.
 	WebBackupID string `json:"web_backup_id,omitempty"`
+	Note        string `json:"note,omitempty"`
 	// Extract 上传的是 zip 包：解压到目标目录（Path 为子目录，可为空）
 	Extract         bool   `json:"extract,omitempty"`
 	DownloadBaseURL string `json:"download_base_url,omitempty"`
@@ -176,6 +306,14 @@ type PutFilePayload struct {
 type RollbackPayload struct {
 	// File 备份文件名（list_backups 返回）；留空取最新一份
 	File string `json:"file"`
+	Note string `json:"note,omitempty"`
+}
+
+type BackupNotePayload struct {
+	File         string `json:"file"`
+	Scope        string `json:"scope,omitempty"`
+	ExpectedPath string `json:"expected_path,omitempty"`
+	Note         string `json:"note"`
 }
 
 // DeleteBackupPayload identifies a single managed archive, never an arbitrary path.
@@ -185,6 +323,14 @@ type DeleteBackupPayload struct {
 	ExpectedPath string `json:"expected_path,omitempty"`
 }
 
+// WebRollbackPayload selects one managed ZIP in the service's configured web root.
+type WebRollbackPayload struct {
+	Scope        string `json:"scope"`
+	File         string `json:"file"`
+	ExpectedPath string `json:"expected_path,omitempty"`
+	Note         string `json:"note,omitempty"`
+}
+
 // NginxExecPayload op: test(-t) | reload(-s reload) | version(-v)
 type NginxExecPayload struct {
 	Op string `json:"op"`
@@ -192,10 +338,27 @@ type NginxExecPayload struct {
 
 type FilePathPayload struct {
 	Path string `json:"path"`
+	Note string `json:"note,omitempty"`
 	// Scope ""=jar 目录；"web:N"=服务的第 N 个前端目录
 	Scope  string `json:"scope,omitempty"`
 	Tree   bool   `json:"tree,omitempty"`
 	Offset int    `json:"offset,omitempty"`
+}
+
+const MaxFileDownloadChunk = 256 << 10
+
+type FileChunkPayload struct {
+	Path     string `json:"path"`
+	Scope    string `json:"scope,omitempty"`
+	Offset   int64  `json:"offset"`
+	Limit    int    `json:"limit"`
+	Revision string `json:"revision,omitempty"`
+}
+
+type FileChunkResult struct {
+	Data     []byte `json:"data"`
+	Size     int64  `json:"size"`
+	Revision string `json:"revision"`
 }
 
 // RenameDirPayload 整体重命名服务的某个前端目录（发版备份用）
@@ -208,6 +371,11 @@ type RenameFilePayload struct {
 	Path    string `json:"path"`
 	NewName string `json:"new_name"`
 	Scope   string `json:"scope,omitempty"`
+}
+
+type MoveFilePayload struct {
+	Path        string `json:"path"`
+	Destination string `json:"destination"`
 }
 
 type WriteFilePayload struct {
@@ -228,23 +396,105 @@ type JdkInstallPayload struct {
 	TransferID      string `json:"transfer_id,omitempty"`
 }
 
+type JdkCertImportPayload struct {
+	FileID          string `json:"file_id"`
+	SHA256          string `json:"sha256"`
+	Size            int64  `json:"size"`
+	Name            string `json:"name"`
+	Alias           string `json:"alias"`
+	StorePassword   string `json:"store_password"`
+	DownloadBaseURL string `json:"download_base_url,omitempty"`
+	TransferID      string `json:"transfer_id,omitempty"`
+}
+
+type NacosInstallPayload struct {
+	FileID          string `json:"file_id"`
+	SHA256          string `json:"sha256"`
+	Size            int64  `json:"size"`
+	Name            string `json:"name"`
+	Major           int    `json:"major"`
+	Format          string `json:"format"`
+	JavaHome        string `json:"java_home,omitempty"`
+	Port            int    `json:"port"`
+	MemoryMB        int    `json:"memory_mb"`
+	AutoStart       bool   `json:"auto_start"`
+	Start           bool   `json:"start"`
+	AuthConfigured  bool   `json:"auth_configured,omitempty"`
+	AuthEnabled     bool   `json:"auth_enabled,omitempty"`
+	TokenSecret     string `json:"token_secret,omitempty"`
+	IdentityKey     string `json:"identity_key,omitempty"`
+	IdentityValue   string `json:"identity_value,omitempty"`
+	DownloadBaseURL string `json:"download_base_url,omitempty"`
+	TransferID      string `json:"transfer_id,omitempty"`
+}
+
+type NacosManagePayload struct {
+	Op            string `json:"op"`
+	Major         int    `json:"major"`
+	Port          int    `json:"port"`
+	Username      string `json:"username"`
+	Password      string `json:"password"`
+	NewPassword   string `json:"new_password,omitempty"`
+	NamespaceID   string `json:"namespace_id,omitempty"`
+	NamespaceName string `json:"namespace_name,omitempty"`
+	NamespaceDesc string `json:"namespace_desc,omitempty"`
+	Group         string `json:"group,omitempty"`
+	DataID        string `json:"data_id,omitempty"`
+	Content       string `json:"content,omitempty"`
+	ConfigType    string `json:"config_type,omitempty"`
+	ExpectedMD5   string `json:"expected_md5,omitempty"`
+	PageNo        int    `json:"page_no,omitempty"`
+	PageSize      int    `json:"page_size,omitempty"`
+}
+
+type BinaryServiceInstallPayload struct {
+	FileID          string `json:"file_id"`
+	SHA256          string `json:"sha256"`
+	Size            int64  `json:"size"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind"` // redis | minio | rustfs
+	Bind            string `json:"bind"`
+	Port            int    `json:"port"`
+	ConsolePort     int    `json:"console_port,omitempty"`
+	DataDir         string `json:"data_dir,omitempty"`
+	Username        string `json:"username,omitempty"`
+	Password        string `json:"password,omitempty"`
+	AutoStart       bool   `json:"auto_start"`
+	Start           bool   `json:"start"`
+	DownloadBaseURL string `json:"download_base_url,omitempty"`
+	TransferID      string `json:"transfer_id,omitempty"`
+}
+
 type JdkNamePayload struct {
 	Name string `json:"name"`
 }
 
 type JdkInfo struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	HasJava bool   `json:"has_java"`
-	ModTime string `json:"mod_time"`
+	Name          string        `json:"name"`
+	Path          string        `json:"path"`
+	HasJava       bool          `json:"has_java"`
+	ModTime       string        `json:"mod_time"`
+	ImportedCerts []JdkCertInfo `json:"imported_certs,omitempty"`
+	CertError     string        `json:"cert_error,omitempty"`
+}
+
+type JdkCertInfo struct {
+	Alias      string `json:"alias"`
+	Subject    string `json:"subject"`
+	Issuer     string `json:"issuer"`
+	SHA256     string `json:"sha256"`
+	NotBefore  string `json:"not_before"`
+	NotAfter   string `json:"not_after"`
+	ImportedAt string `json:"imported_at"`
 }
 
 type FileInfo struct {
-	Name    string `json:"name"`
-	Size    int64  `json:"size"`
-	ModTime string `json:"mod_time"`
-	IsDir   bool   `json:"is_dir,omitempty"`
-	IsLink  bool   `json:"is_link,omitempty"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	ModTime   string `json:"mod_time"`
+	IsDir     bool   `json:"is_dir,omitempty"`
+	IsLink    bool   `json:"is_link,omitempty"`
+	IsRegular bool   `json:"is_regular,omitempty"`
 	// Editable 文本文件且 ≤1MB
 	Editable bool `json:"editable"`
 }
@@ -253,4 +503,5 @@ type BackupInfo struct {
 	File    string `json:"file"`
 	Size    int64  `json:"size"`
 	ModTime string `json:"mod_time"`
+	Note    string `json:"note,omitempty"`
 }

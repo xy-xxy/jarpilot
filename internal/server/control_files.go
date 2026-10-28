@@ -16,13 +16,14 @@ import (
 // A grant belongs to one upload operation on one authenticated connection.
 // File IDs alone do not authorize reads. Reconnects do not inherit grants.
 type fileGrant struct {
-	file    *os.File
-	fileID  string
-	size    int64
-	expires time.Time
+	file     *os.File
+	fileID   string
+	size     int64
+	expires  time.Time
+	progress func(int64)
 }
 
-func (c *agentConn) allowFile(dir, fileID string, size int64, timeout time.Duration) (string, func(), error) {
+func (c *agentConn) allowFile(dir, fileID string, size int64, timeout time.Duration, progress ...func(int64)) (string, func(), error) {
 	if !fileIDRe.MatchString(fileID) || size < 0 || size > proto.MaxFileSize {
 		return "", nil, fmt.Errorf("非法文件传输参数")
 	}
@@ -50,7 +51,11 @@ func (c *agentConn) allowFile(dir, fileID string, size int64, timeout time.Durat
 	if c.files == nil {
 		c.files = map[string]*fileGrant{}
 	}
-	c.files[id] = &fileGrant{file: f, fileID: fileID, size: size, expires: time.Now().Add(timeout)}
+	var report func(int64)
+	if len(progress) > 0 {
+		report = progress[0]
+	}
+	c.files[id] = &fileGrant{file: f, fileID: fileID, size: size, expires: time.Now().Add(timeout), progress: report}
 	return id, func() {
 		c.fileMu.Lock()
 		defer c.fileMu.Unlock()
@@ -101,5 +106,8 @@ func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
 	}
 	out.Data, _ = json.Marshal(proto.FileChunk{TransferID: p.TransferID, FileID: p.FileID, Offset: p.Offset, Data: buf[:n], EOF: p.Offset+int64(n) == g.size})
 	out.OK = true
+	if g.progress != nil {
+		g.progress(p.Offset + int64(n))
+	}
 	return out
 }

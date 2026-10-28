@@ -141,6 +141,16 @@ const run = `<script>
   resolveClear(pending, 500); await failure;
   assert(shown() === contentBeforeFailure && !button().disabled && document.getElementById('toast').textContent.includes('truncate denied'), 'clear failure lost content/button/error');
 
+  myRole = 'developer';
+  await openLogs('developer-service');
+  assert(button().style.display !== 'none', 'developer service log clear is hidden');
+  await clearAndCheck('/api/nodes/node%2Fone/services/developer-service/logs', '', false);
+  await openLogs('@agent');
+  const developerPostCount = postCount();
+  await clearCurrentLog();
+  assert(button().style.display === 'none' && postCount() === developerPostCount, 'developer cleared a system log');
+  myRole = 'admin';
+
   goHome(); await sleep(0); auditOpen = true; await renderAudit();
   logTest.confirm = false; const auditCanceled = postCount(); await clearAuditLog();
   assert(postCount() === auditCanceled && auditEntries.length === 1, 'canceled audit clear changed records');

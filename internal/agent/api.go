@@ -157,11 +157,11 @@ func (a *apiServer) handleService(w http.ResponseWriter, r *http.Request) {
 	}
 	switch action {
 	case "start":
-		err = sup.Start()
+		err = a.mgr.StartWithDependencies(name)
 	case "stop":
 		err = sup.Stop()
 	case "restart":
-		err = sup.Restart()
+		err = a.mgr.RestartWithDependencies(name)
 	default:
 		writeErr(w, http.StatusNotFound, fmt.Errorf("未知操作 %q", action))
 		return

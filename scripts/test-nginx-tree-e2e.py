@@ -7,6 +7,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from e2e_auth import add_auth
+
 
 def main():
     base, node1, node2, workspace = sys.argv[1:]
@@ -15,6 +17,7 @@ def main():
     def request(path, data=None, method=None, failure=False):
         req = urllib.request.Request(base + path, data=json.dumps(data).encode() if data is not None else None,
                                      method=method, headers={"Content-Type": "application/json"})
+        add_auth(req)
         try:
             with urllib.request.urlopen(req, timeout=30) as response:
                 result = json.load(response)
@@ -24,6 +27,12 @@ def main():
             raise AssertionError(error.read().decode()) from error
         assert not failure, "unsafe proxy tree request succeeded"
         return result
+
+    def download(path):
+        req = urllib.request.Request(base + path, method="GET")
+        add_auth(req)
+        with urllib.request.urlopen(req, timeout=30) as response:
+            return response.read(), response.headers
 
     for index, node in enumerate([node1, node2], 1):
         endpoint = f"/api/nodes/{node}/nginx"
@@ -35,6 +44,8 @@ def main():
         (root / "nginx.conf").write_text("events {}\nhttp {}\n")
         (root / "crest.yml").write_text("listen: ':8080'\n")
         (root / deep / "app.conf").write_text("original config")
+        binary = bytes(range(256)) * 1200
+        (root / deep / "large.bin").write_bytes(binary)
         for i in range(1003):
             (root / "pages" / (str(i) + ".conf")).write_text(str(i))
         outside = work / ("proxy-outside-" + str(index))
@@ -45,8 +56,10 @@ def main():
         for kind in ["nginx", "crest"]:
             config = {"type": kind, "bin": "/bin/true", "prefix": str(root), "conf_dir": str(root)}
             if kind == "crest":
-                config = {"type": kind, "bin": "/bin/true", "conf_file": str(root / "crest.yml")}
-            request(endpoint, config, method="PUT")
+                config = {"type": kind, "bin": "/bin/true", "conf_file": str(root / "crest.yml"), "console_url": "http://127.0.0.1:19090/ui?token=test-secret"}
+            saved = request(endpoint, config, method="PUT")
+            if kind == "crest":
+                assert saved["console_configured"] and not saved["config"].get("console_url")
             tree = request(endpoint + "/files?tree=1")
             assert tree["tree"] and pathlib.Path(tree["conf_dir"]).resolve() == root.resolve()
             entries = {item["name"]: item for item in tree["files"]}
@@ -55,6 +68,9 @@ def main():
             assert request(endpoint + "/files?tree=1&path=empty")["files"] == []
             leaf = request(endpoint + "/files?tree=1&path=" + urllib.parse.quote(deep, safe=""))["files"]
             assert leaf[0]["name"] == deep + "/app.conf"
+            body, headers = download(endpoint + "/download?path=" + urllib.parse.quote(deep + "/large.bin", safe=""))
+            assert body == binary and headers.get_content_type() == "application/octet-stream"
+            assert "large.bin" in headers["Content-Disposition"]
             first = request(endpoint + "/files?tree=1&path=pages")
             second = request(endpoint + "/files?tree=1&path=pages&offset=" + str(first["next_offset"]))
             names = [item["name"] for item in first["files"] + second["files"]]

@@ -55,10 +55,22 @@ func TestAuthRoles(t *testing.T) {
 	}
 }
 
-func TestAuthOpenWhenNoPasswords(t *testing.T) {
+func TestAuthFailsClosedWhenNoPasswords(t *testing.T) {
 	h := testHandler(t, &Config{ListenAddr: "x", Token: "tok"})
-	if got := req(h, "GET", "/api/nodes", "", "").Code; got != 200 {
-		t.Errorf("免密模式 GET = %d, want 200", got)
+	if got := req(h, "GET", "/api/nodes", "", "").Code; got != 401 {
+		t.Errorf("无密码配置必须拒绝访问，GET = %d, want 401", got)
+	}
+}
+
+func TestAuthRateLimitAfterRepeatedFailures(t *testing.T) {
+	h := testHandler(t, &Config{ListenAddr: "x", Token: "tok", UIPassword: "secure-password"})
+	for i := 0; i < authFailureLimit; i++ {
+		if got := req(h, "GET", "/api/nodes", "u", "wrong").Code; got != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status=%d, want 401", i+1, got)
+		}
+	}
+	if got := req(h, "GET", "/api/nodes", "u", "secure-password").Code; got != http.StatusTooManyRequests {
+		t.Fatalf("locked address status=%d, want 429", got)
 	}
 }
 
@@ -86,11 +98,11 @@ func TestMutatingRequestsAudited(t *testing.T) {
 	paths := NewPaths(dir)
 	_ = paths.EnsureDirs()
 	hub := NewHub("tok", paths.NodesFile())
-	cfg := &Config{ListenAddr: "x", Token: "tok"}
+	cfg := &Config{ListenAddr: "x", Token: "tok", UIPassword: "admin"}
 	h := NewHandler(hub, cfg, paths, NewDialer(hub, cfg.Token, filepath.Join(dir, "dial.json"), nil))
 
-	req(h, "POST", "/api/nodes/zz/label", "", "")
-	req(h, "GET", "/api/nodes", "", "")
+	req(h, "POST", "/api/nodes/zz/label", "u", "admin")
+	req(h, "GET", "/api/nodes", "u", "admin")
 
 	aud := NewAuditor(paths.AuditLog())
 	entries := aud.ReadLast(10)

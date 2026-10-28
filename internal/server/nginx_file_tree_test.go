@@ -61,3 +61,38 @@ func TestNginxFileTreeQueryAndPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestNginxDirectoryMutationRoutes(t *testing.T) {
+	_, handler, calls := webBackupTestServer(t, false)
+	for _, tc := range []struct {
+		endpoint, body, role, action string
+		status                       int
+	}{
+		{"rename-file", `{"path":"sites/old.conf","new_name":"new.conf"}`, "admin", proto.ActionNginxRenameFile, 200},
+		{"rename-dir", `{"path":"sites/old","new_name":"new"}`, "admin", proto.ActionNginxRenameDir, 200},
+		{"delete-dir", `{"path":"sites/new"}`, "admin", proto.ActionNginxDeleteDir, 200},
+		{"rename-file", `{"path":"sites/old.conf","new_name":"new.conf"}`, "viewer", "", 403},
+		{"rename-dir", `{"path":"sites/old","new_name":"new"}`, "viewer", "", 403},
+		{"delete-dir", `{"path":"sites/new"}`, "viewer", "", 403},
+		{"rename-dir", `{"path":`, "admin", "", 400},
+		{"rename-file", `{"path":`, "admin", "", 400},
+	} {
+		before := len(*calls)
+		r := httptest.NewRequest("POST", "/api/nodes/n/nginx/"+tc.endpoint, strings.NewReader(tc.body))
+		r.SetBasicAuth("u", tc.role)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%s %s: %d %s", tc.endpoint, tc.role, w.Code, w.Body.String())
+		}
+		if tc.action == "" {
+			if len(*calls) != before {
+				t.Fatal("rejected directory mutation reached Agent")
+			}
+			continue
+		}
+		if len(*calls) != before+1 || (*calls)[before].Action != tc.action {
+			t.Fatalf("directory mutation was not forwarded: %+v", *calls)
+		}
+	}
+}

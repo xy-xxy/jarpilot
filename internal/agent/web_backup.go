@@ -21,10 +21,13 @@ const webBackupTTL = time.Hour
 var webBackupNameRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}\.[0-9]{9}-[a-f0-9]{16}\.zip$`)
 
 type webBackupInfo struct {
-	File    string `json:"file"`
-	Path    string `json:"path"`
-	Size    int64  `json:"size"`
-	ModTime string `json:"mod_time"`
+	File         string `json:"file"`
+	Path         string `json:"path"`
+	Size         int64  `json:"size"`
+	ModTime      string `json:"mod_time"`
+	Note         string `json:"note,omitempty"`
+	RollbackRole string `json:"rollback_role,omitempty"`
+	RollbackAt   string `json:"rollback_at,omitempty"`
 }
 
 type webBackupReceipt struct {
@@ -143,20 +146,28 @@ func (c *Connector) webBackupLocation(name, scope string, sup *Supervisor) (root
 	return root, dir, nil
 }
 
-func (c *Connector) PrepareWebBackup(name, scope string) (map[string]any, error) {
+func (c *Connector) PrepareWebBackup(name, scope string, notes ...string) (map[string]any, error) {
 	c.mgr.webFilesMu.Lock()
 	defer c.mgr.webFilesMu.Unlock()
 	sup, err := c.mgr.Get(name)
 	if err != nil {
 		return nil, err
 	}
-	result, _, err := c.ensureWebBackupLocked(name, scope, "", sup)
+	result, _, err := c.ensureWebBackupLocked(name, scope, "", sup, notes...)
 	return result, err
 }
 
 // A caller keeps webFilesMu until its write finishes. The returned root is the
 // exact canonical directory that was backed up, independent of later spec edits.
-func (c *Connector) ensureWebBackupLocked(name, scope, id string, sup *Supervisor) (map[string]any, string, error) {
+func (c *Connector) ensureWebBackupLocked(name, scope, id string, sup *Supervisor, notes ...string) (map[string]any, string, error) {
+	note := ""
+	if len(notes) > 0 {
+		note = notes[0]
+	}
+	var err error
+	if note, err = cleanBackupNote(note); err != nil {
+		return nil, "", err
+	}
 	root, dir, err := c.webBackupLocation(name, scope, sup)
 	if err != nil {
 		return nil, "", err
@@ -171,6 +182,9 @@ func (c *Connector) ensureWebBackupLocked(name, scope, id string, sup *Superviso
 		r, ok := c.mgr.webBackupReceipts[id]
 		if !ok || r.service != name || webPathKey(r.root) != webPathKey(root) || !pathsEqual(r.directory, dir) {
 			return nil, "", fmt.Errorf("前端备份凭据无效、已过期或目标目录已改变，请重新开始上传")
+		}
+		if note != "" && (r.backup == nil || r.backup.Note != note) {
+			return nil, "", fmt.Errorf("使用前端备份凭据时，备注必须与准备备份时填写的一致")
 		}
 		if r.backup != nil {
 			fi, err := os.Lstat(r.backup.Path)
@@ -200,6 +214,11 @@ func (c *Connector) ensureWebBackupLocked(name, scope, id string, sup *Superviso
 		if err != nil {
 			return nil, "", fmt.Errorf("备份旧前端失败，已取消更新: %w", err)
 		}
+		if err := writeBackupNote(dir, backup.File, note); err != nil {
+			_ = os.Remove(backup.Path)
+			return nil, "", fmt.Errorf("保存前端备份备注失败: %w", err)
+		}
+		backup.Note = note
 		r.backup, r.fileInfo = &backup, info
 		if err := pruneWebBackups(dir, backup.File); err != nil {
 			return nil, "", fmt.Errorf("清理前端历史备份失败，已取消更新: %w", err)
@@ -359,21 +378,37 @@ func listWebBackupFiles(dir string) ([]webBackupInfo, error) {
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("前端备份包含非普通文件: %s", entry.Name())
 		}
-		backups = append(backups, webBackupInfo{File: entry.Name(), Path: filepath.Join(dir, entry.Name()), Size: info.Size(), ModTime: info.ModTime().Format("2006-01-02 15:04:05")})
+		note, err := readBackupNote(dir, entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		backups = append(backups, webBackupInfo{File: entry.Name(), Path: filepath.Join(dir, entry.Name()), Size: info.Size(), ModTime: info.ModTime().Format("2006-01-02 15:04:05"), Note: note})
 	}
 	sort.Slice(backups, func(i, j int) bool { return backups[i].File > backups[j].File })
 	return backups, nil
 }
 
-func pruneWebBackups(dir, latest string) error {
+func pruneWebBackups(dir, latest string, preserve ...string) error {
 	backups, err := listWebBackupFiles(dir)
 	if err != nil {
 		return err
 	}
-	// Keep this update's archive even if the machine clock moved backwards.
-	kept := 1
+	// Keep this update's archive (and a selected rollback source) even if the
+	// machine clock moved backwards or the source is the oldest retained entry.
+	pinned := map[string]bool{latest: true}
+	for _, file := range preserve {
+		if file != "" {
+			pinned[file] = true
+		}
+	}
+	kept := 0
 	for _, backup := range backups {
-		if backup.File == latest {
+		if pinned[backup.File] {
+			kept++
+		}
+	}
+	for _, backup := range backups {
+		if pinned[backup.File] {
 			continue
 		}
 		if kept < backupsKeep {
@@ -383,6 +418,7 @@ func pruneWebBackups(dir, latest string) error {
 		if err := os.Remove(backup.Path); err != nil {
 			return err
 		}
+		removeBackupNote(dir, backup.File)
 	}
 	return nil
 }
@@ -402,5 +438,23 @@ func (c *Connector) ListWebBackups(name, scope string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": dir, "backups": backups}, nil
+	state, stateErr := loadWebRollbackState(dir)
+	if state != nil {
+		for i := range backups {
+			switch backups[i].File {
+			case state.Target:
+				backups[i].RollbackRole = "target"
+			case state.Before:
+				backups[i].RollbackRole = "before"
+			}
+			if backups[i].RollbackRole != "" {
+				backups[i].RollbackAt = state.At.Local().Format("2006-01-02 15:04:05")
+			}
+		}
+	}
+	out := map[string]any{"path": dir, "backups": backups}
+	if stateErr != nil {
+		out["rollback_marker_error"] = stateErr.Error()
+	}
+	return out, nil
 }

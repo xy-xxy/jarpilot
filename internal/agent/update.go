@@ -41,6 +41,9 @@ func supIsActive(st Status) bool {
 
 // UpdateJar 从 server 拉取新 jar：校验 -> 停止 -> 备份旧版 -> 替换 -> 拉起
 func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders ...fileDownloader) (map[string]any, error) {
+	if _, err := cleanBackupNote(p.Note); err != nil {
+		return nil, err
+	}
 	c.mgr.jarFilesMu.Lock()
 	defer c.mgr.jarFilesMu.Unlock()
 	sup, err := c.mgr.Get(name)
@@ -48,6 +51,9 @@ func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders
 		return nil, err
 	}
 	spec := sup.Spec()
+	if spec.Kind == "nacos" || spec.Kind == "redis" || spec.Kind == "minio" || spec.Kind == "rustfs" {
+		return nil, fmt.Errorf("%s 不是普通 JAR 服务，不能使用 JAR 更新", spec.Kind)
+	}
 	if spec.JarPath == "" {
 		return nil, fmt.Errorf("服务 %s 未配置 jar 路径，无法更新", name)
 	}
@@ -61,20 +67,40 @@ func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders
 		_ = os.Remove(tmp)
 		return nil, err
 	}
+	preflight, err := CheckJarCompatibility(spec, c.cfg, tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return nil, fmt.Errorf("JAR/JDK 预检失败: %w", err)
+	}
+	if err := preflight.CompatibilityError(); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	if supIsActive(sup.Status()) || p.Restart {
+		if err := c.mgr.EnsureDependencies(name); err != nil {
+			_ = os.Remove(tmp)
+			return nil, err
+		}
+	}
+	if err := sup.beginDeployment(); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	defer sup.endDeployment()
 
 	wasRunning := supIsActive(sup.Status())
 	if wasRunning {
-		if err := sup.Stop(); err != nil {
+		if err := sup.deploymentStop(); err != nil {
 			_ = os.Remove(tmp)
 			return nil, fmt.Errorf("停止服务失败: %w", err)
 		}
 	}
 
-	backup, err := c.backupJar(name, spec.JarPath)
+	backup, err := c.backupJar(name, spec.JarPath, p.Note)
 	if err != nil {
 		_ = os.Remove(tmp)
 		if wasRunning {
-			_ = sup.Start()
+			_ = sup.deploymentStart()
 		}
 		return nil, fmt.Errorf("备份旧 jar 失败: %w", err)
 	}
@@ -83,22 +109,50 @@ func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders
 	if err := os.Remove(spec.JarPath); err != nil && !os.IsNotExist(err) {
 		_ = os.Remove(tmp)
 		if wasRunning {
-			_ = sup.Start()
+			_ = sup.deploymentStart()
 		}
 		return nil, fmt.Errorf("移除旧 jar 失败（可能仍被占用）: %w", err)
 	}
 	if err := os.Rename(tmp, spec.JarPath); err != nil {
-		return nil, fmt.Errorf("替换 jar 失败: %w", err)
+		_ = os.Remove(tmp)
+		return nil, c.failJarDeployment(sup, spec, backup, wasRunning, fmt.Errorf("替换 jar 失败: %w", err))
 	}
 
 	restarted := false
 	if wasRunning || p.Restart {
-		if err := sup.Start(); err != nil {
-			return nil, fmt.Errorf("jar 已替换但启动失败: %w", err)
+		previousRestarts := sup.Status().Restarts
+		if err := sup.deploymentStart(); err != nil {
+			return nil, c.failJarDeployment(sup, spec, backup, wasRunning, fmt.Errorf("新 JAR 启动失败: %w", err))
+		}
+		if err := waitForDeployment(sup, spec, previousRestarts); err != nil {
+			return nil, c.failJarDeployment(sup, spec, backup, wasRunning, fmt.Errorf("新 JAR 验收失败: %w", err))
 		}
 		restarted = true
 	}
-	return map[string]any{"result": "ok", "backup": backup, "restarted": restarted}, nil
+	return map[string]any{"result": "ok", "backup": backup, "restarted": restarted, "verified": restarted, "java_preflight": preflight}, nil
+}
+
+func (c *Connector) failJarDeployment(sup *Supervisor, spec *ServiceSpec, backup string, wasRunning bool, cause error) error {
+	if err := sup.deploymentStop(); err != nil {
+		return fmt.Errorf("%w；停止失败的新进程后才能回滚: %v", cause, err)
+	}
+	if backup == "" {
+		return fmt.Errorf("%w；首次部署没有旧 JAR 备份，无法自动回滚", cause)
+	}
+	src := filepath.Join(c.serviceBackupDir(spec.Name), backup)
+	if err := copyFile(src, spec.JarPath); err != nil {
+		return fmt.Errorf("%w；恢复旧 JAR 失败: %v", cause, err)
+	}
+	if wasRunning {
+		previousRestarts := sup.Status().Restarts
+		if err := sup.deploymentStart(); err != nil {
+			return fmt.Errorf("%w；已恢复旧 JAR，但旧服务启动失败: %v", cause, err)
+		}
+		if err := waitForDeployment(sup, spec, previousRestarts); err != nil {
+			return fmt.Errorf("%w；已恢复旧 JAR，但旧服务验收失败: %v", cause, err)
+		}
+	}
+	return fmt.Errorf("%w；已自动回滚到备份 %s", cause, backup)
 }
 
 // downloadAndExtract 下载 zip 并解压到 targetDir（覆盖同名文件，不做逐个 .bak）
@@ -203,6 +257,12 @@ func (c *Connector) downloadFile(fileID, dst, wantSHA string, baseURLs ...string
 // Extract=true 时上传的是 zip：解压到 scope 目录（Path 为子目录，可为空）
 func (c *Connector) PutFile(name string, p proto.PutFilePayload, downloaders ...fileDownloader) (map[string]any, error) {
 	web := isWebScope(p.Scope)
+	if p.Note != "" && !web {
+		return nil, fmt.Errorf("备份备注仅支持前端目录更新")
+	}
+	if _, err := cleanBackupNote(p.Note); err != nil {
+		return nil, err
+	}
 	if p.WebBackupID != "" && !web {
 		return nil, fmt.Errorf("前端备份凭据只能用于前端目录上传")
 	}
@@ -219,7 +279,7 @@ func (c *Connector) PutFile(name string, p proto.PutFilePayload, downloaders ...
 		// Resolve once, then pin the actual write to that canonical directory even
 		// if another request edits the service's WebDirs while data is in flight.
 		var root string
-		backup, root, err = c.ensureWebBackupLocked(name, p.Scope, p.WebBackupID, sup)
+		backup, root, err = c.ensureWebBackupLocked(name, p.Scope, p.WebBackupID, sup, p.Note)
 		if err != nil {
 			return nil, err
 		}
@@ -289,7 +349,14 @@ func (c *Connector) serviceBackupDir(name string) string {
 	return filepath.Join(c.paths.BackupsDir(), name)
 }
 
-func (c *Connector) backupJar(name, jarPath string) (string, error) {
+func (c *Connector) backupJar(name, jarPath string, notes ...string) (string, error) {
+	note := ""
+	if len(notes) > 0 {
+		note = notes[0]
+	}
+	if _, err := cleanBackupNote(note); err != nil {
+		return "", err
+	}
 	if _, err := os.Stat(jarPath); os.IsNotExist(err) {
 		return "", nil
 	}
@@ -300,6 +367,10 @@ func (c *Connector) backupJar(name, jarPath string) (string, error) {
 	backupName := time.Now().Format("20060102-150405") + ".jar"
 	if err := copyFile(jarPath, filepath.Join(dir, backupName)); err != nil {
 		return "", err
+	}
+	if err := writeBackupNote(dir, backupName, note); err != nil {
+		_ = os.Remove(filepath.Join(dir, backupName))
+		return "", fmt.Errorf("保存备份备注失败: %w", err)
 	}
 	c.pruneBackups(dir)
 	return backupName, nil
@@ -329,6 +400,7 @@ func (c *Connector) pruneBackups(dir string) {
 	}
 	for i := backupsKeep; i < len(infos); i++ {
 		_ = os.Remove(filepath.Join(dir, infos[i].File))
+		removeBackupNote(dir, infos[i].File)
 	}
 }
 
@@ -350,9 +422,14 @@ func listBackupFiles(dir string) ([]proto.BackupInfo, error) {
 		if err != nil {
 			continue
 		}
+		note, err := readBackupNote(dir, e.Name())
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, proto.BackupInfo{
 			File: e.Name(), Size: fi.Size(),
 			ModTime: fi.ModTime().Format("2006-01-02 15:04:05"),
+			Note:    note,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].File > out[j].File })
@@ -372,6 +449,9 @@ var backupFileRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}\.jar$`)
 
 // Rollback 回滚到指定备份（留空取最新）：停止 -> 当前版本入备份 -> 恢复 -> 拉起
 func (c *Connector) Rollback(name string, p proto.RollbackPayload) (map[string]any, error) {
+	if _, err := cleanBackupNote(p.Note); err != nil {
+		return nil, err
+	}
 	c.mgr.jarFilesMu.Lock()
 	defer c.mgr.jarFilesMu.Unlock()
 	sup, err := c.mgr.Get(name)
@@ -403,13 +483,19 @@ func (c *Connector) Rollback(name string, p proto.RollbackPayload) (map[string]a
 		return nil, fmt.Errorf("备份 %s 不存在", file)
 	}
 
+	if err := c.mgr.EnsureDependencies(name); err != nil {
+		return nil, err
+	}
 	wasRunning := supIsActive(sup.Status())
 	if wasRunning {
 		if err := sup.Stop(); err != nil {
 			return nil, fmt.Errorf("停止服务失败: %w", err)
 		}
 	}
-	if _, err := c.backupJar(name, spec.JarPath); err != nil {
+	if _, err := c.backupJar(name, spec.JarPath, p.Note); err != nil {
+		if wasRunning {
+			_ = sup.Start()
+		}
 		return nil, fmt.Errorf("备份当前版本失败: %w", err)
 	}
 	if err := copyFile(src, spec.JarPath); err != nil {

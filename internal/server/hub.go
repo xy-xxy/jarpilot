@@ -20,21 +20,26 @@ import (
 const (
 	serverReadTimeout = 75 * time.Second
 	pingInterval      = 25 * time.Second
+	latencyInterval   = 10 * time.Second
+	latencyTimeout    = 5 * time.Second
 	rpcTimeout        = 30 * time.Second
 )
 
 type nodeEntry struct {
-	info     proto.NodeInfo
-	label    string // 中文名/备注，控制端维护
-	remoteIP string // 连入时观察到的来源 IP（agent 未上报 IP 时兜底）
-	lastSeen time.Time
-	services json.RawMessage
-	conn     *agentConn // nil = 离线
+	info         proto.NodeInfo
+	label        string // 中文名/备注，控制端维护
+	remoteIP     string // 连入时观察到的来源 IP（agent 未上报 IP 时兜底）
+	lastSeen     time.Time
+	services     json.RawMessage
+	conn         *agentConn // nil = 离线
+	latencyMs    *int64
+	latencyError bool
 }
 
 // agentConn 抽象一条已建立的控制连接（反向 WS 或正向 TCP 皆可），
 // 用函数式读写解耦具体传输
 type agentConn struct {
+	dialEndpoint string // empty for Agent-initiated WebSocket connections
 	// 正向拨号的本地地址；非空表示文件复用 TCP 通道，WS 连接留空。
 	localHost string
 	writeFn   func(*proto.Message) error
@@ -56,31 +61,59 @@ func (c *agentConn) send(m *proto.Message) error {
 }
 
 type NodeView struct {
-	ID               string          `json:"id"`
-	Name             string          `json:"name"`
-	Label            string          `json:"label,omitempty"`
-	GroupID          string          `json:"group_id"`
-	OS               string          `json:"os"`
-	Arch             string          `json:"arch"`
-	Version          string          `json:"version"`
-	DataDir          string          `json:"data_dir"`
-	IP               string          `json:"ip,omitempty"`
-	Online           bool            `json:"online"`
-	LastSeen         time.Time       `json:"last_seen"`
-	Services         json.RawMessage `json:"services"`
-	PreserveUpgrade  bool            `json:"preserve_upgrade,omitempty"`
-	ExistingServices bool            `json:"existing_services,omitempty"`
-	WebBackups       bool            `json:"web_backups,omitempty"`
-	BackupDelete     bool            `json:"backup_delete,omitempty"`
+	ID                   string          `json:"id"`
+	Name                 string          `json:"name"`
+	Label                string          `json:"label,omitempty"`
+	GroupID              string          `json:"group_id"`
+	OS                   string          `json:"os"`
+	Arch                 string          `json:"arch"`
+	Version              string          `json:"version"`
+	DataDir              string          `json:"data_dir"`
+	IP                   string          `json:"ip,omitempty"`
+	Online               bool            `json:"online"`
+	LastSeen             time.Time       `json:"last_seen"`
+	Services             json.RawMessage `json:"services"`
+	PreserveUpgrade      bool            `json:"preserve_upgrade,omitempty"`
+	ExistingServices     bool            `json:"existing_services,omitempty"`
+	ManagedProcesses     bool            `json:"managed_processes,omitempty"`
+	StartDependencies    bool            `json:"start_dependencies,omitempty"`
+	WebBackups           bool            `json:"web_backups,omitempty"`
+	WebDirNotes          bool            `json:"web_dir_notes,omitempty"`
+	WebRollback          bool            `json:"web_rollback,omitempty"`
+	BackupDelete         bool            `json:"backup_delete,omitempty"`
+	BackupNotes          bool            `json:"backup_notes,omitempty"`
+	DBData               bool            `json:"db_data,omitempty"`
+	MachineReboot        bool            `json:"machine_reboot,omitempty"`
+	RebootControl        bool            `json:"reboot_control,omitempty"`
+	RebootAllowed        bool            `json:"reboot_allowed,omitempty"`
+	FileManage           bool            `json:"file_manage,omitempty"`
+	FileDownload         bool            `json:"file_download,omitempty"`
+	FrontendOnly         bool            `json:"frontend_only,omitempty"`
+	NginxDirManage       bool            `json:"nginx_dir_manage,omitempty"`
+	NginxFileRename      bool            `json:"nginx_file_rename,omitempty"`
+	LatencyProbe         bool            `json:"latency_probe,omitempty"`
+	LatencyMs            *int64          `json:"latency_ms,omitempty"`
+	LatencyError         bool            `json:"latency_error,omitempty"`
+	JarPreflight         bool            `json:"jar_preflight,omitempty"`
+	SafeDeploy           bool            `json:"safe_deploy,omitempty"`
+	NacosInstall         bool            `json:"nacos_install,omitempty"`
+	NacosManage          bool            `json:"nacos_manage,omitempty"`
+	BinaryServiceInstall bool            `json:"binary_service_install,omitempty"`
+	ServiceConsole       bool            `json:"service_console,omitempty"`
+	CrestConsole         bool            `json:"crest_console,omitempty"`
+	JdkCertImport        bool            `json:"jdk_cert_import,omitempty"`
+	MachineEnv           bool            `json:"machine_env,omitempty"`
+	SystemTime           bool            `json:"system_time,omitempty"`
 }
 
 type Hub struct {
 	mu             sync.Mutex
 	nodes          map[string]*nodeEntry
-	groups         map[string]string   // Controller-owned group ID -> display name.
-	nodeGroups     map[string]string   // Includes hidden historical node assignments.
-	nodeOrders     map[string][]string // Group ID -> manually ordered stable node IDs.
-	groupOrder     []string            // Custom group IDs; empty means name order, root is implicit.
+	nodeEvents     map[string]chan struct{} // closed and replaced whenever a node connects/disconnects
+	groups         map[string]string        // Controller-owned group ID -> display name.
+	nodeGroups     map[string]string        // Includes hidden historical node assignments.
+	nodeOrders     map[string][]string      // Group ID -> manually ordered stable node IDs.
+	groupOrder     []string                 // Custom group IDs; empty means name order, root is implicit.
 	groupStatePath string
 	groupLoadErr   error
 	token          string
@@ -90,13 +123,40 @@ type Hub struct {
 }
 
 func NewHub(token, statePath string, origins ...[]string) *Hub {
-	h := &Hub{nodes: map[string]*nodeEntry{}, groups: map[string]string{}, nodeGroups: map[string]string{}, nodeOrders: map[string][]string{}, token: token, statePath: statePath}
+	h := &Hub{nodes: map[string]*nodeEntry{}, nodeEvents: map[string]chan struct{}{}, groups: map[string]string{}, nodeGroups: map[string]string{}, nodeOrders: map[string][]string{}, token: token, statePath: statePath}
 	if len(origins) > 0 {
 		h.allowedOrigins = append([]string(nil), origins[0]...)
 	}
 	h.loadState()
 	h.loadNodeGroups()
 	return h
+}
+
+// nodeConnectionState returns one atomic snapshot. The event channel wakes
+// relay dialers as soon as this node changes state; it is never polled.
+func (h *Hub) nodeConnectionState(id string) (bool, <-chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.nodeEvents == nil {
+		h.nodeEvents = make(map[string]chan struct{})
+	}
+	event := h.nodeEvents[id]
+	if event == nil {
+		event = make(chan struct{})
+		h.nodeEvents[id] = event
+	}
+	entry := h.nodes[id]
+	return entry != nil && entry.conn != nil, event
+}
+
+func (h *Hub) signalNodeConnectionLocked(id string) {
+	if h.nodeEvents == nil {
+		h.nodeEvents = make(map[string]chan struct{})
+	}
+	if event := h.nodeEvents[id]; event != nil {
+		close(event)
+	}
+	h.nodeEvents[id] = make(chan struct{})
 }
 
 // 已上线过的节点持久化到 nodes.json，server 重启后仍保留在列表（离线态），除非手动移除
@@ -250,21 +310,70 @@ func (h *Hub) registerConn(node proto.NodeInfo, conn *agentConn, remoteIP string
 	old := h.nodes[node.ID]
 	h.nodes[node.ID] = &nodeEntry{info: node, lastSeen: time.Now(), conn: conn,
 		services: existingServices(old), label: existingLabel(old), remoteIP: remoteIP}
+	h.signalNodeConnectionLocked(node.ID)
 	h.appendRegisteredNodeOrderLocked(node.ID)
 	h.saveStateLocked()
 	h.mu.Unlock()
+	stopLatency := make(chan struct{})
+	if node.LatencyProbe {
+		go h.measureLatencyLoop(node.ID, conn, stopLatency)
+	}
 	log.Printf("节点上线: %s (%s, %s/%s) 来自 %s", node.Name, node.ID, node.OS, node.Arch, remoteIP)
 	return func() {
+		close(stopLatency)
 		h.mu.Lock()
 		if e, ok := h.nodes[node.ID]; ok && e.conn == conn {
 			e.conn = nil
+			h.signalNodeConnectionLocked(node.ID)
 			e.lastSeen = time.Now()
+			e.latencyMs = nil
+			e.latencyError = false
 			h.saveStateLocked()
 		}
 		h.mu.Unlock()
 		conn.failAllPending()
 		log.Printf("节点下线: %s (%s)", node.Name, node.ID)
 	}
+}
+
+// measureLatencyLoop measures an application-level round trip over the same
+// control connection used by service operations, for both WebSocket and TCP.
+func (h *Hub) measureLatencyLoop(nodeID string, conn *agentConn, done <-chan struct{}) {
+	ticker := time.NewTicker(latencyInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		h.measureLatency(nodeID, conn)
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (h *Hub) measureLatency(nodeID string, conn *agentConn) {
+	started := time.Now()
+	_, err := h.callConn(conn, proto.ActionPing, "", nil, latencyTimeout)
+	ms := int64((time.Since(started) + time.Millisecond/2) / time.Millisecond)
+	if ms < 1 {
+		ms = 1
+	}
+	h.mu.Lock()
+	if e := h.nodes[nodeID]; e != nil && e.conn == conn {
+		if err == nil {
+			e.latencyMs = &ms
+			e.latencyError = false
+		} else {
+			e.latencyMs = nil
+			e.latencyError = true
+		}
+	}
+	h.mu.Unlock()
 }
 
 // dispatchLoop 读消息并处理 status/resp，直到读出错
@@ -359,7 +468,8 @@ func (h *Hub) Nodes() []NodeView {
 			ID: e.info.ID, Name: e.info.Name, Label: e.label, GroupID: h.nodeGroups[e.info.ID], OS: e.info.OS, Arch: e.info.Arch,
 			Version: e.info.Version, DataDir: e.info.DataDir, IP: nodeIP(e),
 			Online: e.conn != nil, LastSeen: e.lastSeen, Services: e.services,
-			PreserveUpgrade: e.info.PreserveUpgrade, ExistingServices: e.info.ExistingServices, WebBackups: e.info.WebBackups, BackupDelete: e.info.BackupDelete,
+			PreserveUpgrade: e.info.PreserveUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename,
+			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, JdkCertImport: e.info.JdkCertImport, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -401,16 +511,36 @@ func (h *Hub) NodeLabel(id string) string {
 // RefreshServices 变更操作后立即拉取节点最新状态刷新缓存，
 // 面板无需等待下一次 10s 心跳推送
 func (h *Hub) RefreshServices(nodeID string) {
-	data, err := h.Call(nodeID, proto.ActionList, "", nil)
+	_, _ = h.FetchServices(nodeID)
+}
+
+// FetchServices reads current Agent state and updates the matching connection's
+// cached node view so a manual refresh does not revert on the next list read.
+func (h *Hub) FetchServices(nodeID string) (json.RawMessage, error) {
+	h.mu.Lock()
+	e := h.nodes[nodeID]
+	var conn *agentConn
+	if e != nil {
+		conn = e.conn
+	}
+	h.mu.Unlock()
+	if e == nil {
+		return nil, fmt.Errorf("节点 %q 不存在", nodeID)
+	}
+	if conn == nil {
+		return nil, fmt.Errorf("节点 %q 当前离线", nodeID)
+	}
+	data, err := h.callConn(conn, proto.ActionList, "", nil, rpcTimeout)
 	if err != nil {
-		return
+		return nil, err
 	}
 	h.mu.Lock()
-	if e, ok := h.nodes[nodeID]; ok {
+	if e := h.nodes[nodeID]; e != nil && e.conn == conn {
 		e.services = data
 		e.lastSeen = time.Now()
 	}
 	h.mu.Unlock()
+	return data, nil
 }
 
 // Call 向指定节点发起远程操作并等待结果

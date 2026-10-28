@@ -91,7 +91,7 @@ func TestRequestBodyLimitsBeforeMutation(t *testing.T) {
 		{"non upload endpoint", "/api/nodes/n/services/app/file/extra", "", maxRequestBodySize + 1, http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			a := &apiServer{cfg: &Config{}, audit: NewAuditor(filepath.Join(t.TempDir(), "audit.log"))}
+			a := &apiServer{cfg: &Config{UIPassword: "admin"}, audit: NewAuditor(filepath.Join(t.TempDir(), "audit.log"))}
 			called := false
 			h := a.auth(func(w http.ResponseWriter, r *http.Request) {
 				called = true
@@ -102,6 +102,7 @@ func TestRequestBodyLimitsBeforeMutation(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			})
 			r := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+			r.SetBasicAuth("u", "admin")
 			r.ContentLength = tt.contentLength
 			w := httptest.NewRecorder()
 			h(w, r)
