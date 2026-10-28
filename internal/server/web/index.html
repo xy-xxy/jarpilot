@@ -206,6 +206,9 @@
   .form-grid .chk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 18px; }
   .jdk-select { display: flex; flex-wrap: wrap; gap: 6px; }
   .jdk-select > input { min-width: 140px; }
+  .jdk-cert-picker { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 11px; border: 1px dashed var(--border); border-radius: 8px; background: var(--filebox); }
+  .jdk-cert-picker button { flex: 0 0 auto; margin: 0; white-space: nowrap; }
+  .jdk-cert-picker .file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
   .form-grid .chk label { margin: 0; }
   .sind { font-size: 10px; color: var(--accent); margin-left: 2px; }
   th.sortable { cursor: pointer; user-select: none; }
@@ -6611,7 +6614,7 @@ function renderJdk() {
         <div class="form-grid">
           <div><label>目标 JDK</label><select id="jdkCertName">${jdkList.filter(j => j.has_java).map(j => `<option value="${esc(j.name)}">${esc(j.name)}</option>`).join('')}</select></div>
           <div><label>名称 / 别名</label><input id="jdkCertAlias" placeholder="例如 company-https"></div>
-          <div><label>CRT 证书文件</label><input id="jdkCertCRT" type="file" accept=".crt,.cer,.pem,.der"></div>
+          <div><label>CRT 证书文件</label><div class="jdk-cert-picker"><input id="jdkCertCRT" type="file" accept=".crt,.cer,.pem,.der" style="display:none" onchange="jdkCertFileChanged()"><button type="button" onclick="document.getElementById('jdkCertCRT').click()">📄 选择 CRT</button><span id="jdkCertFileName" class="file-name">未选择文件 · 最大 1 MB</span></div></div>
           <div><label>JDK cacerts 密码（留空使用 changeit）</label><input id="jdkCertPassword" type="password" autocomplete="new-password"></div>
         </div>
         <p class="d-note">将 CRT 导入此 JDK 的 cacerts 信任库，先备份原文件。已运行的 Java 服务需重启后使用新信任设置。</p>
@@ -6633,6 +6636,13 @@ function chooseJdkCert(name) {
   document.getElementById('jdkCertAlias').focus();
 }
 
+function jdkCertFileChanged() {
+  const file = document.getElementById('jdkCertCRT').files[0];
+  const label = document.getElementById('jdkCertFileName');
+  label.textContent = file ? `${file.name} · ${fmtSize(file.size)}` : '未选择文件 · 最大 1 MB';
+  label.title = file ? file.name : '';
+}
+
 async function uploadJdkCert() {
   const nodeID = selId, name = v('jdkCertName'), alias = v('jdkCertAlias');
   const crt = document.getElementById('jdkCertCRT').files[0];
@@ -6646,6 +6656,7 @@ async function uploadJdkCert() {
     const result = await uploadWithProgress(`/api/nodes/${encodeURIComponent(nodeID)}/jdks/${encodeURIComponent(name)}/certs`, fd, `导入 JDK 证书 ${alias}`);
     toast(`证书已导入 ${name}；原信任库备份：${result.backup}`);
     document.getElementById('jdkCertCRT').value = '';
+    jdkCertFileChanged();
     document.getElementById('jdkCertPassword').value = '';
     if (selId === nodeID) loadJdks(true);
   } catch (e) { toast('导入证书失败：' + e.message, true); }
