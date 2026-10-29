@@ -183,7 +183,7 @@ func (c *Connector) session(url string) error {
 			ID: c.nodeID, Name: name,
 			OS: runtime.GOOS, Arch: runtime.GOARCH,
 			Version: Version, DataDir: c.paths.Base, IP: localIP(),
-			PreserveUpgrade: true, ExistingServices: true, ManagedProcesses: true, StartDependencies: true, WebBackups: true, WebDirNotes: true, WebRollback: true, BackupDelete: true, BackupNotes: true, DBData: true, MachineReboot: true, RebootControl: true, FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true, BinaryServiceInstall: true, ServiceConsole: true, CrestConsole: true, JdkCertImport: true, MachineEnv: true, SystemTime: true,
+			PreserveUpgrade: true, ExistingServices: true, ManagedProcesses: true, StartDependencies: true, WebBackups: true, WebDirNotes: true, WebRollback: true, BackupDelete: true, BackupNotes: true, DBData: true, MachineReboot: true, RebootControl: true, FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true, BinaryServiceInstall: true, ServiceConsole: true, CrestConsole: true, JdkCertImport: true, MachineEnv: true, SystemTime: true, TerminalExec: true,
 		},
 	}); err != nil {
 		return err
@@ -283,6 +283,16 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 		return nil, fmt.Errorf("Agent 正在交接业务进程，请稍后再操作")
 	}
 	switch msg.Action {
+	case proto.ActionTerminalExec:
+		var p proto.TerminalExecPayload
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, err
+		}
+		result, err := c.runTerminalCommand(p)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
 	case proto.ActionSystemTimeGet:
 		return json.Marshal(currentSystemTime())
 	case proto.ActionSystemTimeSet:

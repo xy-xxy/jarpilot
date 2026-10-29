@@ -26,6 +26,9 @@ func TestRemoteWebLinksCreateUseExistingAndUnlink(t *testing.T) {
 		if err := accounts.create(role, role, "test-password-123"); err != nil {
 			t.Fatal(err)
 		}
+		if err := accounts.setNodeAccess(role, true, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	hub := NewHub("token", paths.NodesFile())
 	sites := map[string]agent.ServiceSpec{"existing-ui": {Name: "existing-ui", JarPath: "/apps/ui.jar", WebDirs: []string{"/srv/existing/dist"}}}

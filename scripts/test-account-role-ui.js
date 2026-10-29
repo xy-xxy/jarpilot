@@ -7,19 +7,20 @@ const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Con
 if (!browser) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
 
 const setup = `<script>
-window.accountTest = { users: [{ username: 'admin', role: 'admin' }, { username: 'worker', role: 'operator' }], calls: [], confirmations: [] };
+window.accountTest = { users: [{ username: 'admin', role: 'admin', all_nodes: true }, { username: 'worker', role: 'operator', all_nodes: false, node_ids: [] }], calls: [], confirmations: [] };
 const response = data => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
 window.confirm = text => { accountTest.confirmations.push(text); return true; };
 window.fetch = async (url, options = {}) => {
   const method = options.method || 'GET', body = typeof options.body === 'string' ? JSON.parse(options.body) : null;
   accountTest.calls.push({ url, method, body });
   if (url === '/api/me') return response({ role: 'admin', username: 'admin' });
-  if (url === '/api/nodes') return response([]);
+  if (url === '/api/nodes') return response([{id:'n1',name:'Agent one',online:true,services:[]},{id:'n2',name:'Agent two',online:false,services:[]}]);
   if (url === '/api/server/info') return response({ version: '0.42.0', sysinfo: {}, upgrade: { supported: false } });
   if (url === '/api/dial') return response({ endpoints: [] });
   if (url === '/api/users' && method === 'GET') return response({ users: accountTest.users });
   if (url === '/api/users' && method === 'POST') { accountTest.users.push({ username: body.username, role: body.role }); return response({ result: 'created' }); }
   if (url === '/api/users/worker/role' && method === 'POST') { accountTest.users[1].role = body.role; return response({ result: 'changed' }); }
+  if (url === '/api/users/worker/nodes' && method === 'PUT') { accountTest.users[1].all_nodes = body.all_nodes; accountTest.users[1].node_ids = body.node_ids; return response({ result: 'ok' }); }
   if (url === '/api/users/worker/reset' && method === 'POST') return response({ result: 'changed' });
   throw new Error('unexpected API ' + method + ' ' + url);
 };
@@ -31,6 +32,11 @@ const run = `<script>
   const sleep = () => new Promise(resolve => setTimeout(resolve, 0));
   await refresh(); await sleep(); openAccountDrawer(); await loadAccountUsers();
   assert(document.getElementById('newAccountPassword').value === '123456789', 'new account default password missing');
+  openAccountNodeAccess('worker');
+  assert(!document.getElementById('accountNodeAccess').hidden && document.querySelectorAll('.account-node-choice').length === 2, 'machine access editor did not list both nodes');
+  document.querySelector('.account-node-choice[value="n1"]').checked = true;
+  await saveAccountNodeAccess();
+  assert(accountTest.calls.some(call => call.url === '/api/users/worker/nodes' && call.body.all_nodes === false && call.body.node_ids.join(',') === 'n1'), 'per-account machine scope was not saved');
   document.getElementById('newAccountName').value = 'starter';
   await createAccount();
   assert(accountTest.calls.some(call => call.url === '/api/users' && call.method === 'POST' && call.body.username === 'starter' && call.body.password === '123456789'), 'default password was not submitted for new account');

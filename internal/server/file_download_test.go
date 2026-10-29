@@ -25,6 +25,9 @@ func TestFileTreeDownloadsStreamBytesAndEnforceRoles(t *testing.T) {
 		if err := accounts.create(account.name, account.role, "test-password-123"); err != nil {
 			t.Fatal(err)
 		}
+		if err := accounts.setNodeAccess(account.name, true, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	content := bytes.Repeat([]byte{0, 255, 1, 10}, proto.MaxFileDownloadChunk/4+80)
 	hub := NewHub("token", paths.NodesFile())

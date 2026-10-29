@@ -269,6 +269,12 @@ func (a *apiServer) handleAgentsUpgrade(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("缺少目标节点"))
 		return
 	}
+	for _, nid := range targets {
+		if !a.canViewNode(a.principalOf(r), nid) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("节点不存在"))
+			return
+		}
+	}
 	targets, via, err := a.orderAgentUpgradeTargets(targets)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -580,6 +586,10 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 		}
 	}
 	for _, nid := range targets {
+		if !a.canViewNode(a.principalOf(r), nid) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("节点不存在"))
+			return
+		}
 		if err := a.requireSafeDeploy(nid); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -753,6 +763,16 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 			a.audit.LogUser(p.Role, p.Username, r, http.StatusForbidden)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/api/nodes/") {
+			nodeID := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/api/nodes/"), "/", 2)[0]
+			if nodeID != "" && !a.canViewNode(p, nodeID) {
+				writeErr(w, http.StatusNotFound, fmt.Errorf("节点不存在"))
+				if !safeMethod(r.Method) && a.audit != nil {
+					a.audit.LogUser(p.Role, p.Username, r, http.StatusNotFound)
+				}
+				return
+			}
+		}
 		if p.Session && !safeMethod(r.Method) && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-JarPilot-CSRF")), []byte(p.CSRF)) != 1 {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("请求校验失败，请刷新页面重试"))
 			return
@@ -811,7 +831,15 @@ func (a *apiServer) handleAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
-	writeJSON(w, http.StatusOK, map[string]any{"entries": a.audit.ReadLast(n)})
+	entries := a.audit.ReadLast(n)
+	p := a.principalOf(r)
+	visible := make([]AuditEntry, 0, len(entries))
+	for _, entry := range entries {
+		if a.canViewOperationPath(p, entry.Path) {
+			visible = append(visible, entry)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": visible})
 }
 
 func (a *apiServer) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -851,12 +879,13 @@ func requestErrorStatus(code int, err error) int {
 
 func (a *apiServer) handleMe(w http.ResponseWriter, r *http.Request) {
 	p := a.principalOf(r)
-	writeJSON(w, http.StatusOK, map[string]string{"role": p.Role, "username": p.Username, "csrf": p.CSRF})
+	all := a.accounts == nil || p.Role == "admin" || a.accounts.allNodes(p.Username)
+	writeJSON(w, http.StatusOK, map[string]string{"role": p.Role, "username": p.Username, "csrf": p.CSRF, "all_nodes": strconv.FormatBool(all)})
 }
 
 // 控制端所在机器的设备信息 + 服务端元信息
 func (a *apiServer) handleServerInfo(w http.ResponseWriter, r *http.Request) {
-	nodes := a.hub.Nodes()
+	nodes := a.visibleNodes(a.principalOf(r), a.hub.Nodes())
 	online := 0
 	for _, n := range nodes {
 		if n.Online {
@@ -880,11 +909,28 @@ func (a *apiServer) handleNodes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
 		return
 	}
-	views := a.hub.Nodes()
+	views := a.visibleNodes(a.principalOf(r), a.hub.Nodes())
 	for i := range views {
 		views[i].RebootAllowed = a.rebootAllowed(views[i].ID)
 	}
 	writeJSON(w, http.StatusOK, views)
+}
+
+func (a *apiServer) canViewNode(p principal, nodeID string) bool {
+	return a.accounts == nil || p.Role == "admin" || a.accounts.canViewNode(p.Username, nodeID)
+}
+
+func (a *apiServer) visibleNodes(p principal, nodes []NodeView) []NodeView {
+	if a.accounts == nil || p.Role == "admin" {
+		return nodes
+	}
+	filtered := make([]NodeView, 0, len(nodes))
+	for _, node := range nodes {
+		if a.canViewNode(p, node.ID) {
+			filtered = append(filtered, node)
+		}
+	}
+	return filtered
 }
 
 func (a *apiServer) rebootAllowed(nodeID string) bool {
@@ -906,6 +952,10 @@ func (a *apiServer) rebootAllowed(nodeID string) bool {
 func (a *apiServer) handleNode(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/nodes/")
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "terminal" {
+		a.handleTerminalExec(w, r, parts[0])
+		return
+	}
 	if len(parts) == 2 && parts[0] != "" && parts[1] == "system-time" {
 		a.handleSystemTime(w, r, parts[0])
 		return
@@ -1579,13 +1629,33 @@ func (a *apiServer) handleBinaryServiceInstall(w http.ResponseWriter, r *http.Re
 func (a *apiServer) handleDial(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"endpoints": a.dialer.List(), "reboot_allowed": a.dialer.RebootAllowed(), "tls_certificates": a.dialer.TLSCertificates(), "default_tls": a.dialer.defaultTLS})
+		allowed := a.visibleDialEndpoints(a.principalOf(r))
+		endpoints := a.dialer.List()
+		reboot := a.dialer.RebootAllowed()
+		certs := a.dialer.TLSCertificates()
+		if allowed != nil {
+			visible := make([]string, 0, len(endpoints))
+			for _, ep := range endpoints {
+				if allowed[ep] {
+					visible = append(visible, ep)
+				} else {
+					delete(reboot, ep)
+					delete(certs, ep)
+				}
+			}
+			endpoints = visible
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"endpoints": endpoints, "reboot_allowed": reboot, "tls_certificates": certs, "default_tls": a.dialer.defaultTLS})
 	case http.MethodPost:
 		var in struct {
 			Endpoint string `json:"endpoint"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !a.canUseDialEndpoint(a.principalOf(r), in.Endpoint, true) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("拨号地址不存在"))
 			return
 		}
 		if a.roleOf(r) != "admin" {
@@ -1614,6 +1684,10 @@ func (a *apiServer) handleDialRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if !a.canUseDialEndpoint(a.principalOf(r), in.Endpoint, false) {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("拨号地址不存在"))
 		return
 	}
 	if err := a.dialer.Remove(in.Endpoint); err != nil {
@@ -1658,6 +1732,10 @@ func (a *apiServer) handleDialReboot(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Allowed == nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("请提供拨号地址和开关状态"))
+		return
+	}
+	if !a.canUseDialEndpoint(a.principalOf(r), in.Endpoint, false) {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("拨号地址不存在"))
 		return
 	}
 	if err := a.dialer.SetRebootAllowed(in.Endpoint, *in.Allowed); err != nil {

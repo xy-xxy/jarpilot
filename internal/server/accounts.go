@@ -22,14 +22,18 @@ const minAccountPasswordLength = 8
 var accountNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
 
 type accountRecord struct {
-	Username string `json:"username"`
-	Role     string `json:"role"`
-	Hash     string `json:"password_hash"`
+	Username string   `json:"username"`
+	Role     string   `json:"role"`
+	Hash     string   `json:"password_hash"`
+	AllNodes *bool    `json:"all_nodes,omitempty"`
+	NodeIDs  []string `json:"node_ids,omitempty"`
 }
 
 type accountView struct {
-	Username string `json:"username"`
-	Role     string `json:"role"`
+	Username string   `json:"username"`
+	Role     string   `json:"role"`
+	AllNodes bool     `json:"all_nodes"`
+	NodeIDs  []string `json:"node_ids,omitempty"`
 }
 
 type accountStore struct {
@@ -130,6 +134,7 @@ func (s *accountStore) saveLocked(users map[string]accountRecord) error {
 func cloneAccounts(users map[string]accountRecord) map[string]accountRecord {
 	copyOf := make(map[string]accountRecord, len(users))
 	for k, v := range users {
+		v.NodeIDs = append([]string(nil), v.NodeIDs...)
 		copyOf[k] = v
 	}
 	return copyOf
@@ -166,7 +171,7 @@ func (s *accountStore) list() []accountView {
 	defer s.mu.RUnlock()
 	out := make([]accountView, 0, len(s.users))
 	for _, u := range s.users {
-		out = append(out, accountView{Username: u.Username, Role: u.Role})
+		out = append(out, accountView{Username: u.Username, Role: u.Role, AllNodes: accountAllNodes(u), NodeIDs: append([]string(nil), u.NodeIDs...)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
 	return out
@@ -177,6 +182,70 @@ func (s *accountStore) roleOf(username string) (string, bool) {
 	defer s.mu.RUnlock()
 	u, ok := s.users[username]
 	return u.Role, ok
+}
+
+func accountAllNodes(u accountRecord) bool {
+	return u.Role == "admin" || u.AllNodes == nil || *u.AllNodes
+}
+
+func (s *accountStore) canViewNode(username, nodeID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.users[username]
+	if !ok {
+		return false
+	}
+	if accountAllNodes(u) {
+		return true
+	}
+	for _, id := range u.NodeIDs {
+		if id == nodeID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *accountStore) allNodes(username string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.users[username]
+	return ok && accountAllNodes(u)
+}
+
+func (s *accountStore) setNodeAccess(username string, all bool, ids []string) error {
+	if len(ids) > 1024 {
+		return fmt.Errorf("单个账号最多授权 1024 台机器")
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			return fmt.Errorf("机器授权列表包含空值或重复节点")
+		}
+		seen[id] = true
+	}
+	if all && len(ids) != 0 {
+		return fmt.Errorf("选择全部机器时无需填写机器 ID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[username]
+	if !ok {
+		return fmt.Errorf("账号不存在")
+	}
+	if u.Role == "admin" && !all {
+		return fmt.Errorf("超级管理员始终可查看全部机器")
+	}
+	u.AllNodes = &all
+	u.NodeIDs = append([]string(nil), ids...)
+	sort.Strings(u.NodeIDs)
+	next := cloneAccounts(s.users)
+	next[username] = u
+	if err := s.saveLocked(next); err != nil {
+		return err
+	}
+	s.users = next
+	return nil
 }
 
 func managedByManager(actorRole []string) bool {
@@ -194,6 +263,8 @@ func (s *accountStore) create(username, role, password string, actorRole ...stri
 	if err != nil {
 		return err
 	}
+	all := role == "admin"
+	u.AllNodes = &all
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.users[username]; exists {

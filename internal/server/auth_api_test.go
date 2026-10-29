@@ -75,6 +75,9 @@ func TestBrowserLoginAccountsPasswordAndLogout(t *testing.T) {
 	if got := request("POST", "/api/users", operatorCreate, cookie, identity["csrf"]); got.Code != http.StatusCreated {
 		t.Fatalf("create operator status=%d: %s", got.Code, got.Body.String())
 	}
+	if err := accounts.setNodeAccess("ops", true, nil); err != nil {
+		t.Fatal(err)
+	}
 	operatorLogin := request("POST", "/api/login", `{"username":"ops","password":"operator-password-123"}`, nil, "")
 	if operatorLogin.Code != http.StatusOK || !strings.Contains(operatorLogin.Body.String(), `"role":"operator"`) {
 		t.Fatalf("operator login status=%d: %s", operatorLogin.Code, operatorLogin.Body.String())
@@ -172,6 +175,9 @@ func TestNewRolesEnforcedByHTTP(t *testing.T) {
 	}
 	for _, user := range []struct{ name, role string }{{"manager1", "manager"}, {"developer1", "developer"}} {
 		if err := accounts.create(user.name, user.role, "test-password-123"); err != nil {
+			t.Fatal(err)
+		}
+		if err := accounts.setNodeAccess(user.name, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

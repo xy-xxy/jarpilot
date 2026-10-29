@@ -51,6 +51,10 @@ func (a *apiServer) handleRemoteLogClear(w http.ResponseWriter, r *http.Request,
 }
 
 func (a *apiServer) handleServerLogs(w http.ResponseWriter, r *http.Request) {
+	if a.accounts != nil && !a.accounts.allNodes(a.principalOf(r).Username) {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号的机器范围受限，不能查看包含其他机器信息的控制端日志"))
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
 		return

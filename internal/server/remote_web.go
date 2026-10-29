@@ -101,7 +101,7 @@ func (a *apiServer) handleRemoteWeb(w http.ResponseWriter, r *http.Request, part
 		}
 		selected := []remoteWebLink{}
 		for _, link := range links {
-			if link.SourceNode == sourceNode && link.SourceService == sourceService {
+			if link.SourceNode == sourceNode && link.SourceService == sourceService && a.canViewNode(a.principalOf(r), link.TargetNode) {
 				selected = append(selected, link)
 			}
 		}
@@ -133,6 +133,11 @@ func (a *apiServer) handleRemoteWeb(w http.ResponseWriter, r *http.Request, part
 			return
 		}
 		removed := links[index]
+		if !a.canViewNode(a.principalOf(r), removed.TargetNode) {
+			a.remoteWebMu.Unlock()
+			writeErr(w, http.StatusNotFound, fmt.Errorf("远程前端关联不存在"))
+			return
+		}
 		links = append(links[:index], links[index+1:]...)
 		stillUsed := false
 		for _, link := range links {
@@ -170,6 +175,10 @@ func (a *apiServer) handleRemoteWeb(w http.ResponseWriter, r *http.Request, part
 	}
 	if input.TargetNode == "" || input.TargetNode == sourceNode {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("请选择另一台目标机器"))
+		return
+	}
+	if !a.canViewNode(a.principalOf(r), input.TargetNode) {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("目标机器不存在"))
 		return
 	}
 	if _, err := a.hub.Call(sourceNode, proto.ActionGet, sourceService, nil); err != nil {

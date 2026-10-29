@@ -27,6 +27,10 @@ func (a *apiServer) handleDialCertificate(w http.ResponseWriter, r *http.Request
 		defer r.MultipartForm.RemoveAll()
 	}
 	ep := strings.TrimSpace(r.FormValue("endpoint"))
+	if !a.canUseDialEndpoint(a.principalOf(r), ep, true) {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("拨号地址不存在"))
+		return
+	}
 	if role != "admin" {
 		if _, legacy := splitLegacyEndpoint(ep); legacy {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("旧协议拨号仅超级管理员可启用"))

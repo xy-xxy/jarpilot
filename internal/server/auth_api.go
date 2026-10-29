@@ -96,7 +96,20 @@ func (a *apiServer) handleUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"users": a.accounts.list()})
+		users := a.accounts.list()
+		if role != "admin" {
+			p := a.principalOf(r)
+			for i := range users {
+				ids := make([]string, 0, len(users[i].NodeIDs))
+				for _, id := range users[i].NodeIDs {
+					if a.canViewNode(p, id) {
+						ids = append(ids, id)
+					}
+				}
+				users[i].NodeIDs = ids
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"users": users})
 	case http.MethodPost:
 		var in struct{ Username, Role, Password string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -160,6 +173,38 @@ func (a *apiServer) handleUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("管理员不能管理超级管理员账号"))
 			return
 		}
+	}
+	if len(parts) == 2 && parts[1] == "nodes" && r.Method == http.MethodPut {
+		if p.Role != "admin" {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("仅超级管理员可分配机器查看权限"))
+			return
+		}
+		var in struct {
+			AllNodes bool     `json:"all_nodes"`
+			NodeIDs  []string `json:"node_ids"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&in); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("机器权限参数无效: %w", err))
+			return
+		}
+		known := make(map[string]bool)
+		for _, node := range a.hub.Nodes() {
+			known[node.ID] = true
+		}
+		for _, id := range in.NodeIDs {
+			if !known[id] {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("机器 %q 不存在", id))
+				return
+			}
+		}
+		if err := a.accounts.setNodeAccess(parts[0], in.AllNodes, in.NodeIDs); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"result": "ok"})
+		return
 	}
 	if len(parts) == 2 && parts[1] == "role" && r.Method == http.MethodPost {
 		var in struct {

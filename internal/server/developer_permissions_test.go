@@ -22,6 +22,9 @@ func TestDeveloperCanAddNodesAndServicesAndManageProxyFilesAndBackups(t *testing
 	if err := accounts.create("dev1", "developer", "developer-password-123"); err != nil {
 		t.Fatal(err)
 	}
+	if err := accounts.setNodeAccess("dev1", true, nil); err != nil {
+		t.Fatal(err)
+	}
 	hub := NewHub("token", paths.NodesFile())
 	conn := &agentConn{pending: map[string]chan *proto.Message{}}
 	var actions []string

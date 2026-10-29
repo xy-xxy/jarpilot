@@ -79,8 +79,29 @@ expect_contains "带 /jarpilot 前缀访问控制台 API" '"online":true' curl -
 
 N1=$(curl -s "$BASE/api/nodes" | python3 -c "import json,sys;ns=json.load(sys.stdin);print([n['id'] for n in ns if n['name']=='e2e-n1'][0])")
 N2=$(curl -s "$BASE/api/nodes" | python3 -c "import json,sys;ns=json.load(sys.stdin);print([n['id'] for n in ns if n['name']=='e2e-n2'][0])")
+check "按账号授权机器：默认隐藏、授权后仅显示目标节点、拒绝直接访问其他节点" python3 - "$BASE" "$N1" "$N2" <<'EOF'
+import base64,json,sys,urllib.request,urllib.error
+base,allowed,hidden=sys.argv[1:]
+def call(path,user,password,method='GET',body=None):
+    headers={'Authorization':'Basic '+base64.b64encode((user+':'+password).encode()).decode()}
+    if body is not None: headers['Content-Type']='application/json'
+    request=urllib.request.Request(base+path,data=None if body is None else json.dumps(body).encode(),headers=headers,method=method)
+    with urllib.request.urlopen(request,timeout=20) as response: return json.load(response)
+call('/api/users','admin','e2e-admin-password-123','POST',{'username':'scoped-e2e','role':'developer','password':'scoped-password-123'})
+assert call('/api/nodes','scoped-e2e','scoped-password-123')==[]
+call('/api/users/scoped-e2e/nodes','admin','e2e-admin-password-123','PUT',{'all_nodes':False,'node_ids':[allowed]})
+assert [node['id'] for node in call('/api/nodes','scoped-e2e','scoped-password-123')]==[allowed]
+try: call('/api/nodes/'+hidden+'/sysinfo','scoped-e2e','scoped-password-123')
+except urllib.error.HTTPError as error: assert error.code==404
+else: raise AssertionError('hidden node remained accessible')
+try: call('/api/nodes/'+allowed+'/terminal','scoped-e2e','scoped-password-123','POST',{'command':'echo unauthorized'})
+except urllib.error.HTTPError as error: assert error.code==403
+else: raise AssertionError('developer executed terminal command')
+EOF
 B1="$BASE/api/nodes/$N1/services/app"
 B2="$BASE/api/nodes/$N2/services/app"
+expect_contains "管理员经反向 Agent 执行终端命令" 'jarpilot-terminal-reverse' curl -s -X POST "$BASE/api/nodes/$N1/terminal" -d '{"command":"echo jarpilot-terminal-reverse","timeout_seconds":10}'
+expect_contains "管理员经正向 Agent 执行终端命令" 'jarpilot-terminal-forward' curl -s -X POST "$BASE/api/nodes/$N2/terminal" -d '{"command":"echo jarpilot-terminal-forward","timeout_seconds":10}'
 expect_contains "正向与反向 Agent 支持机器环境变量" '"machine_env":true.*"machine_env":true' sh -c "curl -s $BASE/api/nodes | tr -d '\n'"
 expect_contains "反向 Agent 可离线读取系统时间与时区" '"utc_ms":.*"time_zone":' curl -s "$BASE/api/nodes/$N1/system-time"
 expect_contains "正向 Agent 可离线读取系统时间与时区" '"utc_ms":.*"time_zone":' curl -s "$BASE/api/nodes/$N2/system-time"

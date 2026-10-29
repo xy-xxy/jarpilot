@@ -104,6 +104,7 @@ type NodeView struct {
 	JdkCertImport        bool            `json:"jdk_cert_import,omitempty"`
 	MachineEnv           bool            `json:"machine_env,omitempty"`
 	SystemTime           bool            `json:"system_time,omitempty"`
+	TerminalExec         bool            `json:"terminal_exec,omitempty"`
 }
 
 type Hub struct {
@@ -469,7 +470,7 @@ func (h *Hub) Nodes() []NodeView {
 			Version: e.info.Version, DataDir: e.info.DataDir, IP: nodeIP(e),
 			Online: e.conn != nil, LastSeen: e.lastSeen, Services: e.services,
 			PreserveUpgrade: e.info.PreserveUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename,
-			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, JdkCertImport: e.info.JdkCertImport, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime,
+			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, JdkCertImport: e.info.JdkCertImport, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

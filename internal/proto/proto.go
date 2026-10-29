@@ -102,6 +102,7 @@ const (
 	ActionMachineEnvSet        = "machine_env_set"
 	ActionSystemTimeGet        = "system_time_get"
 	ActionSystemTimeSet        = "system_time_set"
+	ActionTerminalExec         = "terminal_exec"
 	// agent 自升级：下发新二进制，换血后自动重启
 	ActionAgentUpdate = "agent_update"
 	// 导出该节点全部服务定义
@@ -143,6 +144,32 @@ type SystemTimePayload struct {
 	ClientUTCMS       int64  `json:"client_utc_ms"`
 	TimeZone          string `json:"time_zone"`
 	EstimatedOneWayMS int64  `json:"estimated_one_way_ms,omitempty"`
+}
+
+type TerminalExecPayload struct {
+	Command        string `json:"command"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+}
+
+type TerminalExecResult struct {
+	Output     string `json:"output"`
+	ExitCode   int    `json:"exit_code"`
+	TimedOut   bool   `json:"timed_out,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+func NormalizeTerminalExec(p TerminalExecPayload) (TerminalExecPayload, error) {
+	if strings.TrimSpace(p.Command) == "" || len(p.Command) > 4096 || !utf8.ValidString(p.Command) || strings.ContainsRune(p.Command, 0) {
+		return TerminalExecPayload{}, fmt.Errorf("命令不能为空，且最多 4096 字节")
+	}
+	if p.TimeoutSeconds == 0 {
+		p.TimeoutSeconds = 30
+	}
+	if p.TimeoutSeconds < 1 || p.TimeoutSeconds > 120 {
+		return TerminalExecPayload{}, fmt.Errorf("命令超时须在 1–120 秒之间")
+	}
+	return p, nil
 }
 
 // DBConn 数据库连接定义
@@ -241,6 +268,7 @@ type NodeInfo struct {
 	JdkCertImport        bool   `json:"jdk_cert_import,omitempty"`
 	MachineEnv           bool   `json:"machine_env,omitempty"`
 	SystemTime           bool   `json:"system_time,omitempty"`
+	TerminalExec         bool   `json:"terminal_exec,omitempty"`
 }
 
 type Message struct {

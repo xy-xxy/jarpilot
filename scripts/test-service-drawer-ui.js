@@ -30,6 +30,7 @@ window.fetch = async (url, options = {}) => {
     return response({ pid: body.pid, identity: 'process-111', kind: 'java', jar: 'D:/apps/live.jar', workdir: '', java_home: 'D:/jdk', jvm_opts: ['-Xmx512m'], args: ['--spring.profiles.active=prod'] });
   }
   if (url.endsWith('/services/registry/nacos') && request.method === 'POST') return response({ result: 'ok', username: 'nacos' });
+  if (url.endsWith('/terminal') && request.method === 'POST') return response({ output: '<scr' + 'ipt>alert(1)</scr' + 'ipt>', exit_code: 0, duration_ms: 12 });
   if (request.method === 'POST' && url.endsWith('/existing-service')) return response({ result: 'created', adopted: true });
   if (url.endsWith('/jar-preflight')) return response({ checked: true, compatible: true, required_java: 17, selected_java: 17 });
   if (request.method === 'POST' && url.endsWith('/services')) return new Promise(resolve => drawerTest.creates.push({ ...request, resolve }));
@@ -208,12 +209,21 @@ const run = `<script>
   closeDrawers(); myRole = 'viewer';
   toggleAdd(true); toggleTomcat(true); toggleBinaryService('cache', true); toggleBinaryService('storage', true);
   assert(!el('serviceDrawer').classList.contains('open'), 'viewer opened creation drawer');
+  myRole = 'admin'; selNode('n1'); await tick();
+  assert(el('terminalBtn') && el('terminalBtn').disabled, 'old Agent terminal button should be disabled');
+  nodes.find(node => node.id === 'n1').terminal_exec = true; renderMain();
+  assert(el('terminalBtn') && !el('terminalBtn').disabled, 'supported Agent terminal button is unavailable');
+  openTerminal(); el('terminalCommand').value = 'echo test'; await executeTerminal();
+  assert(drawerTest.calls.some(call => call.url === '/api/nodes/n1/terminal' && call.body.command === 'echo test') && el('terminalOutput').textContent.includes('<script>') && !el('terminalOutput').querySelector('script'), 'terminal command, target binding, or output escaping failed');
+  selNode('n2');
+  assert(!el('terminalDrawer').classList.contains('open') && el('terminalCommand').value === '', 'changing nodes retained the terminal command');
+  selNode('n1'); await tick();
   myRole = 'developer'; renderNodeGroupControls(); renderMain();
-  assert(!el('addNodeBtn').hidden && el('existingServiceBtn') && !el('machineRebootBtn'), 'developer node/service controls or reboot boundary are wrong');
+  assert(!el('addNodeBtn').hidden && el('existingServiceBtn') && !el('machineRebootBtn') && !el('terminalBtn'), 'developer node/service controls, reboot, or terminal boundary are wrong');
   assert(canProxyOperate() && canManageFilesAndBackups(), 'developer proxy/file/backup controls are unavailable');
   openAdd(); assert(opened('add'), 'developer could not open service creation drawer'); closeDrawers();
   myRole = 'operator'; renderMain();
-  assert(!el('machineRebootBtn') && el('existingServiceBtn'), 'operator still sees machine reboot');
+  assert(!el('machineRebootBtn') && !el('terminalBtn') && el('existingServiceBtn'), 'operator still sees machine reboot or terminal');
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer);
   document.documentElement.setAttribute('data-service-drawer-test', 'PASS');
 })().catch(error => { document.documentElement.setAttribute('data-service-drawer-test', 'FAIL'); const out = document.createElement('pre'); out.id = 'service-drawer-test-error'; out.textContent = error.stack; document.body.appendChild(out); });
@@ -243,6 +253,6 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-service-drawer-ui-'
       const failure = result.stdout.match(/<pre id="service-drawer-test-error">([\s\S]*?)<\/pre>/);
       throw new Error(failure ? failure[1] : result.stderr || 'Tests did not finish');
     }
-    console.log('PASS: service drawer lifecycle; developer add-node/service/proxy/file access; operator reboot hidden; viewer guard.');
+    console.log('PASS: service drawer lifecycle; admin terminal and node isolation; developer/operator terminal hidden; viewer guard.');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

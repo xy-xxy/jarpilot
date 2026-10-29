@@ -270,7 +270,7 @@ func (p *consolePortals) proxy(nodeID, service string) http.Handler {
 		if service == "@crest" {
 			allowed = canManageProxy(principal.Role)
 		}
-		if !ok || !allowed {
+		if !ok || !allowed || !p.api.canViewNode(principal, nodeID) {
 			http.Error(w, "请先登录 JarPilot 并使用有权限的账号", http.StatusUnauthorized)
 			return
 		}

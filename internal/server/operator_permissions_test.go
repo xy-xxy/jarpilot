@@ -58,6 +58,9 @@ func TestOperatorCanMaintainNodesButNotAdministerServer(t *testing.T) {
 	if err := accounts.create("ops", "operator", "operator-password-123"); err != nil {
 		t.Fatal(err)
 	}
+	if err := accounts.setNodeAccess("ops", true, nil); err != nil {
+		t.Fatal(err)
+	}
 	hub := NewHub("tok", paths.NodesFile())
 	var actions []string
 	conn := &agentConn{pending: map[string]chan *proto.Message{}}

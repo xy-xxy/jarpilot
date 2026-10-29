@@ -19,6 +19,10 @@ func (a *apiServer) nodeGroupAdmin(w http.ResponseWriter, r *http.Request) bool 
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可修改节点分组"))
 		return false
 	}
+	if a.accounts != nil && !a.accounts.allNodes(a.principalOf(r).Username) {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("仅可查看部分机器的账号不能修改全局节点分组"))
+		return false
+	}
 	return true
 }
 
@@ -38,6 +42,20 @@ func (a *apiServer) handleNodeGroups(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
+			}
+			p := a.principalOf(r)
+			if a.accounts != nil && !a.accounts.allNodes(p.Username) {
+				visible := make(map[string]bool)
+				for _, node := range a.visibleNodes(p, a.hub.Nodes()) {
+					visible[node.GroupID] = true
+				}
+				filtered := make([]NodeGroup, 0, len(groups))
+				for _, group := range groups {
+					if visible[group.ID] {
+						filtered = append(filtered, group)
+					}
+				}
+				groups = filtered
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"groups": groups})
 			return

@@ -332,6 +332,18 @@ func (a *apiServer) handleOperationCancel(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, fmt.Errorf("操作不存在"))
 		return
 	}
+	p := a.principalOf(r)
+	visible := false
+	for _, item := range a.getOperations().snapshot() {
+		if item.ID == id && a.canViewOperationPath(p, item.Path) {
+			visible = true
+			break
+		}
+	}
+	if !visible {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("操作不存在"))
+		return
+	}
 	if err := a.getOperations().cancel(id); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -349,9 +361,25 @@ func (a *apiServer) handleOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := a.updater.Status()
+	p := a.principalOf(r)
+	active := make([]OperationView, 0)
+	for _, item := range a.operations.snapshot() {
+		if a.canViewOperationPath(p, item.Path) {
+			active = append(active, item)
+		}
+	}
+	recent := make([]AuditEntry, 0)
+	for _, item := range a.audit.ReadLast(20) {
+		if a.canViewOperationPath(p, item.Path) {
+			recent = append(recent, item)
+		}
+	}
+	if a.accounts != nil && !a.accounts.allNodes(p.Username) {
+		plan = UpgradePlan{State: "idle"}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"active": a.operations.snapshot(),
-		"recent": a.audit.ReadLast(20),
+		"active": active,
+		"recent": recent,
 		"upgrade": map[string]any{
 			"id": plan.ID, "state": plan.State, "message": plan.Message,
 			"username": plan.RequestedBy, "updated_at": plan.UpdatedAt,
@@ -365,5 +393,11 @@ func (a *apiServer) handleOwnOperations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	p := a.principalOf(r)
-	writeJSON(w, http.StatusOK, map[string]any{"active": a.getOperations().ownSnapshot(p, r.URL.Query().Get("client_id"))})
+	active := make([]OperationView, 0)
+	for _, item := range a.getOperations().ownSnapshot(p, r.URL.Query().Get("client_id")) {
+		if a.canViewOperationPath(p, item.Path) {
+			active = append(active, item)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"active": active})
 }

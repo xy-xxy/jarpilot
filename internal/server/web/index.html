@@ -510,9 +510,11 @@
           <div id="accountRoleHint" class="d-note">开发：新增机器和服务、新增及编辑数据库连接，管理文件与备份、清空服务日志、操作反向代理，并可修改数据库数据及执行 MySQL/Oracle SQL。</div>
           <label>初始密码（默认 123456789，可修改）<input id="newAccountPassword" type="password" autocomplete="new-password" minlength="8" value="123456789" required></label>
           <button class="primary" type="submit">添加账号</button>
+          <p class="d-note">新建的非超级管理员账号默认不显示机器；创建后在账号列表分配机器查看权限。</p>
         </form>
       </div>
       <div class="card"><h3>账号列表</h3><div id="accountList" style="margin-top:10px"></div></div>
+      <div class="card" id="accountNodeAccess" hidden><h3 id="accountNodeAccessTitle">机器查看权限</h3><p class="d-note">未授权的机器不会出现在该账号的节点列表中，也不能直接调用该机器接口。</p><label style="display:flex;align-items:center;gap:6px;margin:10px 0"><input id="accountAllNodes" type="checkbox" onchange="accountAllNodesChanged()">查看全部机器（包括以后新增的机器）</label><div id="accountNodeChoices" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:7px;margin:12px 0"></div><div class="responsive-toolbar"><button class="primary" type="button" onclick="saveAccountNodeAccess()">保存机器权限</button><button type="button" onclick="document.getElementById('accountNodeAccess').hidden=true">取消</button></div></div>
       <div class="card"><h3>重置账号密码</h3>
         <form onsubmit="event.preventDefault();resetAccountPassword()">
           <label>目标账号<select id="resetAccountName"></select></label>
@@ -546,6 +548,19 @@
     <p id="systemTimeDelay" class="d-note"></p>
     <div class="responsive-toolbar"><button type="button" onclick="refreshSystemTime()">重新读取</button><button id="systemTimeSubmit" type="button" class="primary" onclick="submitSystemTime()">同步电脑时间和时区</button></div>
     <div id="systemTimeMessage" class="d-note" role="status"></div>
+  </div>
+</div>
+
+<div class="drawer" id="terminalDrawer" role="dialog" aria-modal="true" aria-labelledby="terminalTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'terminalDrawer')"></div>
+  <div class="d-head"><strong id="terminalTitle">远程终端命令</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
+  <div class="d-body">
+    <p class="d-note">命令以目标 Agent 服务的系统账号运行，工作目录为 Agent 数据目录。每次执行都是独立命令；关闭抽屉不会终止已经下发的命令。请勿在命令中填写密码等敏感信息。</p>
+    <label for="terminalCommand">命令</label>
+    <textarea id="terminalCommand" rows="5" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();executeTerminal()}"></textarea>
+    <div class="responsive-toolbar" style="margin:10px 0"><label>最长运行 <select id="terminalTimeout"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="120">120 秒</option></select></label><button id="terminalExecute" class="primary" type="button" onclick="executeTerminal()">执行命令</button></div>
+    <div id="terminalStatus" class="d-note" role="status"></div>
+    <pre id="terminalOutput" style="margin-top:10px;padding:12px;background:#0f172a;color:#e2e8f0;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto;min-height:80px"></pre>
   </div>
 </div>
 
@@ -676,7 +691,7 @@ function canProxyOperate() { return canManage() || (svUpgradeRoleReady && myRole
 function canManageFilesAndBackups() { return canServiceOperate(); }
 function canRebootMachine() { return canManage(); }
 function canManageAccounts() { return canManage(); }
-function nodeGroupsAdmin() { return canManage(); }
+function nodeGroupsAdmin() { return canManage() && (myRole === 'admin' || myAllNodes); }
 function canOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator'); }
 
 async function refreshNodeGroups(force = false) {
@@ -1038,6 +1053,7 @@ async function refresh(forceNodeOrder = false) {
     if (ticket < nodesAppliedRead) return true;
     nodesAppliedRead = ticket;
     nodes = result;
+    if (selId && !nodes.some(n => n.id === selId)) { closeDrawers(); selId = null; builtFor = null; }
     nodeOrderNeedsRefresh = false;
     const online = nodes.filter(n => n.online).length;
     document.getElementById('summary').textContent = `节点 ${nodes.length} 台，在线 ${online} 台`;
@@ -1126,7 +1142,7 @@ function nodeLatencyClass(node) {
 }
 
 function selNode(id) {
-  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open') || document.getElementById('dbDrawer').classList.contains('open') || document.getElementById('nacosManageDrawer').classList.contains('open') || document.getElementById('machineEnvDrawer').classList.contains('open') || document.getElementById('systemTimeDrawer').classList.contains('open'))) closeDrawers();
+  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open') || document.getElementById('dbDrawer').classList.contains('open') || document.getElementById('nacosManageDrawer').classList.contains('open') || document.getElementById('machineEnvDrawer').classList.contains('open') || document.getElementById('systemTimeDrawer').classList.contains('open') || document.getElementById('terminalDrawer').classList.contains('open'))) closeDrawers();
   selId = id; renderNodes(); renderMain();
   if (nodes.some(n => n.id === id && n.online && n.reboot_control)) loadMachineRebootStatus(id);
 }
@@ -1199,7 +1215,7 @@ function renderMain() {
       builtFor = '__home__';
       el.innerHTML = `
       <div class="card">
-        <h2>控制端信息 <button style="font-weight:400;margin-left:10px" onclick="openLogs('@server')">控制端日志</button> <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span></h2>
+        <h2>控制端信息 ${myAllNodes ? `<button style="font-weight:400;margin-left:10px" onclick="openLogs('@server')">控制端日志</button>` : ''} <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span></h2>
         <div class="sibar">
           <span id="svData" style="display:flex;flex-wrap:wrap;gap:6px 18px">采集中…</span>
           <span style="margin-left:auto;display:flex;align-items:center;gap:4px">
@@ -1356,6 +1372,7 @@ FAIL = 健康检查不通过
     <button style="margin-left:10px;font-weight:400" ${n.online ? '' : 'disabled'} onclick="openJdk()">JDK 管理</button>
     <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
     <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="openLogs('@agent')">Agent 日志</button>
+    ${canManage() ? `<button id="terminalBtn" style="font-weight:400" ${n.online && n.terminal_exec ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="openTerminal()">终端</button>` : ''}
     ${canOperate() ? `<button id="machineEnvBtn" style="font-weight:400" ${n.online && n.machine_env ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="openMachineEnv()">机器环境变量</button>` : ''}
     ${canRebootMachine() ? `<button style="font-weight:400" ${n.online && n.system_time ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="openSystemTime()">同步时间/时区</button>` : ''}
     ${canOperate() ? `<button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>` : ''}
@@ -3437,6 +3454,40 @@ window.addEventListener('resize', fitDrawersToViewport);
 
 let machineEnvState = null;
 let systemTimeState = null;
+let terminalState = null;
+function openTerminal() {
+  const node = nodes.find(item => item.id === selId);
+  if (!canManage() || !node || !node.online || !node.terminal_exec) return;
+  terminalState = { node: node.id, busy: false };
+  document.getElementById('terminalTitle').textContent = '远程终端命令 · ' + (node.label || node.name);
+  document.getElementById('terminalCommand').value = '';
+  document.getElementById('terminalCommand').placeholder = node.os === 'windows' ? '例如：dir D:\\Tools' : '例如：pwd && ls -la';
+  document.getElementById('terminalStatus').textContent = '';
+  document.getElementById('terminalOutput').textContent = '';
+  openDrawer('terminalDrawer');
+  document.getElementById('terminalCommand').focus();
+}
+async function executeTerminal() {
+  const state = terminalState;
+  if (!state || state.busy) return;
+  const command = document.getElementById('terminalCommand').value;
+  if (!command.trim() || new TextEncoder().encode(command).length > 4096) { toast('请输入不超过 4096 字节的命令', true); return; }
+  state.busy = true;
+  document.getElementById('terminalExecute').disabled = true;
+  document.getElementById('terminalStatus').textContent = '正在目标机器上执行…';
+  document.getElementById('terminalOutput').textContent = '';
+  try {
+    const result = await api('POST', `/api/nodes/${encodeURIComponent(state.node)}/terminal`, { command, timeout_seconds: Number(document.getElementById('terminalTimeout').value) });
+    if (terminalState !== state) return;
+    document.getElementById('terminalOutput').textContent = result.output || '（无输出）';
+    document.getElementById('terminalStatus').textContent = `${result.timed_out ? '已超时' : '执行结束'} · 退出码 ${result.exit_code} · ${result.duration_ms} ms${result.truncated ? ' · 输出已截断（256 KiB）' : ''}`;
+  } catch (e) {
+    if (terminalState === state) document.getElementById('terminalStatus').textContent = '执行失败：' + e.message;
+  } finally {
+    state.busy = false;
+    if (terminalState === state) document.getElementById('terminalExecute').disabled = false;
+  }
+}
 function browserTimeZone() { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Etc/UTC'; }
 function renderClientSystemTime() {
   document.getElementById('systemTimeClient').textContent = new Date().toLocaleString() + ' · ' + browserTimeZone();
@@ -3555,6 +3606,7 @@ function openDrawer(id) {
   toggleSidebar(false);
   if (id !== 'machineEnvDrawer') { machineEnvState = null; document.getElementById('machineEnvText').value = ''; }
   if (id !== 'systemTimeDrawer') systemTimeState = null;
+  if (id !== 'terminalDrawer') { terminalState = null; document.getElementById('terminalCommand').value = ''; document.getElementById('terminalOutput').textContent = ''; }
   if (id !== 'nacosManageDrawer') nacosManageState = null;
   if (id !== 'serviceDrawer') closeServiceDrawer();
   document.querySelectorAll('.drawer.open').forEach(drawer => { if (drawer.id !== id) drawer.classList.remove('open'); });
@@ -3597,6 +3649,9 @@ function closeDrawers() {
   closeServiceDrawer();
   machineEnvState = null;
   systemTimeState = null;
+  terminalState = null;
+  document.getElementById('terminalCommand').value = '';
+  document.getElementById('terminalOutput').textContent = '';
   document.getElementById('machineEnvText').value = '';
   nacosManageState = null;
   document.getElementById('drawerBg').style.display = 'none';
@@ -3609,6 +3664,7 @@ function closeDrawers() {
   document.getElementById('accountDrawer').classList.remove('open');
   document.getElementById('machineEnvDrawer').classList.remove('open');
   document.getElementById('systemTimeDrawer').classList.remove('open');
+  document.getElementById('terminalDrawer').classList.remove('open');
   logSvc = null;
   logReadTicket++;
   logBusy = false;
@@ -7377,11 +7433,12 @@ document.addEventListener('keydown', e => {
 });
 
 // 身份与页面操作入口；真正的权限由服务端校验。
-let myRole = '';
+let myRole = '', myAllNodes = true;
 function roleLabel(role) { return ({admin:'超级管理员 admin',manager:'管理员',operator:'运维',developer:'开发',viewer:'只读'})[role] || role; }
 api('GET', '/api/me').then(d => {
   svUpgradeRoleReady = !!(d && (d.role === 'admin' || d.role === 'manager' || d.role === 'operator' || d.role === 'developer' || d.role === 'viewer'));
   myRole = d.role || '';
+  myAllNodes = d.all_nodes !== 'false';
   myUsername = d.username || '';
   csrfToken = d.csrf || '';
   document.getElementById('accountButton').disabled = !svUpgradeRoleReady;
@@ -7408,6 +7465,7 @@ function openAccountDrawer() {
   if (adminOption) adminOption.hidden = myRole !== 'admin';
   if (myRole === 'manager' && document.getElementById('newAccountRole').value === 'admin') document.getElementById('newAccountRole').value = 'developer';
   updateAccountRoleHint();
+  document.getElementById('accountNodeAccess').hidden = true;
   openDrawer('accountDrawer');
   if (canManageAccounts()) loadAccountUsers();
 }
@@ -7439,16 +7497,20 @@ async function changeOwnPassword() {
   } catch (e) { toast(e.message, true); }
 }
 
+let accountUsers = [], accountNodeCatalog = [], accountNodeEditorUser = '';
 async function loadAccountUsers() {
   try {
-    const data = await api('GET', '/api/users');
+    const [data, nodeData] = await Promise.all([api('GET', '/api/users'), myRole === 'admin' ? api('GET', '/api/nodes') : Promise.resolve([])]);
     const users = data.users || [];
+    accountUsers = users;
+    accountNodeCatalog = nodeData || [];
     const roles = myRole === 'admin' ? ['admin', 'manager', 'operator', 'developer', 'viewer'] : ['manager', 'operator', 'developer', 'viewer'];
     document.getElementById('accountList').innerHTML = users.map(u => `<div class="account-row" data-username="${esc(u.username)}" data-role="${esc(u.role)}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--border)">
-      <span>${esc(u.username)}${u.username === myUsername ? ' <small>（当前账号）</small>' : ''}</span>
+      <span>${esc(u.username)}${u.username === myUsername ? ' <small>（当前账号）</small>' : ''} <small style="color:var(--muted)">· ${u.all_nodes ? '全部机器' : `${(u.node_ids || []).length} 台机器`}</small></span>
       <div class="responsive-toolbar">${myRole === 'manager' && u.role === 'admin' ? '<small>超级管理员账号仅可由超级管理员管理</small>' : `<select class="account-role-select" aria-label="${esc(u.username)} 的角色">${roles.map(role => `<option value="${role}" ${role === u.role ? 'selected' : ''}>${roleLabel(role)}</option>`).join('')}</select>
       <button type="button" onclick="saveAccountRole(this)">保存角色</button>
       <button type="button" onclick="focusResetAccount(this)">重置密码</button>
+      ${myRole === 'admin' && u.role !== 'admin' ? `<button type="button" data-username="${esc(u.username)}" onclick="openAccountNodeAccess(this.dataset.username)">机器权限</button>` : ''}
       ${u.username === myUsername ? '' : `<button type="button" class="danger" onclick="deleteAccount('${u.username}')">删除</button>`}`}</div></div>`).join('') || '<div class="empty">暂无账号</div>';
     const reset = document.getElementById('resetAccountName');
     const selected = reset.value;
@@ -7456,6 +7518,38 @@ async function loadAccountUsers() {
     reset.innerHTML = manageable.map(u => `<option value="${esc(u.username)}">${esc(u.username)}</option>`).join('');
     if (manageable.some(u => u.username === selected)) reset.value = selected;
   } catch (e) { toast(e.message, true); }
+}
+
+function openAccountNodeAccess(username) {
+  if (myRole !== 'admin') return;
+  const user = accountUsers.find(item => item.username === username);
+  if (!user || user.role === 'admin') return;
+  accountNodeEditorUser = username;
+  document.getElementById('accountNodeAccessTitle').textContent = `机器查看权限 · ${username}`;
+  document.getElementById('accountAllNodes').checked = !!user.all_nodes;
+  const selected = new Set(user.node_ids || []);
+  document.getElementById('accountNodeChoices').innerHTML = accountNodeCatalog.length ? accountNodeCatalog.map(n => `<label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid var(--border);border-radius:7px;min-width:0"><input class="account-node-choice" type="checkbox" value="${esc(n.id)}" ${selected.has(n.id) ? 'checked' : ''}><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(n.id)}">${esc(n.label || n.name || n.id)}${n.online ? '' : '（离线）'}</span></label>`).join('') : '<div class="d-note">暂无已登记机器</div>';
+  accountAllNodesChanged();
+  const panel = document.getElementById('accountNodeAccess');
+  panel.hidden = false;
+  panel.scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+
+function accountAllNodesChanged() {
+  const all = document.getElementById('accountAllNodes').checked;
+  document.querySelectorAll('.account-node-choice').forEach(input => { input.disabled = all; });
+}
+
+async function saveAccountNodeAccess() {
+  if (myRole !== 'admin' || !accountNodeEditorUser) return;
+  const all = document.getElementById('accountAllNodes').checked;
+  const ids = all ? [] : [...document.querySelectorAll('.account-node-choice:checked')].map(input => input.value);
+  try {
+    await api('PUT', `/api/users/${encodeURIComponent(accountNodeEditorUser)}/nodes`, {all_nodes:all,node_ids:ids});
+    toast(`${accountNodeEditorUser} 的机器查看权限已保存`);
+    document.getElementById('accountNodeAccess').hidden = true;
+    await loadAccountUsers();
+  } catch (e) { toast('保存机器权限失败：' + e.message, true); }
 }
 
 async function saveAccountRole(button) {
@@ -7602,6 +7696,7 @@ function auditLabel(e) {
   const passwordReset = p.match(/^\/api\/users\/([^/]+)\/reset$/);
   if (passwordReset) return `重置账号密码 ${decodeURIComponent(passwordReset[1])}`;
   const R = [
+    [/^\/api\/nodes\/([^/]+)\/terminal$/, () => '执行终端命令'],
     [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/start$/, x => `启动服务 ${x[2]}`],
     [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/stop$/, x => `停止服务 ${x[2]}`],
     [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/restart$/, x => `重启服务 ${x[2]}`],
