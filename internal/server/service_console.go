@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -31,14 +32,43 @@ type consolePortal struct {
 }
 
 type consolePortals struct {
-	mu     sync.Mutex
-	api    *apiServer
-	items  map[string]*consolePortal
-	closed bool
+	mu       sync.Mutex
+	api      *apiServer
+	items    map[string]*consolePortal
+	tickets  map[[32]byte]consoleAccess
+	sessions map[[32]byte]consoleAccess
+	closed   bool
+}
+
+type consoleAccess struct {
+	nodeID  string
+	service string
+	session string
+	path    string
+	expires time.Time
+}
+
+const consoleLoginPath = "/_jarpilot/console-login"
+
+func pruneConsoleAccess(items map[[32]byte]consoleAccess) {
+	var oldestKey [32]byte
+	var oldest time.Time
+	for key, access := range items {
+		if time.Now().After(access.expires) {
+			delete(items, key)
+			continue
+		}
+		if oldest.IsZero() || access.expires.Before(oldest) {
+			oldestKey, oldest = key, access.expires
+		}
+	}
+	if len(items) >= maxSessions {
+		delete(items, oldestKey)
+	}
 }
 
 func newConsolePortals(a *apiServer) *consolePortals {
-	return &consolePortals{api: a, items: make(map[string]*consolePortal)}
+	return &consolePortals{api: a, items: make(map[string]*consolePortal), tickets: make(map[[32]byte]consoleAccess), sessions: make(map[[32]byte]consoleAccess)}
 }
 
 func (p *consolePortals) Close() {
@@ -48,6 +78,8 @@ func (p *consolePortals) Close() {
 		_ = item.server.Close()
 	}
 	p.items = nil
+	p.tickets = nil
+	p.sessions = nil
 	p.mu.Unlock()
 }
 
@@ -101,7 +133,12 @@ func (a *apiServer) handleServiceConsole(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"url": consoleURL})
+	ticket, err := a.consoles.issueTicket(r, nodeID, service, path)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"url": consoleURL, "ticket": ticket})
 }
 
 func (a *apiServer) consoleURL(r *http.Request, port int, path string) (string, error) {
@@ -188,7 +225,123 @@ func (a *apiServer) handleCrestConsole(w http.ResponseWriter, r *http.Request, n
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"url": consoleURL})
+	ticket, err := a.consoles.issueTicket(r, nodeID, "@crest", meta.Path)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"url": consoleURL, "ticket": ticket})
+}
+
+func (p *consolePortals) issueTicket(r *http.Request, nodeID, service, path string) (string, error) {
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil || len(cookie.Value) < 32 {
+		return "", fmt.Errorf("登录会话已失效，请重新登录")
+	}
+	ticket, err := randomSessionValue()
+	if err != nil {
+		return "", err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return "", fmt.Errorf("控制端正在停止")
+	}
+	pruneConsoleAccess(p.tickets)
+	p.tickets[sha256.Sum256([]byte(ticket))] = consoleAccess{nodeID: nodeID, service: service, session: cookie.Value, path: path, expires: time.Now().Add(time.Minute)}
+	return ticket, nil
+}
+
+func (p *consolePortals) consolePrincipal(r *http.Request, nodeID, service string) (principal, bool) {
+	if current, ok := p.api.sessions.lookup(r, p.api.accounts); ok {
+		return current, true // Existing browser sessions and unencrypted API clients remain compatible.
+	}
+	cookie, err := r.Cookie(consoleCookieName(nodeID, service))
+	if err != nil {
+		return principal{}, false
+	}
+	p.mu.Lock()
+	access, ok := p.sessions[sha256.Sum256([]byte(cookie.Value))]
+	if ok && time.Now().After(access.expires) {
+		delete(p.sessions, sha256.Sum256([]byte(cookie.Value)))
+		ok = false
+	}
+	p.mu.Unlock()
+	if !ok || access.nodeID != nodeID || access.service != service {
+		return principal{}, false
+	}
+	check := r.Clone(r.Context())
+	check.Header = r.Header.Clone()
+	check.Header.Set("Cookie", sessionCookieName+"="+access.session)
+	return p.api.sessions.lookup(check, p.api.accounts)
+}
+
+func consoleCookieName(nodeID, service string) string {
+	key := sha256.Sum256([]byte(nodeID + "\x00" + service))
+	return fmt.Sprintf("jarpilot_console_%x", key[:8])
+}
+
+func (p *consolePortals) exchangeTicket(w http.ResponseWriter, r *http.Request, nodeID, service string) {
+	if r.Method == http.MethodGet {
+		nonce, err := randomSessionValue()
+		if err != nil {
+			http.Error(w, "授权页不可用", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; form-action 'self'; base-uri 'none'")
+		_, _ = fmt.Fprintf(w, `<!doctype html><html lang="zh"><meta charset="utf-8"><title>正在打开控制台</title><body><p>正在打开控制台…</p><form method="post" action="%s"><input type="hidden" name="ticket"></form><script nonce="%s">const ticket=location.hash.slice(1);history.replaceState(null,'',location.pathname);if(ticket){document.forms[0].elements.ticket.value=ticket;document.forms[0].submit()}else{document.querySelector('p').textContent='授权凭据缺失，请返回 JarPilot 重试'}</script></body></html>`, consoleLoginPath, nonce)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "仅支持 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "授权请求无效", http.StatusBadRequest)
+		return
+	}
+	ticket := r.PostForm.Get("ticket")
+	if len(ticket) < 32 || len(ticket) > 128 {
+		http.Error(w, "授权凭据无效或已过期", http.StatusUnauthorized)
+		return
+	}
+	key := sha256.Sum256([]byte(ticket))
+	p.mu.Lock()
+	access, ok := p.tickets[key]
+	delete(p.tickets, key)
+	p.mu.Unlock()
+	if !ok || access.nodeID != nodeID || access.service != service || time.Now().After(access.expires) {
+		http.Error(w, "授权凭据无效或已过期", http.StatusUnauthorized)
+		return
+	}
+	check := r.Clone(r.Context())
+	check.Header = r.Header.Clone()
+	check.Header.Set("Cookie", sessionCookieName+"="+access.session)
+	principal, valid := p.api.sessions.lookup(check, p.api.accounts)
+	allowed := canAddService(principal.Role)
+	if service == "@crest" {
+		allowed = canManageProxy(principal.Role)
+	}
+	if !valid || !allowed || !p.api.canViewNode(principal, nodeID) {
+		http.Error(w, "登录会话已失效或权限不足", http.StatusUnauthorized)
+		return
+	}
+	value, err := randomSessionValue()
+	if err != nil {
+		http.Error(w, "授权失败", http.StatusInternalServerError)
+		return
+	}
+	access.expires = time.Now().Add(sessionLifetime)
+	p.mu.Lock()
+	pruneConsoleAccess(p.sessions)
+	p.sessions[sha256.Sum256([]byte(value))] = access
+	p.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: consoleCookieName(nodeID, service), Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: p.api.cfg.TLSCertFile != "", MaxAge: int(sessionLifetime.Seconds())})
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, access.path, http.StatusSeeOther)
 }
 
 func (p *consolePortals) open(nodeID, service string) (int, error) {
@@ -265,7 +418,11 @@ func (p *consolePortals) proxy(nodeID, service string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		principal, ok := p.api.sessions.lookup(r, p.api.accounts)
+		if r.URL.Path == consoleLoginPath {
+			p.exchangeTicket(w, r, nodeID, service)
+			return
+		}
+		principal, ok := p.consolePrincipal(r, nodeID, service)
 		allowed := canAddService(principal.Role)
 		if service == "@crest" {
 			allowed = canManageProxy(principal.Role)
@@ -284,7 +441,7 @@ func (p *consolePortals) proxy(nodeID, service string) http.Handler {
 		cookies := r.Cookies()
 		r.Header.Del("Cookie")
 		for _, cookie := range cookies {
-			if cookie.Name != sessionCookieName {
+			if cookie.Name != sessionCookieName && !strings.HasPrefix(cookie.Name, "jarpilot_console_") {
 				r.AddCookie(cookie)
 			}
 		}

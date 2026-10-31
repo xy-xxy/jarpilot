@@ -57,6 +57,8 @@ const run = `<script>
   await refresh(); await tick();
   selNode('n1'); await tick();
   openAdd();
+  await tick();
+  assert([...el('serviceDrawer').querySelectorAll('button')].some(button => button.textContent.trim() === '关闭' && button.dataset.icon === '×') && [...el('serviceDrawer').querySelectorAll('button')].some(button => button.textContent.trim().startsWith('新建') && button.dataset.icon === '＋'), 'drawer action buttons were not given consistent icons');
   assert(opened('add'), 'new service entry did not open drawer');
   assert(el('serviceDrawerTitle').textContent.includes('First node'), 'drawer target is not visible');
   assert(!el('main').querySelector('#addWrap, #existingWrap, #tcWrap, #nacosWrap'), 'inline creation forms remain in main');
@@ -210,20 +212,84 @@ const run = `<script>
   toggleAdd(true); toggleTomcat(true); toggleBinaryService('cache', true); toggleBinaryService('storage', true);
   assert(!el('serviceDrawer').classList.contains('open'), 'viewer opened creation drawer');
   myRole = 'admin'; selNode('n1'); await tick();
-  assert(el('terminalBtn') && el('terminalBtn').disabled, 'old Agent terminal button should be disabled');
+  assert(el('terminalBtn') && el('terminalBtn').disabled && el('nodeActionsMenu').contains(el('terminalBtn')) && el('nodeActionsMenu').contains(el('machineEnvBtn')) && el('nodeActionsMenu').contains(el('systemTimeBtn')) && el('nodeActionsMenu').contains(el('machineRebootBtn')), 'machine operations were not grouped or old Agent terminal remained enabled');
   nodes.find(node => node.id === 'n1').terminal_exec = true; renderMain();
+  const headActions = [...el('nodeHead').children].filter(child => child.tagName === 'BUTTON' || child.id === 'nodeActionsMenu').map(child => child.textContent.trim());
+  assert(headActions.slice(0, 4).every((label, index) => label.startsWith(['Agent 日志','机器操作','JDK 管理','添加服务'][index])), 'node header actions are not in the requested order: ' + headActions.join(' / '));
+  const headButtons = ['.node-head-log','.node-head-machine','.node-head-jdk','.node-head-add'].map(selector => el('nodeHead').querySelector(selector));
+  assert(headButtons.every(button => button && parseFloat(getComputedStyle(button).borderRadius) >= 8) && new Set(headButtons.map(button => getComputedStyle(button).backgroundColor)).size === 4, 'node header actions lack distinct colors or rounded corners');
+  document.documentElement.dataset.theme = 'dark';
+  assert(new Set(headButtons.map(button => getComputedStyle(button).backgroundColor)).size === 4, 'dark theme node action colors are indistinguishable');
+  document.documentElement.dataset.theme = 'light';
+  const machineBar = el('siData').parentElement;
+  assert(machineBar.contains(el('nodeExportConfig')) && machineBar.contains(el('nodeImportConfig')) && (el('nodeExportConfig').compareDocumentPosition(el('siSel')) & Node.DOCUMENT_POSITION_FOLLOWING) && !el('nodeHead').textContent.includes('导出配置') && parseFloat(getComputedStyle(el('nodeExportConfig')).borderRadius) >= 8, 'import/export controls are not before collection frequency or lack styling');
   assert(el('terminalBtn') && !el('terminalBtn').disabled, 'supported Agent terminal button is unavailable');
-  openTerminal(); el('terminalCommand').value = 'echo test'; await executeTerminal();
+  el('nodeActionsMenu').open = true; renderMain();
+  assert(el('nodeActionsMenu').open, 'status refresh closed machine actions menu');
+  openTerminal(); el('terminalCommand').value = 'echo enter';
+  const terminalBefore = drawerTest.calls.filter(call => call.url === '/api/nodes/n1/terminal').length;
+  const shiftedEnter = new KeyboardEvent('keydown', {key:'Enter',shiftKey:true,bubbles:true,cancelable:true});
+  el('terminalCommand').dispatchEvent(shiftedEnter);
+  const composingEnter = new KeyboardEvent('keydown', {key:'Enter',isComposing:true,bubbles:true,cancelable:true});
+  el('terminalCommand').dispatchEvent(composingEnter);
+  assert(!shiftedEnter.defaultPrevented && !composingEnter.defaultPrevented && drawerTest.calls.filter(call => call.url === '/api/nodes/n1/terminal').length === terminalBefore, 'Shift+Enter or IME confirmation executed a command');
+  const plainEnter = new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true});
+  el('terminalCommand').dispatchEvent(plainEnter); await tick();
+  assert(plainEnter.defaultPrevented && drawerTest.calls.some(call => call.url === '/api/nodes/n1/terminal' && call.body.command === 'echo enter'), 'Enter did not execute the terminal command');
+  el('terminalCommand').value = 'echo test'; await executeTerminal();
   assert(drawerTest.calls.some(call => call.url === '/api/nodes/n1/terminal' && call.body.command === 'echo test') && el('terminalOutput').textContent.includes('<script>') && !el('terminalOutput').querySelector('script'), 'terminal command, target binding, or output escaping failed');
   selNode('n2');
   assert(!el('terminalDrawer').classList.contains('open') && el('terminalCommand').value === '', 'changing nodes retained the terminal command');
   selNode('n1'); await tick();
+  accountUsers = [{username:'dingchaoming',role:'developer',all_nodes:false,node_ids:['n1']}];
+  accountNodeGroups = [{id:'production',name:'生产环境'}];
+  accountNodeCatalog = [{id:'n1',name:'A very long machine name used to verify readable permissions',ip:'192.0.2.11',group_id:'production',online:true},{id:'n2',name:'Second node',ip:'192.0.2.12',online:false}];
+  openDrawer('accountDrawer'); openAccountNodeAccess('dingchaoming');
+  assert(el('accountNodeChoices').querySelectorAll('.node-access-item').length === 2 && el('accountNodeSelectedCount').textContent.includes('1 台'), 'machine permission cards or count missing');
+  assert(el('accountNodeChoices').textContent.includes('生产环境') && el('accountNodeChoices').textContent.includes('根目录'), 'machine permissions omitted group names');
+  assert(getComputedStyle(el('accountNodeChoices').querySelector('input')).width === '17px', 'machine checkbox inherited full-width account input styling');
+  el('accountNodeSearch').value = '192.0.2.12'; filterAccountNodeChoices();
+  assert(el('accountNodeChoices').querySelectorAll('.node-access-item:not([hidden])').length === 1, 'machine permission search did not filter');
+  el('accountNodeSearch').value = '生产环境'; filterAccountNodeChoices();
+  assert(el('accountNodeChoices').querySelectorAll('.node-access-item:not([hidden])').length === 1, 'machine permission group search did not filter');
+  el('accountNodeSearch').value = '192.0.2.12'; filterAccountNodeChoices();
+  selectAccountNodeChoices(true);
+  assert(el('accountNodeSelectedCount').textContent.includes('2 台'), 'selecting search results lost existing selection');
+  el('accountAllNodes').checked = true; accountAllNodesChanged();
+  assert(el('accountNodeSelectedCount').textContent === '全部机器' && [...el('accountNodeChoices').querySelectorAll('input')].every(input => input.disabled), 'all machines mode did not disable individual choices');
+  closeDrawers();
   myRole = 'developer'; renderNodeGroupControls(); renderMain();
-  assert(!el('addNodeBtn').hidden && el('existingServiceBtn') && !el('machineRebootBtn') && !el('terminalBtn'), 'developer node/service controls, reboot, or terminal boundary are wrong');
+  assert(!el('addNodeBtn').hidden && el('existingServiceBtn') && !el('nodeActionsMenu') && !el('machineRebootBtn') && !el('terminalBtn'), 'developer node/service controls, reboot, or terminal boundary are wrong');
   assert(canProxyOperate() && canManageFilesAndBackups(), 'developer proxy/file/backup controls are unavailable');
   openAdd(); assert(opened('add'), 'developer could not open service creation drawer'); closeDrawers();
   myRole = 'operator'; renderMain();
-  assert(!el('machineRebootBtn') && !el('terminalBtn') && el('existingServiceBtn'), 'operator still sees machine reboot or terminal');
+  assert(!el('machineRebootBtn') && !el('terminalBtn') && el('nodeActionsMenu')?.contains(el('machineEnvBtn')) && el('existingServiceBtn'), 'operator machine actions are wrong');
+  const savedApi = api, savedRefresh = refresh, savedLoadUpdData = loadUpdData;
+  let savedSpec;
+  refresh = async () => {};
+  loadUpdData = async () => {};
+  updSvc = 'middleware';
+  for (const kind of ['minio', 'rustfs', 'redis', 'nacos']) {
+    const specFixture = {name:'middleware',kind,label:'服务',jar:'C:/apps/server.jar',exec:['C:/apps/server.exe','--config','C:/apps/config.yml'],
+      java_home:'C:/jdk',jvm_opts:['-Xmx1g'],args:['--port','9000'],web_dirs:['C:/site'],workdir:'C:/apps',deploy_timeout_seconds:45,
+      auto_start:true,restart:{enabled:true,max_retries:3,backoff_seconds:5},health_check:{type:'tcp',target:'9000'}};
+    api = async (method, path, body) => { if (method === 'GET') return {spec:specFixture}; savedSpec = body; return {}; };
+    await editSpec();
+    assert(!el('e_jar') && !el('e_web') && !el('e_jvm') && !el('e_args') && !el('e_java') && !el('e_deploy_timeout'), kind + ' editor still shows JAR-only fields');
+    assert(el('e_label') && el('e_check') && el('e_auto') && el('e_restart'), kind + ' editor lost supervision fields');
+    assert((kind === 'nacos') === !el('e_workdir'), kind + ' workdir visibility is wrong');
+    el('e_label').value = '新名称'; await saveSpec();
+    assert(savedSpec.label === '新名称' && savedSpec.jar === specFixture.jar && JSON.stringify(savedSpec.exec) === JSON.stringify(specFixture.exec)
+      && JSON.stringify(savedSpec.jvm_opts) === JSON.stringify(specFixture.jvm_opts) && JSON.stringify(savedSpec.args) === JSON.stringify(specFixture.args)
+      && savedSpec.java_home === specFixture.java_home && JSON.stringify(savedSpec.web_dirs) === JSON.stringify(specFixture.web_dirs)
+      && savedSpec.deploy_timeout_seconds === 45, kind + ' save modified hidden runtime fields');
+  }
+  api = savedApi; refresh = savedRefresh; loadUpdData = savedLoadUpdData;
+  let portalLocation = '';
+  const popup = {opener:window,location:{replace:url => { portalLocation = url; }}};
+  navigateToServiceConsole(popup, {url:'http://127.0.0.1:17800/',ticket:'one-time-ticket'});
+  assert(portalLocation === 'http://127.0.0.1:17800/_jarpilot/console-login#one-time-ticket' && popup.opener === null,
+    'native console did not navigate to the ticket bridge');
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer);
   document.documentElement.setAttribute('data-service-drawer-test', 'PASS');
 })().catch(error => { document.documentElement.setAttribute('data-service-drawer-test', 'FAIL'); const out = document.createElement('pre'); out.id = 'service-drawer-test-error'; out.textContent = error.stack; document.body.appendChild(out); });

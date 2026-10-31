@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -37,18 +38,20 @@ type Connector struct {
 	stopCh chan struct{}
 	doneCh chan struct{}
 	// cfgMu 保护 cfg.Nginx（面板可运行期修改，其余字段启动后只读）
-	cfgMu       sync.RWMutex
-	dbmgr       *DBManager
-	upgradeMu   sync.Mutex
-	envMu       sync.Mutex
-	jdkMu       sync.Mutex
-	relayMu     sync.Mutex
-	relays      map[string]net.Conn
-	relayTimers map[string]*time.Timer
-	rebootMu    sync.Mutex
-	rebootAt    time.Time
-	rebootTimer *time.Timer
-	rebootExec  func() error
+	cfgMu         sync.RWMutex
+	dbmgr         *DBManager
+	upgradeMu     sync.Mutex
+	envMu         sync.Mutex
+	jdkMu         sync.Mutex
+	relayMu       sync.Mutex
+	controlGateMu sync.Mutex
+	controlGate   *controlHandshakeGate
+	relays        map[string]net.Conn
+	relayTimers   map[string]*time.Timer
+	rebootMu      sync.Mutex
+	rebootAt      time.Time
+	rebootTimer   *time.Timer
+	rebootExec    func() error
 }
 
 func (c *Connector) nginxCfg() *NginxConfig {
@@ -116,7 +119,11 @@ func (c *Connector) Run() {
 			return
 		default:
 		}
-		err := c.session(url)
+		err := c.sessionSecure(url)
+		if errors.Is(err, errLegacyControlServer) {
+			log.Printf("控制端尚不支持加密控制连接，临时使用旧版 WebSocket；升级控制端后将自动加密")
+			err = c.session(url)
+		}
 		select {
 		case <-c.stopCh:
 			return
@@ -183,7 +190,7 @@ func (c *Connector) session(url string) error {
 			ID: c.nodeID, Name: name,
 			OS: runtime.GOOS, Arch: runtime.GOARCH,
 			Version: Version, DataDir: c.paths.Base, IP: localIP(),
-			PreserveUpgrade: true, ExistingServices: true, ManagedProcesses: true, StartDependencies: true, WebBackups: true, WebDirNotes: true, WebRollback: true, BackupDelete: true, BackupNotes: true, DBData: true, MachineReboot: true, RebootControl: true, FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true, BinaryServiceInstall: true, ServiceConsole: true, CrestConsole: true, JdkCertImport: true, MachineEnv: true, SystemTime: true, TerminalExec: true,
+			PreserveUpgrade: true, ExistingServices: true, ManagedProcesses: true, StartDependencies: true, WebBackups: true, WebDirNotes: true, WebRollback: true, BackupDelete: true, BackupNotes: true, DBData: true, SQLBatch: true, MachineReboot: true, RebootControl: true, FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true, BinaryServiceInstall: true, ServiceConsole: true, CrestConsole: true, JdkCertImport: true, MachineEnv: true, SystemTime: true, TerminalExec: true,
 		},
 	}); err != nil {
 		return err
@@ -529,6 +536,16 @@ func (c *Connector) handle(msg *proto.Message, downloaders ...fileDownloader) (j
 			return nil, err
 		}
 		out, err := c.dbmgr.QueryExpected(pp.Name, pp.Query, pp.Expected)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	case proto.ActionDBBatch:
+		var pp proto.DBQueryPayload
+		if err := json.Unmarshal(msg.Payload, &pp); err != nil {
+			return nil, err
+		}
+		out, err := c.dbmgr.QueryBatchExpected(pp.Name, pp.Query, pp.Expected)
 		if err != nil {
 			return nil, err
 		}

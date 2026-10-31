@@ -16,7 +16,8 @@ const browser = process.env.BROWSER_BIN || [
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
 
 const setup = `<script>
-window.dialTestAPI = { nodeReads: 0, posts: [], postedEndpoints: [], certUploads: [], reads: [], holdReads: false, holdPosts: false, tlsEndpoint: '' };
+window.dialTestAPI = { nodeReads: 0, posts: [], postedEndpoints: [], certUploads: [], reconnects: [], rebootChanges: [], legacyChanges: [], removes: [], reads: [], holdReads: false, holdPosts: false, tlsEndpoint: '' };
+window.confirm = () => true;
 const testResponse = (data, ok = true) => ({ ok, status: ok ? 200 : 500, text: async () => JSON.stringify(data) });
 window.fetch = async (url, options = {}) => {
   const mock = window.dialTestAPI;
@@ -28,6 +29,10 @@ window.fetch = async (url, options = {}) => {
     mock.tlsEndpoint = options.body.get('endpoint');
     return testResponse({ result: 'ok' });
   }
+  if (url === '/api/dial/reconnect' && options.method === 'POST') { mock.reconnects.push(JSON.parse(options.body).endpoint); return testResponse({result:'reconnecting'}); }
+  if (url === '/api/dial/reboot' && options.method === 'POST') { mock.rebootChanges.push(JSON.parse(options.body)); return testResponse({result:'ok'}); }
+  if (url === '/api/dial/legacy' && options.method === 'POST') { mock.legacyChanges.push(JSON.parse(options.body).endpoint); return testResponse({result:'ok'}); }
+  if (url === '/api/dial/remove' && options.method === 'POST') { mock.removes.push(JSON.parse(options.body).endpoint); return testResponse({result:'ok'}); }
   if (url === '/api/dial' && options.method === 'POST') {
     mock.postedEndpoints.push(JSON.parse(options.body).endpoint);
     if (mock.holdPosts) return new Promise(resolve => mock.posts.push(resolve));
@@ -136,7 +141,23 @@ const run = `<script>
   const row = [...document.querySelectorAll('#dialRows tr')].find(r => r.textContent.includes('pinned.example.com'));
   assert(row && row.cells[0].textContent.includes('CRT 已上传'), 'uploaded certificate status missing');
   assert(row.cells[1].textContent.includes('更新证书'), 'certificate update action is not in the operation column');
+  const menu = row.querySelector('.dial-more-select');
+  assert(menu && menu.tagName === 'SELECT' && [...menu.options].some(option => option.value === 'cert') && [...menu.options].some(option => option.value === 'reboot') && [...menu.options].some(option => option.value === 'remove') && [...menu.options].some(option => option.value === 'legacy'), 'dial row action choices missing');
+  assert(row.querySelector('.dial-row-actions > button')?.textContent === '刷新连接' && menu.options[0].textContent === '更多', 'refresh and more are not always-visible peer actions');
+  drawDial(document.getElementById('dialWrap'));
+  assert(row.querySelector('.dial-more-select') === menu, 'unchanged status refresh replaced an open action select');
   const updateInput = document.getElementById('dialCertUpdateFile');
+  let pickerOpens = 0; updateInput.click = () => { pickerOpens++; };
+  menu.value = 'cert'; dialMoreChanged(menu);
+  assert(pickerOpens === 1 && dialCertTarget === mock.tlsEndpoint && menu.value === '', 'certificate choice did not open the stable file input or reset selection');
+  menu.value = 'reboot'; dialMoreChanged(menu); await sleep(0);
+  assert(mock.rebootChanges.at(-1)?.endpoint === mock.tlsEndpoint && mock.rebootChanges.at(-1)?.allowed === true, 'reboot permission choice did not submit');
+  menu.value = 'legacy'; dialMoreChanged(menu); await sleep(0);
+  assert(mock.legacyChanges.at(-1) === mock.tlsEndpoint, 'legacy protocol choice did not submit');
+  menu.value = 'remove'; dialMoreChanged(menu); await sleep(0);
+  assert(mock.removes.at(-1) === mock.tlsEndpoint, 'remove choice did not submit');
+  await reconnectDial(mock.tlsEndpoint);
+  assert(mock.reconnects.at(-1) === mock.tlsEndpoint, 'refresh connection did not call the saved address');
   dialCertTarget = 'tls://pinned.example.com:7720';
   const replacement = new DataTransfer(); replacement.items.add(new File(['new-crt'], 'replacement.crt'));
   updateInput.files = replacement.files;

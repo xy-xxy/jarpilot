@@ -75,6 +75,7 @@ done
 
 say "== 断言 =="
 expect_contains "两个节点在线" '"online":true.*"online":true' sh -c "curl -s $BASE/api/nodes | tr -d '\n'"
+expect_contains "正向和反向控制连接已协商应用层加密" '"encrypted_control":true.*"encrypted_control":true' sh -c "curl -s $BASE/api/nodes | tr -d '\n'"
 expect_contains "带 /jarpilot 前缀访问控制台 API" '"online":true' curl -s "$BASE/jarpilot/api/nodes"
 
 N1=$(curl -s "$BASE/api/nodes" | python3 -c "import json,sys;ns=json.load(sys.stdin);print([n['id'] for n in ns if n['name']=='e2e-n1'][0])")
@@ -100,6 +101,12 @@ else: raise AssertionError('developer executed terminal command')
 EOF
 B1="$BASE/api/nodes/$N1/services/app"
 B2="$BASE/api/nodes/$N2/services/app"
+expect_contains "正向拨号可立即刷新连接" '"result":"reconnecting"' curl -s -X POST "$BASE/api/dial/reconnect" -d '{"endpoint":"127.0.0.1:17720"}'
+for i in $(seq 1 20); do
+  if curl -s "$BASE/api/nodes" | grep -q '"name":"e2e-n2".*"online":true'; then break; fi
+  sleep 1
+done
+expect_contains "刷新连接后正向节点重新上线" '"name":"e2e-n2".*"online":true' curl -s "$BASE/api/nodes"
 expect_contains "管理员经反向 Agent 执行终端命令" 'jarpilot-terminal-reverse' curl -s -X POST "$BASE/api/nodes/$N1/terminal" -d '{"command":"echo jarpilot-terminal-reverse","timeout_seconds":10}'
 expect_contains "管理员经正向 Agent 执行终端命令" 'jarpilot-terminal-forward' curl -s -X POST "$BASE/api/nodes/$N2/terminal" -d '{"command":"echo jarpilot-terminal-forward","timeout_seconds":10}'
 expect_contains "正向与反向 Agent 支持机器环境变量" '"machine_env":true.*"machine_env":true' sh -c "curl -s $BASE/api/nodes | tr -d '\n'"

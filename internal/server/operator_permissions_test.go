@@ -18,6 +18,7 @@ func TestOperatorPermissionAllowlist(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/dial", true},
 		{http.MethodPost, "/api/dial/remove", true},
+		{http.MethodPost, "/api/dial/reconnect", true},
 		{http.MethodPost, "/api/nodes/n/reboot", false},
 		{http.MethodPost, "/api/nodes/n/jar-preflight", true},
 		{http.MethodPost, "/api/nodes/n/reboot/cancel", false},
@@ -118,6 +119,9 @@ func TestOperatorCanMaintainNodesButNotAdministerServer(t *testing.T) {
 		t.Fatalf("operator add machine status=%d", got)
 	}
 	conn.dialEndpoint = "127.0.0.1:1"
+	if got := request("ops", "operator-password-123", http.MethodPost, "/api/dial/reconnect", `{"endpoint":"127.0.0.1:1"}`); got != http.StatusOK {
+		t.Fatalf("operator refresh connection status=%d", got)
+	}
 	if got := request("ops", "operator-password-123", http.MethodPost, "/api/nodes/n/reboot", `{}`); got != http.StatusForbidden {
 		t.Fatalf("dialled machine reboot should default disabled: %d", got)
 	}

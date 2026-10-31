@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JarPilot 控制台</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzI1NjNlYiIvPjxwYXRoIGQ9Ik0zLjQgMjAgTDIxIDEyIEwzLjQgNCBWMTAgTDE0LjUgMTIgTDMuNCAxNCBaIiBmaWxsPSIjZmZmIi8+PC9zdmc+">
+<script src="assets/nacl-fast.min.js"></script>
+<script src="assets/app-crypto.js"></script>
 <script>
 (function () {
   var choice = 'system';
@@ -17,43 +19,59 @@
 <style>
   :root {
     color-scheme: light;
-    --bg: #f5f6f8; --panel: #ffffff; --border: #e2e5ea;
+    --bg: #f2f5f9; --panel: #ffffff; --border: #e2e7ee; --island-shadow: 0 5px 20px rgba(31,48,79,.045);
     --text: #1f2430; --muted: #6b7280; --accent: #2563eb; --accent-fill: #2563eb;
     --ok: #16a34a; --bad: #dc2626; --warn: #d97706;
     --tree-add: #137a36; --tree-edit: #9a5b00;
     --hover: #f8fbff; --selected: #eff4ff; --stripe: #f3f6fa;
     --input: #ffffff; --filebox: #fafbfc;
     --ok-bg: #eaf7ef; --bad-bg: #fef0ef; --warn-bg: #fff5df;
+    --action-edit: #6d28d9; --action-edit-bg: #f2edff;
+    --action-machine: #0f766e; --action-machine-bg: #e7f7f3;
     --tag-ok-bg: #dcfce7; --tag-bad-bg: #fee2e2; --tag-warn-bg: #fef3c7;
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #0b1220; --panel: #111b2d; --border: #2b3b52;
+    --bg: #0b1220; --panel: #111b2d; --border: #2b3b52; --island-shadow: 0 8px 24px rgba(0,0,0,.16);
     --text: #e7edf7; --muted: #aab9cd; --accent: #81adff; --accent-fill: #2563eb;
     --ok: #4ade80; --bad: #fb7185; --warn: #fbbf24;
     --tree-add: #4ade80; --tree-edit: #fbbf24;
     --hover: #192a43; --selected: #20395f; --stripe: #162339;
     --input: #101a2b; --filebox: #162339;
     --ok-bg: #163a2b; --bad-bg: #48242e; --warn-bg: #4a3719;
+    --action-edit: #c4b5fd; --action-edit-bg: #30234d;
+    --action-machine: #5eead4; --action-machine-bg: #153b3a;
     --tag-ok-bg: #163a2b; --tag-bad-bg: #48242e; --tag-warn-bg: #4a3719;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; width: 100%; }
   body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); font-size: 14px;
     display: flex; flex-direction: column; overflow: hidden; height: 100vh; height: 100dvh; }
-  header { flex: 0 0 auto; background: var(--panel); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; max-height: 40vh; overflow: auto; }
+  header { flex: 0 0 auto; margin: 10px 12px 0; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--island-shadow); padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; max-height: 40vh; overflow: auto; }
   header h1 { font-size: 17px; white-space: nowrap; }
   header .sub { color: var(--muted); font-size: 13px; }
   .header-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  .header-control-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 3px 5px; border: 1px solid var(--border); border-radius: 10px; background: var(--filebox); }
+  .header-control-group select, .header-control-group button { margin: 0; }
+  .header-control-group .sub { white-space: nowrap; }
+  #accountButton { background: var(--selected); border-color: transparent; color: var(--accent); }
+  #logoutButton { color: var(--muted); }
   #summary { overflow-wrap: anywhere; }
   .sidebar-toggle, .sidebar-shade { display: none; }
   .layout { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; position: relative; }
-  .sidebar { width: 250px; flex: 0 0 auto; border-right: 1px solid var(--border); background: var(--panel); padding: 10px; overflow-y: auto; }
-  .sidebar-tools { display: flex; gap: 5px; margin-bottom: 8px; min-width: 0; }
+  .sidebar { width: 250px; flex: 0 0 auto; margin: 12px 0 12px 12px; border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--island-shadow); background: var(--panel); padding: 10px; overflow-y: auto; }
+  .sidebar-search { display: flex; align-items: center; gap: 5px; min-width: 0; margin-bottom: 8px; padding: 0 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--input); }
+  .sidebar-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--selected); }
+  .sidebar-search .search-icon { color: var(--muted); font-size: 17px; line-height: 1; }
+  .sidebar-search input { width: 100%; min-width: 0; height: 32px; padding: 5px 2px !important; margin: 0; border: 0 !important; outline: 0 !important; box-shadow: none !important; background: transparent !important; font-size: 12px; }
+  .sidebar-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; min-width: 0; }
   .sidebar-tools[hidden] { display: none; }
-  .sidebar-tools button { flex: 1 1 0; min-width: 0; padding: 5px 2px; font-size: 11px; white-space: nowrap; }
+  .sidebar-tools button { min-width: 0; min-height: 30px; margin: 0; padding: 5px 6px; font-size: 11px; white-space: nowrap; }
   .sidebar-tools button[hidden] { display: none; }
-  .node { padding: 7px 8px; border-radius: 8px; cursor: pointer; margin-bottom: 5px; border: 1px solid var(--border); background: var(--panel); min-width: 0; box-shadow: 0 1px 2px rgba(31,36,48,.04); }
+  #addNodeBtn { background: var(--selected); border-color: transparent; color: var(--accent); }
+  #newNodeGroupBtn { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
+  #resetNodeGroupOrderBtn { grid-column: 1 / -1; background: var(--filebox); color: var(--muted); }
+  .node { padding: 7px 8px; border-radius: 10px; cursor: pointer; margin-bottom: 5px; border: 1px solid var(--border); background: var(--panel); min-width: 0; box-shadow: 0 1px 3px rgba(31,36,48,.045); }
   .node:hover { border-color: var(--accent); background: var(--hover); }
   .node.sel { border-color: var(--accent); background: var(--selected); box-shadow: 0 0 0 1px rgba(37,99,235,.08); }
   .node-top { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -75,8 +93,9 @@
   .node-group-actions button { padding: 3px 5px; margin: 0; }
   .node-group-note { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; padding: 4px; }
   .node-move-btn { margin: 0; padding: 1px 4px; font-size: 10.5px; font-weight: 400; }
-  .node-drag-handle, .node-group-drag-handle { flex: 0 0 auto; padding: 2px 4px; margin: 0; color: var(--muted); cursor: grab; font-size: 12px; }
+  .node-drag-handle, .node-group-drag-handle { flex: 0 0 auto; min-width: 22px; padding: 2px 4px; margin: 0; border-color: transparent; border-radius: 7px; background: var(--filebox); color: var(--accent); cursor: grab; font-size: 12px; font-weight: 700; }
   .node-drag-handle { padding: 1px 3px; }
+  .node-drag-handle:hover:not(:disabled), .node-group-drag-handle:hover:not(:disabled) { border-color: var(--accent); background: var(--selected); }
   .node-drag-handle:active, .node-group-drag-handle:active { cursor: grabbing; }
   .node.node-dragging { opacity: .55; }
   .node.node-drop-before { box-shadow: inset 0 3px 0 var(--accent); }
@@ -94,19 +113,102 @@
   .node:hover .ednode, .node:focus-within .ednode { opacity: 1; }
   .ednode:hover { color: var(--accent); }
   .sibar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 30px; margin: 10px 0 12px;
-    padding: 10px 16px; background: var(--bg); border-radius: 10px; font-size: 12.5px; }
+    padding: 10px 12px; background: var(--filebox); border: 1px solid var(--border); border-radius: 12px; font-size: 12.5px; }
+  .sibar > #siData, .sibar > #svData { display: flex !important; flex-wrap: wrap; align-items: stretch; gap: 6px !important; width: max-content; max-width: 100%; min-width: 0; flex: 0 0 auto; }
+  .sibar :is(#siData, #svData) .sit { flex: 0 0 134px; min-width: 0; max-width: none; width: 134px; }
+  .sibar #siData .sit-extra { flex-basis: 142px; width: 142px; }
+  .sibar :is(#siData, #svData) .sit-v { white-space: normal; }
   .sibar .lbl { color: var(--muted); font-size: 12px; }
-  .sit { min-width: 150px; }
-  .sit-l { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
-  .sit-v { font-size: 13px; margin-bottom: 5px; white-space: nowrap; }
+  .machine-control-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+  .machine-sample-controls { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 4px 5px 4px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); white-space: nowrap; }
+  .machine-sample-controls .lbl { color: var(--text); font-weight: 600; }
+  .machine-sample-controls select { min-height: 28px; margin: 0; border-radius: 7px; background: var(--filebox); }
+  .machine-sample-controls button { min-height: 28px; margin: 0; border-color: transparent; border-radius: 7px; background: var(--selected); color: var(--accent); font-weight: 600; }
+  .machine-sample-controls button:hover:not(:disabled) { border-color: currentColor; color: var(--accent); }
+  .sit { display: flex; flex-direction: column; height: 108px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
+  .sit-l { font-size: 10.5px; color: var(--muted); margin-bottom: 1px; }
+  .sit-v { display: flex; flex: 1; flex-direction: column; min-height: 0; font-size: 12px; margin-bottom: 3px; white-space: nowrap; }
   .sit-v b { font-weight: 600; font-variant-numeric: tabular-nums; }
-  .sit-m { width: 150px; height: 5px; background: var(--border); border-radius: 3px; overflow: hidden; }
+  .sit-m { width: 100%; height: 4px; flex: 0 0 4px; margin-top: auto; background: var(--border); border-radius: 3px; overflow: hidden; }
   .sit-m span { display: block; height: 100%; border-radius: 3px; min-width: 2px; transition: width .3s; }
+  .sit.sit-extra .sit-v { white-space: normal; line-height: 1.25; }
+  .sit .metric-count-link { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--accent); font-size: 13px; font-weight: 700; text-align: left; }
+  .sit .metric-count-link:hover:not(:disabled) { color: var(--accent); background: transparent; box-shadow: none; text-decoration: underline; }
+  .sit .cpu-core-chart { display: block; flex: 0 0 39px; width: 100%; height: 39px; margin-top: auto; }
+  .sit .cpu-summary { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+  .sit .cpu-core-note { color: var(--muted); font-size: 10px; }
+  .sit .memory-inline { display: flex; align-items: center; gap: 7px; margin-top: auto; }
+  .sit .memory-ring { display: grid; place-items: center; width: 39px; height: 39px; flex: 0 0 39px; border-radius: 50%; background: conic-gradient(var(--accent) var(--memory-used), var(--border) 0); }
+  .sit .memory-ring span { display: block; width: 27px; height: 27px; border-radius: 50%; background: var(--panel); }
+  .sit .memory-amounts { display: flex; flex-direction: column; min-width: 0; color: var(--muted); font-size: 9.5px; line-height: 1.35; white-space: nowrap; }
+  .sit .memory-amounts span { display: block; min-width: 0; }
+  .sit .physical-disks-inline { flex: 0 1 72px; min-height: 0; max-height: 72px; margin-top: auto; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+  .sit .physical-disks-inline::-webkit-scrollbar { display: none; }
+  .sit .physical-disk-items { display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%; }
+  .sit .physical-disk-row { padding: 3px 0; border-bottom: 1px solid var(--border); }
+  .sit .physical-disk-row:last-child { border-bottom: 0; }
+  .sit .physical-disk-row-head { display: flex; justify-content: space-between; gap: 3px; font-size: 9px; white-space: nowrap; }
+  .sit .physical-disk-row-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sit .physical-disk-track { height: 4px; margin-top: 2px; border-radius: 3px; background: var(--border); overflow: hidden; }
+  .sit .physical-disk-track span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+  .sit .metric-tile-footer { display: flex; align-items: center; gap: 6px; min-height: 18px; margin-top: auto; }
+  .sit .metric-main { display: block; font-size: 10.5px; line-height: 1.2; }
+  .sit .metric-mini-chart, .sit .metric-spark { display: block; width: 100%; height: 18px; margin: 0; }
+  .sit .metric-mini-placeholder { display: inline-block; min-width: 92px; color: var(--muted); font-size: 10px; }
+  .sit .system-card { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; gap: 2px; }
+  .sit .system-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 700; }
+  .sit .system-detail { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10px; }
+  .sit .system-uptime { margin-top: auto; color: var(--text); font-size: 10px; white-space: nowrap; }
+  .service-metric-list { overflow: auto; }
+  .service-metric-line { display: grid; grid-template-columns: minmax(120px, 1fr) 175px 175px; gap: 12px; align-items: center; min-width: 500px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .service-metric-line:last-child { border-bottom: 0; }
+  .service-metric-line .metric-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+  .service-metric-line .metric-value { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .service-metric-line .metric-number { flex: 0 0 68px; text-align: right; }
+  .service-metric-line .metric-spark { flex: 0 0 92px; width: 92px; height: 22px; margin: 0; }
+  .service-metric-line.metric-header { position: sticky; top: 0; z-index: 1; background: var(--panel); color: var(--muted); font-size: 11px; }
   .dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; display: inline-block; background: #9ca3af; }
   .dot.on { background: var(--ok); }
-  .main { flex: 1; padding: 20px; overflow: auto; min-width: 0; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; min-width: 0; max-width: 100%; }
+  .main { flex: 1; padding: 12px 14px 18px; overflow: auto; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--island-shadow); padding: 15px 17px; margin-bottom: 12px; min-width: 0; max-width: 100%; }
   .card h2 { font-size: 15px; margin-bottom: 12px; overflow-wrap: anywhere; flex-wrap: wrap; }
+  .home-server-card h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .node-info-island .sibar { margin-bottom: 0; }
+  .service-list-island .service-list-controls { margin-top: 0; }
+  .home-section-card { padding-top: 12px; padding-bottom: 12px; }
+  .home-section-card > h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; min-height: 28px; }
+  .home-section-card > h2:hover { color: var(--accent); }
+  .home-section-card #dialBody { margin-top: 10px; }
+  #batchUpWrap > .home-section-card { width: 100%; max-width: 100%; }
+  .batch-platform-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 340px)); align-items: stretch; justify-content: start; gap: 9px; margin-top: 10px; }
+  .batch-platform { display: flex; flex-direction: column; min-width: 0; min-height: 240px; padding: 9px; border: 1px solid var(--border); border-radius: 11px; background: var(--filebox); }
+  .batch-platform-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 9px; }
+  .batch-platform-head strong { font-size: 12px; }
+  .batch-platform-head .batch-count { color: var(--muted); font-size: 11px; }
+  .batch-platform-actions { display: inline-flex; gap: 3px; margin-left: auto; }
+  .batch-platform-actions button { margin: 0; padding: 3px 6px; border: 0; background: transparent; color: var(--accent); font-size: 11px; }
+  .batch-node-list { flex: 1 1 auto; height: 0; min-height: 190px; max-height: 190px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+  .batch-node-list table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+  .batch-node-list th { position: sticky; top: 0; z-index: 1; padding: 6px 7px; background: var(--filebox); color: var(--muted); font-size: 11px; font-weight: 600; }
+  .batch-node-list td { padding: 6px 7px; border-top: 1px solid var(--border); border-bottom: 0; font-size: 11px; }
+  .batch-node-list .batch-node-card:has(input:checked) td { background: var(--selected); }
+  .batch-node-list .batch-node-card:has(input:disabled) { opacity: .55; }
+  .batch-node-list .batch-select-col { width: 32px; padding-left: 8px; }
+  .batch-node-list .batch-version-col { width: 90px; }
+  .batch-node-list input[type="checkbox"] { width: 15px; height: 15px; margin: 0; vertical-align: middle; cursor: pointer; }
+  .batch-node-list .batch-node-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .batch-node-list .batch-node-version { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .batch-node-list .batch-node-version.mismatch { color: var(--warn); }
+  .batch-up-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 11px; }
+  .batch-up-footer button { margin: 0; }
+  .batch-up-footer .batch-selected-count { padding: 5px 8px; border-radius: 8px; background: var(--selected); color: var(--accent); font-size: 12px; font-weight: 600; }
+  .batch-up-footer .d-note { flex: 1 1 260px; margin: 0; }
+  @media (max-width: 1050px) { .batch-platform-grid { grid-template-columns: repeat(2, minmax(0, 340px)); } }
+  @media (max-width: 650px) { .batch-platform-grid { grid-template-columns: minmax(0, 1fr); } }
+  .home-operation-card h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .home-operation-card h2 button { margin: 0; }
+  .operation-recent-scroll { max-height: 300px; overflow: auto; }
+  .operation-recent-scroll th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
   .card input, .card select, .card textarea, .d-body input, .d-body select, .d-body textarea { min-width: 0; max-width: 100%; }
   .responsive-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
   .responsive-toolbar > * { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
@@ -114,13 +216,16 @@
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   td.jar { color: var(--muted); font-size: 12px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
-  .service-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-  .service-toolbar > * { max-width: 100%; }
-  .service-toolbar input { min-width: 0; }
-  .service-order-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-  #svcOrderHint { white-space: normal; overflow-wrap: anywhere; }
+  .service-list-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-width: 0; margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--filebox); }
+  .service-order-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 8px; min-width: 0; margin-left: auto; }
+  .service-order-controls button, .service-selection-toolbar button { min-height: 29px; margin: 0; }
+  #svcManualSort[aria-pressed="true"] { background: var(--selected); color: var(--accent); border-color: transparent; }
+  #svcOrderHint { color: var(--muted); font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
   .service-table-scroll, .table-scroll { width: 100%; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
   #dialRows { max-width: 100%; overflow-x: auto; }
+  .dial-row-actions { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .dial-row-actions > button { margin: 0; }
+  .dial-row-actions .dial-more-select { min-width: 108px; min-height: 28px; margin: 0; padding: 4px 8px; }
   #serviceTable { table-layout: fixed; }
   #serviceTable td { overflow: hidden; text-overflow: ellipsis; }
   #serviceTable tbody > tr:nth-child(odd) > td { background: var(--panel); }
@@ -132,9 +237,15 @@
   body.service-column-resizing, body.service-column-resizing * { cursor: col-resize !important; user-select: none !important; }
   #serviceTable .svc-check-column { width: 38px; min-width: 38px; padding: 8px 6px; text-align: center; }
   #serviceTable .svc-check-column input { width: 16px; height: 16px; vertical-align: middle; cursor: pointer; }
+  .service-list-island.reordering .service-selection-toolbar, .service-list-island.reordering #serviceTable .svc-check-column { display: none; }
+  .service-list-island.reordering #serviceTable col[data-col="select"] { display: none; }
   #serviceTable tbody > tr.svc-selected > td { background: var(--selected); }
-  .service-selection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
-  #svcSelectedCount { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .service-selection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  #svcSelectedCount { padding: 5px 8px; border-radius: 8px; background: var(--selected); color: var(--accent); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+  #svcSearch { min-height: 29px; border-radius: 8px !important; background: var(--panel); }
+  #svcSelectedStart:not(:disabled) { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
+  #svcSelectedStop:not(:disabled) { background: var(--warn-bg); border-color: transparent; color: var(--warn); }
+  #svcSelectedRestart:not(:disabled) { background: var(--selected); border-color: transparent; color: var(--accent); }
   #serviceTable .svc-name { min-width: 150px; max-width: 280px; white-space: normal; overflow-wrap: anywhere; }
   .svc-title { display: flex; align-items: center; gap: 6px; }
   .svc-title > span { min-width: 0; }
@@ -142,7 +253,17 @@
   .svc-title .svc-drag-handle { flex: none; }
   #serviceTable .svc-actions { min-width: 180px; max-width: 260px; white-space: normal; }
   #serviceTable .svc-actions button { margin-top: 2px; margin-bottom: 2px; }
-  .svc-drag-handle { cursor: grab; touch-action: none; user-select: none; min-width: 24px; min-height: 24px; }
+  .svc-actions button[class^="svc-action-"] { border-color: transparent; font-weight: 600; }
+  .svc-actions .svc-action-start { background: var(--ok-bg); color: var(--ok); }
+  .svc-actions .svc-action-stop { background: var(--warn-bg); color: var(--warn); }
+  .svc-actions .svc-action-restart, .svc-actions .svc-action-open { background: var(--selected); color: var(--accent); }
+  .svc-actions .svc-action-log { background: var(--stripe); color: var(--text); }
+  .svc-actions .svc-action-edit { background: var(--action-edit-bg); color: var(--action-edit); }
+  .svc-actions .svc-action-delete { background: var(--bad-bg); color: var(--bad); }
+  .svc-actions button[class^="svc-action-"]:hover:not(:disabled), .svc-actions button[class^="svc-action-"]:focus-visible { border-color: currentColor; }
+  .svc-drag-handle { display: none; cursor: grab; touch-action: none; user-select: none; min-width: 54px; min-height: 25px; padding: 3px 6px; border: 1px dashed var(--border); border-radius: 7px; background: var(--filebox); color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
+  .service-list-island.reordering .svc-drag-handle { display: inline-flex; align-items: center; }
+  .svc-drag-handle:hover:not(:disabled) { border-color: var(--accent); background: var(--selected); }
   .svc-drag-handle:active { cursor: grabbing; }
   .svc-drag-handle:disabled { cursor: not-allowed; }
   #serviceTable tr.svc-dragging { opacity: .45; background: var(--selected); }
@@ -155,13 +276,16 @@
   .tag.failed, .tag.FAIL { background: var(--tag-bad-bg); color: var(--bad); }
   .tag.backoff, .tag.starting { background: var(--tag-warn-bg); color: var(--warn); }
   .tag.ok { background: var(--tag-ok-bg); color: var(--ok); }
-  button { border: 1px solid var(--border); background: var(--panel); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; margin-right: 4px; color: var(--text); }
-  button:hover { border-color: var(--accent); color: var(--accent); }
+  button { border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; cursor: pointer; font-size: 12px; font-weight: 500; margin-right: 4px; color: var(--text); transition: background-color .15s, border-color .15s, color .15s, box-shadow .15s; }
+  :is(button, summary, .server-upgrade-picker)[data-icon]::before { content: attr(data-icon); display: inline-block; min-width: 1em; margin-right: 4px; text-align: center; font-weight: 700; line-height: 1; }
+  .d-head button[onclick="closeDrawers()"]::before { content: '×'; display: inline-block; margin-right: 4px; font-size: 15px; line-height: .6; }
+  button:hover:not(:disabled) { border-color: var(--accent); box-shadow: 0 2px 7px rgba(37,99,235,.12); }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
-  button.primary:hover { opacity: .9; color: #fff; }
-  button.danger:hover { border-color: var(--bad); color: var(--bad); }
+  button.primary:hover:not(:disabled) { background: var(--accent-fill); opacity: .9; color: #fff; }
+  button.danger { background: var(--bad-bg); border-color: transparent; color: var(--bad); }
+  button.danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad-bg); color: var(--bad); }
   button:disabled { opacity: .35; cursor: not-allowed; }
-  button:disabled:hover { border-color: var(--border); color: var(--text); }
   :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) button {
     border: 0; background: transparent; box-shadow: none; border-radius: 0;
     padding: 2px 4px; margin-right: 3px; color: var(--accent); font-size: 12px;
@@ -175,25 +299,43 @@
   :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) button:is([data-cfg-tree-action="mkdir"], [data-ng-tree-action="upload"]) { color: var(--tree-add); }
   :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) button:is([data-cfg-tree-action="edit"], [data-cfg-tree-action="rename"], [data-cfg-tree-action="move"], [data-tree-action="edit"], [data-ng-tree-action="edit"], [data-ng-tree-action="rename-dir"], [data-ng-tree-action="rename-file"]) { color: var(--tree-edit); }
   :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) button:is(.danger, [data-cfg-tree-action="delete"], [data-tree-action="delete"], [data-ng-tree-action="delete"], [data-ng-tree-action="delete-dir"]) { color: var(--bad); }
-  .dial-cert-label { display: inline-block; border: 1px solid var(--border); background: var(--panel); border-radius: 6px; padding: 4px 10px; margin-right: 4px; color: var(--text); font-size: 12px; cursor: pointer; }
+  .dial-cert-label { display: inline-block; border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; margin-right: 4px; color: var(--text); font-size: 12px; cursor: pointer; }
   .dial-cert-label:hover { border-color: var(--accent); color: var(--accent); }
   #dialCertWrap[hidden] { display: none !important; }
   .backup-more { display: inline-block; vertical-align: middle; margin-left: 4px; }
-  .backup-more > summary { display: inline-block; list-style: none; border: 1px solid var(--border); background: var(--panel); border-radius: 6px; padding: 4px 10px; color: var(--text); font-size: 12px; cursor: pointer; }
+  .backup-more > summary { display: inline-block; list-style: none; border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; color: var(--text); font-size: 12px; cursor: pointer; }
   .backup-more > summary::-webkit-details-marker { display: none; }
   .backup-more > summary::after { content: ' ▾'; }
   .backup-more > summary:hover, .backup-more > summary:focus-visible { border-color: var(--accent); color: var(--accent); }
   .backup-more-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-  .server-upgrade-picker { position: relative; display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--panel); border-radius: 6px; padding: 4px 10px; margin-right: 4px; color: var(--text); font-size: 12px; font-weight: 400; cursor: pointer; overflow: hidden; }
+  .node-more { position: relative; display: inline-block; vertical-align: middle; font-weight: 400; }
+  .node-more > summary { list-style: none; display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; color: var(--text); font-size: 12px; cursor: pointer; }
+  .node-more > summary::-webkit-details-marker { display: none; }
+  .node-more > summary::after { content: ' ▾'; margin-left: 3px; }
+  .node-more > summary:hover, .node-more > summary:focus-visible { border-color: var(--accent); color: var(--accent); }
+  .node-more-menu { position: absolute; top: calc(100% + 5px); right: 0; z-index: 30; min-width: 190px; padding: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 10px 26px rgba(15,23,42,.18); }
+  .node-more-menu button { display: block; width: 100%; margin: 0; padding: 7px 9px; text-align: left; border: 0; background: transparent; white-space: nowrap; }
+  .node-more-menu button:hover:not(:disabled) { background: var(--hover); }
+  #nodeHead .node-head-action, .sibar .node-config-action { display: inline-flex; align-items: center; min-height: 29px; padding: 5px 10px; margin: 0 4px 4px 0; border: 1px solid transparent; border-radius: 9px; font-size: 12px; font-weight: 600; vertical-align: middle; white-space: nowrap; }
+  #nodeHead .node-head-action:hover:not(:disabled), #nodeHead .node-head-action:focus-visible, .sibar .node-config-action:hover:not(:disabled), .sibar .node-config-action:focus-visible { border-color: currentColor; }
+  #nodeHead .node-head-log { margin-left: 10px; background: var(--stripe); color: var(--text); }
+  #nodeHead .node-head-machine { background: var(--action-machine-bg); color: var(--action-machine); }
+  #nodeHead .node-head-jdk { background: var(--action-edit-bg); color: var(--action-edit); }
+  #nodeHead .node-head-add { background: var(--ok-bg); color: var(--ok); }
+  #nodeHead .node-head-upgrade { background: var(--warn-bg); color: var(--warn); }
+  .sibar .node-config-action { margin-bottom: 0; background: var(--selected); color: var(--accent); }
+  .server-upgrade-picker { position: relative; display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; margin-right: 4px; color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer; overflow: hidden; }
   .server-upgrade-picker:hover, .server-upgrade-picker:focus-within { border-color: var(--accent); color: var(--accent); }
   .server-upgrade-picker[aria-disabled="true"] { opacity: .35; cursor: not-allowed; }
   .server-upgrade-picker[aria-disabled="true"]:hover { border-color: var(--border); color: var(--text); }
   .server-upgrade-picker input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
   .server-upgrade-picker input[type="file"]:disabled { cursor: not-allowed; }
   #serverUpgradeButtonSlot[hidden] { display: none !important; }
-  select { border: 1px solid var(--border); background: var(--panel); border-radius: 6px;
-    padding: 3px 6px; font-size: 12px; margin-right: 4px; color: var(--text); cursor: pointer; }
-  input:not([type="checkbox"]):not([type="radio"]), textarea { background: var(--input); color: var(--text); }
+  select { border: 1px solid var(--border); background: var(--panel); border-radius: 8px;
+    padding: 4px 7px; font-size: 12px; margin-right: 4px; color: var(--text); cursor: pointer; }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):not([type="range"]):not([type="color"]), textarea { border: 1px solid var(--border); border-radius: 9px !important; padding: 6px 9px; background: var(--input); color: var(--text); transition: border-color .15s, box-shadow .15s; }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus-visible, textarea:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--selected); }
+  input::placeholder, textarea::placeholder { color: var(--muted); opacity: .85; }
   input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
   .empty { color: var(--muted); padding: 30px; text-align: center; }
   .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin-bottom: 12px; max-width: 960px; min-width: 0; }
@@ -206,7 +348,7 @@
   .form-grid .chk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 18px; }
   .jdk-select { display: flex; flex-wrap: wrap; gap: 6px; }
   .jdk-select > input { min-width: 140px; }
-  .jdk-cert-picker { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 11px; border: 1px dashed var(--border); border-radius: 8px; background: var(--filebox); }
+  .jdk-cert-picker { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 11px; border: 1px dashed var(--border); border-radius: 9px; background: var(--filebox); }
   .jdk-cert-picker button { flex: 0 0 auto; margin: 0; white-space: nowrap; }
   .jdk-cert-picker .file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
   .form-grid .chk label { margin: 0; }
@@ -217,9 +359,9 @@
     border-radius: 50%; background: var(--border); color: var(--muted); font-size: 10px;
     cursor: help; margin-left: 4px; font-weight: 600; }
   .filebox { display: flex; align-items: center; gap: 8px; border: 1px dashed var(--border);
-    border-radius: 6px; padding: 4px 8px; cursor: pointer; background: var(--filebox); min-height: 31px; }
+    border-radius: 9px; padding: 4px 8px; cursor: pointer; background: var(--filebox); min-height: 31px; }
   .filebox:hover { border-color: var(--accent); }
-  .fb-btn { background: var(--panel); border: 1px solid var(--border); border-radius: 5px;
+  .fb-btn { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
     padding: 2px 10px; font-size: 12px; white-space: nowrap; }
   .filebox:hover .fb-btn { color: var(--accent); border-color: var(--accent); }
   .fb-text { color: var(--muted); font-size: 12px; flex: 1; overflow: hidden;
@@ -233,10 +375,42 @@
     background: var(--panel); z-index: 16; transform: translateX(105%); transition: transform .25s ease;
     display: flex; flex-direction: column; box-shadow: -8px 0 24px rgba(0,0,0,.15); }
   .drawer.open { transform: translateX(0); }
+  .drawer .d-head { background: var(--filebox); border-bottom: 1px solid var(--border); }
+  .drawer .d-head button { min-height: 30px; margin: 0 0 0 4px; border-radius: 9px; background: var(--panel); }
+  .drawer .d-body > .responsive-toolbar { padding: 7px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--filebox); }
+  .drawer .d-body button:not(.primary):not(.danger):not(.svc-drag-handle) { border-radius: 9px; }
   #accountDrawer .card { margin: 0 0 14px; }
   #accountDrawer label { display: block; margin: 12px 0; font-size: 12px; color: var(--muted); }
   #accountDrawer label input, #accountDrawer label select { display: block; width: 100%; min-height: 34px; margin: 5px 0 0; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; color: var(--text); }
   #accountDrawer h3 { font-size: 14px; margin-bottom: 9px; }
+  #accountNodeAccess { max-width: 1100px; margin-left: auto; margin-right: auto; }
+  .node-access-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .node-access-head .d-note { margin: 0; }
+  .node-access-count { flex: 0 0 auto; padding: 4px 9px; border-radius: 999px; background: var(--selected); color: var(--accent); font-size: 12px; font-weight: 600; }
+  #accountDrawer label.node-access-all { display: flex; align-items: center; gap: 12px; margin: 16px 0 0; padding: 13px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--filebox); color: var(--text); cursor: pointer; }
+  #accountDrawer label.node-access-all:has(input:checked) { border-color: var(--accent); background: var(--selected); }
+  .node-access-all-copy { display: grid; gap: 3px; min-width: 0; }
+  .node-access-all-copy strong { font-size: 13px; }
+  .node-access-all-copy small { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .node-access-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 18px 0 9px; }
+  #accountDrawer .node-access-search { flex: 1 1 220px; width: auto; min-width: 170px; min-height: 32px; margin: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+  #accountDrawer .node-access-search:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .node-access-toolbar button { margin: 0; }
+  .node-access-toolbar .node-access-result { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+  #accountNodeChoices { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; max-height: min(46vh, 440px); overflow: auto; padding: 2px 4px 4px 2px; }
+  #accountDrawer label.node-access-item { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 58px; margin: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); cursor: pointer; }
+  #accountDrawer label.node-access-item:hover { border-color: var(--accent); background: var(--hover); }
+  #accountDrawer label.node-access-item:has(input:checked) { border-color: var(--accent); background: var(--selected); }
+  #accountDrawer label.node-access-item[hidden] { display: none; }
+  #accountNodeChoices.is-all .node-access-item { opacity: .55; cursor: default; }
+  #accountDrawer :is(.node-access-all, .node-access-item) input[type="checkbox"] { display: block; flex: 0 0 17px; width: 17px; height: 17px; min-height: 17px; margin: 0; padding: 0; cursor: pointer; }
+  .node-access-name { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12.5px; font-weight: 600; }
+  .node-access-meta { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-top: 3px; color: var(--muted); font-size: 11px; }
+  .node-access-group { display: inline-block; max-width: 100%; padding: 1px 5px; border-radius: 5px; background: var(--selected); color: var(--accent); overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+  .node-access-copy { min-width: 0; flex: 1; }
+  .node-access-actions { display: flex; align-items: center; gap: 6px; padding-top: 15px; margin-top: 16px; border-top: 1px solid var(--border); }
+  .node-access-actions button { margin: 0; }
+  @media (max-width: 620px) { .node-access-head { flex-wrap: wrap; } #accountNodeChoices { grid-template-columns: 1fr; } .node-access-toolbar .node-access-result { margin-left: 0; width: 100%; } }
   .d-resize { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 17; }
   .d-resize:hover, .d-resize.active { background: var(--accent); opacity: .35; }
   body.resizing { cursor: ew-resize; user-select: none; }
@@ -298,7 +472,7 @@
     header { padding: 10px 12px; gap: 8px; }
     header h1 { font-size: 16px; }
     .sidebar-toggle { display: inline-flex; align-items: center; gap: 5px; margin: 0; padding: 6px 8px; }
-    .sidebar { position: absolute; top: 0; bottom: 0; left: 0; width: min(280px, 85vw); z-index: 13; transform: translateX(-100%); visibility: hidden; box-shadow: 5px 0 18px rgba(0,0,0,.12); }
+    .sidebar { position: absolute; top: 0; bottom: 0; left: 0; width: min(280px, 85vw); margin: 0; border-radius: 0 14px 14px 0; z-index: 13; transform: translateX(-100%); visibility: hidden; box-shadow: 5px 0 18px rgba(0,0,0,.12); }
     body.sidebar-open .sidebar { transform: none; visibility: visible; }
     body.sidebar-open .sidebar-shade { display: block; position: absolute; inset: 0; z-index: 12; background: rgba(0,0,0,.25); }
     .main { width: 100%; padding: 12px; }
@@ -309,7 +483,6 @@
     .d-head, .d-body { padding: 12px; }
     .d-head > span { width: 100%; }
     .d-resize { width: 8px; }
-    .service-toolbar { gap: 8px 4px; }
   }
   @media (max-width: 480px) {
     .header-actions { width: 100%; margin-left: 0; }
@@ -318,7 +491,7 @@
     .card { padding: 10px; }
     .sibar { gap: 10px; }
     .sit { min-width: 120px; }
-    .sit-m { width: 120px; }
+    .sit-m { width: 100%; }
     .drawer { width: 100vw; }
     .d-head { gap: 8px; }
     .d-head strong { width: 100%; }
@@ -339,7 +512,7 @@
   <span class="sub" id="summary">加载中…</span>
   <span class="header-actions">
     <span id="roleBadge" style="display:none;background:var(--tag-warn-bg);color:var(--warn);padding:2px 10px;border-radius:10px;font-size:12px"></span>
-    <span class="sub">状态刷新</span>
+    <span class="header-control-group"><span class="sub">状态刷新</span>
     <select id="pageRefreshSel" onchange="pageRefreshChanged()" title="机器/服务状态的自动刷新频率">
       <option value="2000">2秒</option>
       <option value="5000">5秒</option>
@@ -347,24 +520,23 @@
       <option value="30000">30秒</option>
       <option value="0">暂停</option>
     </select>
-    <button onclick="refresh()" title="立即刷新一次">刷新</button>
-    <label class="sub" for="themeSel">主题</label>
+    <button data-icon="↻" onclick="refresh()" title="立即刷新一次">刷新</button></span>
+    <span class="header-control-group"><label class="sub" for="themeSel">主题</label>
     <select id="themeSel" onchange="themeChanged()" title="切换控制台和登录页主题">
       <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
-    </select>
-    <button id="accountButton" type="button" onclick="openAccountDrawer()" title="账号与密码" disabled>账号</button>
-    <button id="logoutButton" type="button" onclick="logout()" title="退出当前账号" disabled>退出登录</button>
+    </select></span>
+    <span class="header-control-group"><button id="accountButton" data-icon="◉" type="button" onclick="openAccountDrawer()" title="账号与密码" disabled>账号</button>
+    <button id="logoutButton" data-icon="↪" type="button" onclick="logout()" title="退出当前账号" disabled>退出登录</button></span>
   </span>
 </header>
 <div class="layout">
   <div class="sidebar-shade" onclick="toggleSidebar(false)"></div>
   <div class="sidebar" id="nodeSidebar">
-  <input id="nodeSearch" placeholder="搜索机器、IP、分组…" oninput="renderNodes()"
-    style="width:100%;padding:5px 8px;font-size:12.5px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px">
+  <div class="sidebar-search"><span class="search-icon" aria-hidden="true">⌕</span><input id="nodeSearch" placeholder="搜索机器、IP、分组…" aria-label="搜索机器、IP、分组" oninput="renderNodes()"></div>
   <div id="sidebarTools" class="sidebar-tools" hidden>
-    <button id="addNodeBtn" type="button" onclick="openAddNode()" hidden>添加机器</button>
-    <button id="newNodeGroupBtn" type="button" onclick="openNodeGroupEditor('create')" hidden>新建分组</button>
-    <button id="resetNodeGroupOrderBtn" type="button" onclick="submitNodeGroupOrder([])" hidden>恢复组序</button>
+    <button id="addNodeBtn" data-icon="＋" type="button" onclick="openAddNode()" hidden>添加机器</button>
+    <button id="newNodeGroupBtn" data-icon="＋" type="button" onclick="openNodeGroupEditor('create')" hidden>新建分组</button>
+    <button id="resetNodeGroupOrderBtn" data-icon="↺" type="button" onclick="submitNodeGroupOrder([])" hidden>恢复组序</button>
   </div>
   <div id="nodeGroupError" class="node-group-note" role="status" hidden></div>
   <form id="nodeGroupEditor" hidden onsubmit="event.preventDefault();saveNodeGroupEditor()">
@@ -514,7 +686,13 @@
         </form>
       </div>
       <div class="card"><h3>账号列表</h3><div id="accountList" style="margin-top:10px"></div></div>
-      <div class="card" id="accountNodeAccess" hidden><h3 id="accountNodeAccessTitle">机器查看权限</h3><p class="d-note">未授权的机器不会出现在该账号的节点列表中，也不能直接调用该机器接口。</p><label style="display:flex;align-items:center;gap:6px;margin:10px 0"><input id="accountAllNodes" type="checkbox" onchange="accountAllNodesChanged()">查看全部机器（包括以后新增的机器）</label><div id="accountNodeChoices" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:7px;margin:12px 0"></div><div class="responsive-toolbar"><button class="primary" type="button" onclick="saveAccountNodeAccess()">保存机器权限</button><button type="button" onclick="document.getElementById('accountNodeAccess').hidden=true">取消</button></div></div>
+      <div class="card" id="accountNodeAccess" hidden>
+        <div class="node-access-head"><div><h3 id="accountNodeAccessTitle">机器查看权限</h3><p class="d-note">未授权的机器不会出现在此账号的节点列表中，也不能直接调用对应接口。</p></div><span class="node-access-count" id="accountNodeSelectedCount">已选 0 台</span></div>
+        <label class="node-access-all"><input id="accountAllNodes" type="checkbox" onchange="accountAllNodesChanged()"><span class="node-access-all-copy"><strong>查看全部机器</strong><small>自动包含今后新增的机器；开启后无需逐台选择</small></span></label>
+        <div class="node-access-toolbar"><input id="accountNodeSearch" class="node-access-search" type="search" placeholder="搜索机器名称、IP 或 ID" aria-label="搜索机器" oninput="filterAccountNodeChoices()"><button type="button" onclick="selectAccountNodeChoices(true)">全选搜索结果</button><button type="button" onclick="selectAccountNodeChoices(false)">清空选择</button><span class="node-access-result" id="accountNodeResultCount"></span></div>
+        <div id="accountNodeChoices" role="group" aria-label="可查看的机器"></div>
+        <div class="node-access-actions"><button class="primary" type="button" onclick="saveAccountNodeAccess()">保存机器权限</button><button type="button" onclick="document.getElementById('accountNodeAccess').hidden=true">取消</button></div>
+      </div>
       <div class="card"><h3>重置账号密码</h3>
         <form onsubmit="event.preventDefault();resetAccountPassword()">
           <label>目标账号<select id="resetAccountName"></select></label>
@@ -557,11 +735,18 @@
   <div class="d-body">
     <p class="d-note">命令以目标 Agent 服务的系统账号运行，工作目录为 Agent 数据目录。每次执行都是独立命令；关闭抽屉不会终止已经下发的命令。请勿在命令中填写密码等敏感信息。</p>
     <label for="terminalCommand">命令</label>
-    <textarea id="terminalCommand" rows="5" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();executeTerminal()}"></textarea>
+    <textarea id="terminalCommand" rows="5" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace" onkeydown="handleTerminalCommandKeydown(event)"></textarea>
+    <div class="d-note">Enter 执行命令 · Shift+Enter 换行</div>
     <div class="responsive-toolbar" style="margin:10px 0"><label>最长运行 <select id="terminalTimeout"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="120">120 秒</option></select></label><button id="terminalExecute" class="primary" type="button" onclick="executeTerminal()">执行命令</button></div>
     <div id="terminalStatus" class="d-note" role="status"></div>
     <pre id="terminalOutput" style="margin-top:10px;padding:12px;background:#0f172a;color:#e2e8f0;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto;min-height:80px"></pre>
   </div>
+</div>
+
+<div class="drawer" id="serviceMetricsDrawer" role="dialog" aria-modal="true" aria-labelledby="serviceMetricsTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'serviceMetricsDrawer')"></div>
+  <div class="d-head"><strong id="serviceMetricsTitle">受管服务 CPU / 内存趋势</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
+  <div class="d-body"><p class="d-note">显示当前运行中服务的 CPU 占用和常驻内存；曲线保留本次打开页面后的最近 20 个状态样本，CPU 以单个核心为 100%。</p><div id="serviceMetricList" class="service-metric-list">采集中…</div></div>
 </div>
 
 <input type="file" id="pushFiles" multiple style="display:none">
@@ -623,7 +808,9 @@ async function api(method, path, body) {
   if (!['GET','HEAD','OPTIONS'].includes(method) && csrfToken) opt.headers['X-JarPilot-CSRF'] = csrfToken;
   if (body instanceof FormData) opt.body = body;
   else if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-  const r = await fetch(appURL(path), opt);
+  const r = /^https?:$/.test(location.protocol)
+    ? await JarPilotCrypto.request(method, path, { base: appBasePath, headers: opt.headers, body: opt.body })
+    : await fetch(appURL(path), opt);
   if (r.status === 401) { location.replace(appURL('/login')); throw new Error('登录已过期'); }
   const text = await r.text();
   let data = null;
@@ -634,15 +821,39 @@ async function api(method, path, body) {
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
+const drawerActionIcons = [
+  [/^(关闭|取消|删除|移除|清空)/, '×'], [/^(保存|确认|检测|测试)/, '✓'],
+  [/^(上传|导入|发布)/, '⇧'], [/^(下载|导出)/, '⇩'], [/^(添加|新建|创建)/, '＋'],
+  [/^(刷新|重新读取|读取)/, '↻'], [/^启动/, '▶'], [/^停止/, '■'], [/^(重启|重载|回滚)/, '↻'],
+  [/^(修改|编辑|重命名)/, '✎'], [/^日志/, '≡'], [/^执行/, '▶'], [/^选择/, '…']
+];
+function decorateDrawerButtons(drawer) {
+  drawer.querySelectorAll('button').forEach(button => {
+    if (button.dataset.icon && !button.dataset.autoIcon) return;
+    const rule = drawerActionIcons.find(([pattern]) => pattern.test(button.textContent.trim()));
+    if (rule) { button.dataset.icon = rule[1]; button.dataset.autoIcon = '1'; }
+    else if (button.dataset.autoIcon) { delete button.dataset.icon; delete button.dataset.autoIcon; }
+  });
+}
+const drawerButtonObserver = new MutationObserver(() => document.querySelectorAll('.drawer').forEach(decorateDrawerButtons));
+document.querySelectorAll('.drawer').forEach(drawer => { decorateDrawerButtons(drawer); drawerButtonObserver.observe(drawer, {childList:true,subtree:true,characterData:true}); });
+
 function svcBase(name) { return `/api/nodes/${selId}/services/${encodeURIComponent(name)}`; }
+
+function navigateToServiceConsole(opened, data) {
+  if (!data.ticket) { opened.location.replace(data.url); return; } // Older Server versions.
+  const bridge = new URL('/_jarpilot/console-login', data.url);
+  bridge.hash = data.ticket;
+  opened.opener = null;
+  opened.location.replace(bridge.href);
+}
 
 async function openServiceConsole(name) {
   const opened = window.open('about:blank', '_blank');
   if (!opened) { toast('浏览器阻止了新窗口，请允许 JarPilot 打开弹窗后重试', true); return; }
-  opened.opener = null;
   try {
     const data = await api('POST', svcBase(name) + '/console');
-    opened.location.replace(data.url);
+    navigateToServiceConsole(opened, data);
   } catch (e) { opened.close(); toast('打开中间件页面失败：' + e.message, true); }
 }
 
@@ -651,10 +862,9 @@ async function openCrestConsole() {
   if (!node || !node.online || !node.crest_console || !canProxyOperate()) return;
   const opened = window.open('about:blank', '_blank');
   if (!opened) { toast('浏览器阻止了新窗口，请允许 JarPilot 打开弹窗后重试', true); return; }
-  opened.opener = null;
   try {
     const data = await api('POST', `/api/nodes/${encodeURIComponent(node.id)}/nginx/console`);
-    opened.location.replace(data.url);
+    navigateToServiceConsole(opened, data);
   } catch (e) { opened.close(); toast('打开 Crest 页面失败：' + e.message, true); }
 }
 
@@ -670,9 +880,11 @@ function fmtUptime(sec) {
 }
 
 function fmtSize(n) {
+  if (n >= 1099511627776) return (n / 1099511627776).toFixed(1) + ' TB';
+  if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
   if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
   if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
-  return n + ' B';
+  return (Number.isInteger(n) ? n : n.toFixed(1)) + ' B';
 }
 
 let nodeGroups = [], nodeGroupsError = '', nodeGroupsLoading = false, nodeGroupsRead = 0, nodeGroupsAppliedRead = 0, nodeGroupsReadEpoch = 0, nodeGroupsLoaded = false;
@@ -841,7 +1053,7 @@ function updateNodeOrderHint() {
   hint.hidden = !nodeGroupsAdmin();
   hint.textContent = nodeGroupOrderSaving ? '正在保存分组顺序…' : nodeOrderSaving ? '正在保存机器顺序…' : document.getElementById('nodeSearch').value.trim()
     ? '搜索期间不能调整顺序，请先清空搜索。'
-    : '拖动 ⋮⋮ 或按 Alt+↑/↓ 调整顺序。';
+    : '拖动 ↕ 手柄或按 Alt+↑/↓ 调整顺序。';
 }
 
 function clearNodeDropMarks() {
@@ -1053,6 +1265,7 @@ async function refresh(forceNodeOrder = false) {
     if (ticket < nodesAppliedRead) return true;
     nodesAppliedRead = ticket;
     nodes = result;
+    rememberServiceMetrics(result);
     if (selId && !nodes.some(n => n.id === selId)) { closeDrawers(); selId = null; builtFor = null; }
     nodeOrderNeedsRefresh = false;
     const online = nodes.filter(n => n.online).length;
@@ -1096,7 +1309,7 @@ function renderNodes() {
     const ed = canOperate() ? `<span class="ednode" title="设置中文名/备注" data-node-action="label" data-node-id="${esc(n.id)}">✎</span>` : '';
     const move = admin ? `<button class="node-move-btn" type="button" data-node-action="move" data-node-id="${esc(n.id)}" ${nodeGroupWriteBusy ? 'disabled' : ''}>分组</button>` : '';
     const orderReason = nodeOrderUnavailable(groupId) || (nodeOrderMembers(groupId).length < 2 ? '当前分组至少需要两台机器才能调整顺序。' : '');
-    const drag = admin ? `<button class="node-drag-handle" type="button" data-node-action="order-handle" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" draggable="${!orderReason}" ${orderReason ? 'disabled' : ''} title="${esc(orderReason || '拖动在本组内排序；Alt+↑/↓调整顺序')}" aria-label="${esc('调整机器 ' + n.name + ' 的顺序')}" ondragstart="startNodeDrag(event)" ondragend="finishNodeDrag()" onkeydown="nodeOrderKey(event)">⋮⋮</button>` : '';
+    const drag = admin ? `<button class="node-drag-handle" type="button" data-node-action="order-handle" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" draggable="${!orderReason}" ${orderReason ? 'disabled' : ''} title="${esc(orderReason || '拖动在本组内排序；Alt+↑/↓调整顺序')}" aria-label="${esc('调整机器 ' + n.name + ' 的顺序')}" ondragstart="startNodeDrag(event)" ondragend="finishNodeDrag()" onkeydown="nodeOrderKey(event)">↕</button>` : '';
     const inlineID = esc(JSON.stringify(String(n.id)).slice(1, -1).replace(/'/g, "\\'"));
     const displayName = n.label || n.name;
     return `<div class="node ${n.id === selId ? 'sel' : ''}" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" title="节点 ID：${esc(n.id)}" onclick="selNode('${inlineID}')">
@@ -1118,7 +1331,7 @@ function renderNodes() {
     const expanded = !!nq || !nodeGroupsCollapsed.has(group.id);
     const orderReason = nodeOrderUnavailable(group.id);
     const groupOrderReason = nodeGroupOrderUnavailable() || (nodeGroups.length < 2 ? '至少需要两个自定义分组才能调整分组顺序。' : '');
-    const groupDrag = group.id && admin ? `<button class="node-group-drag-handle" type="button" data-group-action="order-handle" data-group-id="${esc(group.id)}" draggable="${!groupOrderReason}" ${groupOrderReason ? 'disabled' : ''} title="${esc(groupOrderReason || '拖动调整分组顺序；Alt+↑/↓也可移动，根目录固定在顶部')}" aria-label="${esc('调整分组 ' + group.name + ' 的顺序')}" ondragstart="startNodeGroupDrag(event)" ondragend="finishNodeGroupDrag()" onkeydown="nodeGroupOrderKey(event)">⋮⋮</button>` : '';
+    const groupDrag = group.id && admin ? `<button class="node-group-drag-handle" type="button" data-group-action="order-handle" data-group-id="${esc(group.id)}" draggable="${!groupOrderReason}" ${groupOrderReason ? 'disabled' : ''} title="${esc(groupOrderReason || '拖动调整分组顺序；Alt+↑/↓也可移动，根目录固定在顶部')}" aria-label="${esc('调整分组 ' + group.name + ' 的顺序')}" ondragstart="startNodeGroupDrag(event)" ondragend="finishNodeGroupDrag()" onkeydown="nodeGroupOrderKey(event)">↕</button>` : '';
     const actions = admin ? `<span class="node-group-actions"><button type="button" data-group-action="reset-order" data-group-id="${esc(group.id)}" title="${esc(orderReason || '恢复默认机器名称顺序')}" ${orderReason ? 'disabled' : ''}>恢复默认</button>${group.id ? `<button type="button" data-group-action="rename" data-group-id="${esc(group.id)}" title="重命名分组" ${nodeGroupWriteBusy ? 'disabled' : ''}>✎</button><button type="button" class="danger" data-group-action="delete" data-group-id="${esc(group.id)}" title="删除分组" ${nodeGroupWriteBusy ? 'disabled' : ''}>×</button>` : ''}</span>` : '';
     return `<section class="node-group" data-group-id="${esc(group.id)}"><div class="node-group-head">${groupDrag}
       <button type="button" class="node-group-toggle" data-group-action="toggle" data-group-id="${esc(group.id)}" aria-expanded="${expanded}"><span>${expanded ? '▾' : '▸'}</span><span class="node-group-name">${esc(group.name)}</span><span class="node-group-count">${nq ? shown.length + '/' : ''}${members.length}</span></button>${actions}</div>
@@ -1142,12 +1355,14 @@ function nodeLatencyClass(node) {
 }
 
 function selNode(id) {
-  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open') || document.getElementById('dbDrawer').classList.contains('open') || document.getElementById('nacosManageDrawer').classList.contains('open') || document.getElementById('machineEnvDrawer').classList.contains('open') || document.getElementById('systemTimeDrawer').classList.contains('open') || document.getElementById('terminalDrawer').classList.contains('open'))) closeDrawers();
+  if (selId && selId !== id) serviceView(selId).reorderMode = false;
+  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open') || document.getElementById('dbDrawer').classList.contains('open') || document.getElementById('nacosManageDrawer').classList.contains('open') || document.getElementById('machineEnvDrawer').classList.contains('open') || document.getElementById('systemTimeDrawer').classList.contains('open') || document.getElementById('terminalDrawer').classList.contains('open') || document.getElementById('serviceMetricsDrawer').classList.contains('open'))) closeDrawers();
   selId = id; renderNodes(); renderMain();
   if (nodes.some(n => n.id === id && n.online && n.reboot_control)) loadMachineRebootStatus(id);
 }
 
 function goHome() {
+  if (selId) serviceView(selId).reorderMode = false;
   closeDrawers();
   selId = null;
   builtFor = null;
@@ -1214,11 +1429,11 @@ function renderMain() {
     if (builtFor !== '__home__') {
       builtFor = '__home__';
       el.innerHTML = `
-      <div class="card">
-        <h2>控制端信息 ${myAllNodes ? `<button style="font-weight:400;margin-left:10px" onclick="openLogs('@server')">控制端日志</button>` : ''} <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span></h2>
+      <div class="card home-server-card">
+        <h2>控制端信息 ${myAllNodes ? `<button data-icon="≡" onclick="openLogs('@server')">控制端日志</button>` : ''} <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" data-icon="⇧" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span></h2>
         <div class="sibar">
           <span id="svData" style="display:flex;flex-wrap:wrap;gap:6px 18px">采集中…</span>
-          <span style="margin-left:auto;display:flex;align-items:center;gap:4px">
+          <span class="machine-sample-controls">
             <span class="lbl">采集频率</span>
             <select id="svSel" onchange="svChanged()">
               <option value="1000">1秒</option>
@@ -1234,9 +1449,9 @@ function renderMain() {
       </div>
       <div id="batchUpWrap"></div>
       <div id="dialWrap"></div>
-      ${canManage() ? `<div class="card"><h2>操作任务 <span id="operationCount" style="font-size:12px;font-weight:400;color:var(--muted)">读取中…</span> <button type="button" onclick="loadOperations(true)">刷新</button></h2><div id="operationWrap" class="d-note">正在读取任务…</div></div>` : ''}
+      ${canManage() ? `<div class="card home-operation-card"><h2>操作任务 <span id="operationCount" style="font-size:12px;font-weight:400;color:var(--muted)">读取中…</span> <button data-icon="↻" type="button" onclick="loadOperations(true)">刷新</button></h2><div id="operationWrap" class="d-note">正在读取任务…</div></div>` : ''}
       ${canManage() ? `
-      <div class="card">
+      <div class="card home-section-card">
         <h2 style="cursor:pointer" onclick="auditOpen=!auditOpen;renderAudit()">操作记录 <span id="auditArrow">▸</span></h2>
         <div id="auditWrap"></div>
       </div>` : ''}
@@ -1253,11 +1468,14 @@ function renderMain() {
   if (builtFor !== selId) {
     showAdd = false;
     el.innerHTML = `
-    <div class="card">
+    <div class="card node-info-island">
       <h2 id="nodeHead"></h2>
       <div class="sibar">
         <span id="siData" style="display:flex;flex-wrap:wrap;gap:6px 18px">机器信息采集中…</span>
-        <span style="margin-left:auto;display:flex;align-items:center;gap:4px">
+        <span class="machine-control-actions">
+          <button id="nodeExportConfig" class="node-config-action" data-icon="⇩" type="button" onclick="exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
+          ${canOperate() ? '<button id="nodeImportConfig" class="node-config-action" data-icon="⇧" type="button" onclick="pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>' : ''}
+          <span class="machine-sample-controls">
           <span class="lbl">采集频率</span>
           <select id="siSel" onchange="siChanged()">
             <option value="1000">1秒</option>
@@ -1266,28 +1484,27 @@ function renderMain() {
             <option value="10000">10秒</option>
             <option value="0">暂停</option>
           </select>
-          <button id="siRefreshBtn" type="button" onclick="refreshSelectedMachine()" title="立即刷新这台机器的服务状态和 CPU、内存、磁盘信息">刷新</button>
+          <button id="siRefreshBtn" data-icon="↻" type="button" onclick="refreshSelectedMachine()" title="立即刷新这台机器的服务状态和 CPU、内存、磁盘信息">刷新</button>
+          </span>
         </span>
       </div>
-      <div class="service-toolbar" style="margin-bottom:8px">
-        <button id="svcAllStart" onclick="batchAct('start')">全部启动</button>
-        <button id="svcAllStop" onclick="batchAct('stop')">全部停止</button>
-        <button id="svcAllRestart" onclick="batchAct('restart')">全部重启</button>
-        <input id="svcSearch" placeholder="过滤服务…" oninput="renderMain()"
-          style="width:140px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-left:8px">
-      </div>
-      <div class="service-selection-toolbar">
+    </div>
+    <div class="card service-list-island">
+      <div class="service-list-controls"><div class="service-selection-toolbar">
         <span id="svcSelectedCount" role="status" aria-live="polite">已选 0 项</span>
-        <button id="svcSelectedStart" onclick="batchAct('start', true)">启动所选</button>
-        <button id="svcSelectedStop" onclick="batchAct('stop', true)">停止所选</button>
-        <button id="svcSelectedRestart" onclick="batchAct('restart', true)">重启所选</button>
-        <button id="svcClearSelection" onclick="clearServiceSelection()">清空选择</button>
+        <input id="svcSearch" placeholder="过滤服务…" aria-label="过滤服务" oninput="renderMain()"
+          style="width:140px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px">
+        <button id="svcSelectedStart" data-icon="▶" onclick="batchAct('start', true)">启动所选</button>
+        <button id="svcSelectedStop" data-icon="■" onclick="batchAct('stop', true)">停止所选</button>
+        <button id="svcSelectedRestart" data-icon="↻" onclick="batchAct('restart', true)">重启所选</button>
+        <button id="svcClearSelection" data-icon="×" onclick="clearServiceSelection()">清空选择</button>
       </div>
       <div class="service-order-controls">
-        <button id="svcManualSort" type="button" onclick="setManualServiceOrder()">手动顺序</button>
-        <button id="svcResetOrder" type="button" onclick="resetServiceOrder()">恢复默认</button>
-        <button id="svcResetWidths" type="button" onclick="resetServiceColumnWidths()">恢复列宽</button>
-        <span id="svcOrderHint" role="status" aria-live="polite"></span>
+        <button id="svcManualSort" data-icon="↕" type="button" onclick="setManualServiceOrder()">手动排序</button>
+        <button id="svcResetOrder" data-icon="↺" type="button" onclick="resetServiceOrder()">恢复默认</button>
+        <button id="svcResetWidths" data-icon="⇤" type="button" onclick="resetServiceColumnWidths()">恢复列宽</button>
+        <span id="svcOrderHint" role="status" aria-live="polite" title="拖动服务名前的手柄可调整顺序，也能聚焦手柄后按 Alt + ↑ / ↓；显示顺序按机器保存在当前浏览器"></span>
+      </div>
       </div>
       <div class="service-table-scroll" tabindex="0" role="region" aria-label="服务列表，可横向滚动">
       <table id="serviceTable">
@@ -1321,6 +1538,7 @@ FAIL = 健康检查不通过
     loadDBs();
   }
   const svcSort = serviceView(n.id);
+  document.querySelector('.service-list-island')?.classList.toggle('reordering', !!svcSort.reorderMode);
   const selectedServices = selectedServiceNames(n.id);
   let svcs = orderedServices(n);
   const sq = (document.getElementById('svcSearch') ? document.getElementById('svcSearch').value.trim().toLowerCase() : '');
@@ -1331,9 +1549,12 @@ FAIL = 健康检查不通过
     const heading = document.querySelector('#serviceTable th[data-sort="' + k + '"]');
     if (heading) heading.setAttribute('aria-sort', svcSort.key === k ? (svcSort.dir > 0 ? 'ascending' : 'descending') : 'none');
   });
-  const dragBlocked = sq ? '清空服务筛选后可拖动排序。' : svcSort.key ? '点击“手动顺序”后可拖动排序。' : '';
-  document.getElementById('svcManualSort').setAttribute('aria-pressed', String(!svcSort.key));
-  document.getElementById('svcOrderHint').textContent = dragBlocked || '拖动 ⋮⋮ 调整显示顺序，也可聚焦手柄后按 Alt + ↑ / ↓；按节点在本浏览器记住。';
+  const dragBlocked = !svcSort.reorderMode ? '点击“手动排序”后可拖动。' : sq ? '清空服务筛选后可拖动排序。' : svcSort.key ? '点击“手动排序”后可拖动排序。' : '';
+  const manualButton = document.getElementById('svcManualSort');
+  manualButton.setAttribute('aria-pressed', String(!!svcSort.reorderMode));
+  manualButton.textContent = svcSort.reorderMode ? '完成' : '手动排序';
+  manualButton.dataset.icon = svcSort.reorderMode ? '✓' : '↕';
+  document.getElementById('svcOrderHint').textContent = svcSort.reorderMode ? '拖动“↕ 拖动”调整顺序 · Alt + ↑ / ↓ · 点击“完成”退出' : svcSort.key ? '当前按列排序；点击“手动排序”调整顺序' : '点击“手动排序”调整显示顺序';
   const rows = svcs.map(s => {
     const ht = s.health_target
       ? `<div style="color:var(--muted);font-size:11px">${esc(s.health_target.length > 24 ? '…' + s.health_target.slice(-22) : s.health_target)}</div>` : '';
@@ -1344,7 +1565,7 @@ FAIL = 健康检查不通过
       <td class="svc-check-column"><input type="checkbox" class="svc-select" data-service="${esc(s.name)}" aria-label="选择服务 ${esc(s.name)}" ${selectedServices.has(s.name) ? 'checked' : ''} onchange="toggleServiceSelection(this)"></td>
       <td class="svc-name" data-label="服务"><div class="svc-title"><button type="button" class="svc-drag-handle" data-service="${esc(s.name)}" draggable="${!dragBlocked}" ${dragBlocked ? 'disabled' : ''}
         title="${esc(dragBlocked || '拖动调整顺序，或按 Alt + ↑ / ↓')}" aria-label="调整 ${esc(s.name)} 的显示顺序"
-        ondragstart="startServiceDrag(event)" ondragend="finishServiceDrag()" onkeydown="serviceOrderKey(event)">⋮⋮</button>
+        ondragstart="startServiceDrag(event)" ondragend="finishServiceDrag()" onkeydown="serviceOrderKey(event)">↕ 拖动</button>
         <span><strong>${esc(s.name)}</strong>${s.label ? `<span class="svc-label">${esc(s.label)}</span>` : ''}</span></div></td>
       <td data-label="状态">${s.frontend_only ? '<span class="tag stopped">前端站点</span>' : `<span class="tag ${esc(s.state)}" title="${esc(s.last_error || '')}">${esc(s.state)}</span>`}</td>
       <td data-label="PID">${s.pid || '-'}</td>
@@ -1356,35 +1577,39 @@ FAIL = 健康检查不通过
       <td class="jar" data-label="前端" title="${esc((s.web_dirs || []).join('\n'))}">${(s.web_dirs || []).map(d => esc(baseName(d))).join('、') || '-'}</td>
       <td class="svc-actions" data-label="操作">
         ${canServiceOperate() && !s.frontend_only ? (active
-          ? `<button onclick="act('${esc(s.name)}','stop')">停止</button><button onclick="act('${esc(s.name)}','restart')">重启</button>`
-          : `<button onclick="act('${esc(s.name)}','start')">启动</button>`) : ''}
-        <button onclick="openLogs('${esc(s.name)}')">日志</button>
-        ${canServiceOperate() && ['nacos','minio','rustfs'].includes(s.kind) ? `<button data-console-service="${esc(s.name)}" onclick="openServiceConsole(this.dataset.consoleService)" ${!n.online ? 'disabled title="Agent 离线"' : s.state !== 'running' ? `disabled title="服务状态为 ${esc(s.state)}，运行后可打开"` : ''}>打开页面</button>` : ''}
-        ${canServiceOperate() ? `<button onclick="openUpdate('${esc(s.name)}')">修改</button>
-        ${canOperate() ? `<button class="danger" onclick="removeSvc('${esc(s.name)}')">删除</button>` : ''}` : ''}
+          ? `<button class="svc-action-stop" data-icon="■" onclick="act('${esc(s.name)}','stop')">停止</button><button class="svc-action-restart" data-icon="↻" onclick="act('${esc(s.name)}','restart')">重启</button>`
+          : `<button class="svc-action-start" data-icon="▶" onclick="act('${esc(s.name)}','start')">启动</button>`) : ''}
+        <button class="svc-action-log" data-icon="≡" onclick="openLogs('${esc(s.name)}')">日志</button>
+        ${canServiceOperate() && ['nacos','minio','rustfs'].includes(s.kind) ? `<button class="svc-action-open" data-icon="↗" data-console-service="${esc(s.name)}" onclick="openServiceConsole(this.dataset.consoleService)" ${!n.online ? 'disabled title="Agent 离线"' : s.state !== 'running' ? `disabled title="服务状态为 ${esc(s.state)}，运行后可打开"` : ''}>打开页面</button>` : ''}
+        ${canServiceOperate() ? `<button class="svc-action-edit" data-icon="✎" onclick="openUpdate('${esc(s.name)}')">修改</button>
+        ${canOperate() ? `<button class="svc-action-delete danger" data-icon="×" onclick="removeSvc('${esc(s.name)}')">删除</button>` : ''}` : ''}
       </td>
     </tr>`;
   }).join('');
+  const nodeActionsOpen = document.getElementById('nodeActionsMenu')?.open && document.getElementById('nodeActionsMenu')?.dataset.node === n.id;
   document.getElementById('nodeHead').innerHTML = `${esc(n.name)}${n.label ? ` <span style="font-weight:400;color:var(--muted)">· ${esc(n.label)}</span>` : ''}
     <span style="font-weight:400;color:var(--muted);font-size:12px">
       ${n.online ? '在线' : '离线'}${n.ip ? ' · ' + esc(n.ip) : ''} · ${esc(nodeLatencyText(n))} · ${esc(n.os)}/${esc(n.arch)} · agent ${esc(n.version)} · ID ${esc(n.id)} · ${esc(n.data_dir)}
     </span>
-    <button style="margin-left:10px;font-weight:400" ${n.online ? '' : 'disabled'} onclick="openJdk()">JDK 管理</button>
-    <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
-    <button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="openLogs('@agent')">Agent 日志</button>
-    ${canManage() ? `<button id="terminalBtn" style="font-weight:400" ${n.online && n.terminal_exec ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="openTerminal()">终端</button>` : ''}
-    ${canOperate() ? `<button id="machineEnvBtn" style="font-weight:400" ${n.online && n.machine_env ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="openMachineEnv()">机器环境变量</button>` : ''}
-    ${canRebootMachine() ? `<button style="font-weight:400" ${n.online && n.system_time ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="openSystemTime()">同步时间/时区</button>` : ''}
-    ${canOperate() ? `<button style="font-weight:400" ${n.online ? '' : 'disabled'} onclick="pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>` : ''}
-    ${canRebootMachine() ? `<button id="machineRebootBtn" class="danger" style="font-weight:400" onclick="rebootMachine()">重启机器</button>
-      <button id="machineRebootCancelBtn" style="font-weight:400" onclick="cancelMachineReboot()" hidden>取消重启</button>
-      <span id="machineRebootCountdown" style="font-weight:400;color:var(--warn);font-size:12px"></span>` : ''}
+    <button class="node-head-action node-head-log" data-icon="≡" ${n.online ? '' : 'disabled'} onclick="openLogs('@agent')">Agent 日志</button>
+    ${canOperate() || canRebootMachine() ? `<details id="nodeActionsMenu" class="node-more" data-node="${esc(n.id)}" ${nodeActionsOpen ? 'open' : ''}><summary class="node-head-action node-head-machine" data-icon="⚙">机器操作</summary><div class="node-more-menu">
+      ${canManage() ? `<button id="terminalBtn" ${n.online && n.terminal_exec ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openTerminal()">终端</button>` : ''}
+      ${canOperate() ? `<button id="machineEnvBtn" ${n.online && n.machine_env ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openMachineEnv()">机器环境变量</button>` : ''}
+      ${canRebootMachine() ? `<button id="systemTimeBtn" ${n.online && n.system_time ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openSystemTime()">同步时间/时区</button>
+        <button id="machineRebootBtn" class="danger" onclick="closeNodeActionsMenu();rebootMachine()">重启机器</button>
+        <button id="machineRebootCancelBtn" onclick="closeNodeActionsMenu();cancelMachineReboot()" hidden>取消重启</button>` : ''}
+    </div></details>` : ''}
+    <button class="node-head-action node-head-jdk" data-icon="▣" ${n.online ? '' : 'disabled'} onclick="openJdk()">JDK 管理</button>
     ${canAddService()
-      ? `<button id="existingServiceBtn" ${n.online ? '' : 'disabled'} onclick="${n.existing_services ? 'toggleExistingService()' : 'toggleAdd(true)'}">添加服务</button>` : ''}
+      ? `<button id="existingServiceBtn" class="node-head-action node-head-add" data-icon="＋" ${n.online ? '' : 'disabled'} onclick="${n.existing_services ? 'toggleExistingService()' : 'toggleAdd(true)'}">添加服务</button>` : ''}
+    ${canRebootMachine() ? `<span id="machineRebootCountdown" style="font-weight:400;color:var(--warn);font-size:12px"></span>` : ''}
     ${svUpgradeRoleReady && canManage() && n.online && svVersion && n.version !== svVersion
-      ? `<button style="font-weight:400;border-color:var(--warn);color:var(--warn)" onclick="pickAgentUp()"
+      ? `<button class="node-head-action node-head-upgrade" data-icon="⇧" onclick="pickAgentUp()"
            title="${n.preserve_upgrade ? '保留受管 JAR 进程与 PID，重启 Agent' : '旧版 Agent 首次迁移需要安排维护，暂不支持保留进程升级'}">升级 Agent ${esc(n.version)}→${esc(svVersion)}</button>`
       : ''}`;
+  document.getElementById('nodeExportConfig').disabled = !n.online;
+  const importConfig = document.getElementById('nodeImportConfig');
+  if (importConfig) importConfig.disabled = !n.online;
   updateMachineRebootUI();
   // nginx 作为独立一行显示在服务列表末尾
   let ngRowHtml = '';
@@ -1405,17 +1630,17 @@ FAIL = 健康检查不通过
       <td>${stateTag}</td><td>${ngPid}</td><td>-</td><td>-</td><td>-</td><td>-</td>
       <td class="jar" title="${esc(conf)}">${esc(conf)}</td><td>-</td>
       <td class="svc-actions">
-        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('start')">启动</button>
-        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('stop')">停止</button>
-        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="openNginxLogs()">日志</button>
+        <button class="svc-action-start" data-icon="▶" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('start')">启动</button>
+        <button class="svc-action-stop" data-icon="■" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('stop')">停止</button>
+        <button class="svc-action-log" data-icon="≡" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="openNginxLogs()">日志</button>
         ${ngType === 'crest' && canProxyOperate() ? `<button ${ngRowData.running && n.crest_console && ngRowData.console_configured ? '' : `disabled title="${!n.crest_console ? '请先升级目标 Agent' : !ngRowData.running ? '请先启动 Crest' : '请在反向代理设置中填写完整管理页面 URL'}"`} onclick="openCrestConsole()">打开页面</button>` : ''}
-        <button onclick="openNginx()">管理</button>
+        <button class="svc-action-edit" data-icon="⚙" onclick="openNginx()">管理</button>
         <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuick('test')">检测</button>
         <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickReload()">重载</button>
       </td></tr>`;
   }
   document.getElementById('svcTbody').innerHTML =
-    (rows + ngRowHtml) || '<tr><td colspan="11" class="empty">该机器暂无受管服务</td></tr>';
+    (rows + ngRowHtml) || `<tr><td colspan="${svcSort.reorderMode ? 10 : 11}" class="empty">该机器暂无受管服务</td></tr>`;
   updateServiceSelectionUI();
   initServiceColumns();
   applyServiceColumnWidths();
@@ -1424,6 +1649,9 @@ FAIL = 健康检查不通过
     const checkbox = [...document.querySelectorAll('#svcTbody .svc-select')].find(input => input.dataset.service === focusedSelection);
     if (checkbox) checkbox.focus({ preventScroll: true });
   }
+  renderServiceMetrics(n);
+  const trendTile = document.getElementById('serviceTrendTile');
+  if (trendTile) trendTile.outerHTML = serviceMetricTile(n);
   renderExistingService();
 }
 
@@ -1555,7 +1783,7 @@ function applyServiceColumnWidths(widths = serviceColumnWidths) {
     for (const key of ['name', 'jar', 'web_dirs', 'actions']) widths[key] += extra / 4;
   }
   let total = 0;
-  table.querySelectorAll('col[data-col]').forEach(col => { const width = widths[col.dataset.col]; col.style.width = width + 'px'; total += width; });
+  table.querySelectorAll('col[data-col]').forEach(col => { const width = col.dataset.col === 'select' && serviceView(selId).reorderMode ? 0 : widths[col.dataset.col]; col.style.width = width + 'px'; total += width; });
   table.style.width = total + 'px';
 }
 
@@ -1608,8 +1836,9 @@ function serviceColumnKey(event) {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
   event.preventDefault();
   const key = event.currentTarget.dataset.col, column = serviceColumns.find(c => c.key === key);
-  const widths = measuredServiceColumnWidths();
-  widths[key] = Math.max(column.min, Math.min(1200, widths[key] + (event.key === 'ArrowRight' ? 16 : -16)));
+  const widths = serviceColumnWidths ? {...serviceColumnWidths} : Object.fromEntries([...document.querySelectorAll('#serviceTable col[data-col]')].map(col => [col.dataset.col, parseFloat(col.style.width) || measuredServiceColumnWidths()[col.dataset.col]]));
+  const visibleWidth = document.querySelector('#serviceTable th[data-col="' + key + '"]').getBoundingClientRect().width;
+  widths[key] = Math.max(column.min, Math.min(1200, visibleWidth + (event.key === 'ArrowRight' ? 16 : -16)));
   serviceColumnWidths = widths;
   storeServiceColumnWidths(); applyServiceColumnWidths();
 }
@@ -1691,7 +1920,6 @@ function updateServiceSelectionUI() {
     const button = document.getElementById('svcSelected' + suffix);
     button.disabled = !ready || !eligible.some(s => selected.has(s.name));
     button.title = !selected.size ? '请先勾选要操作的服务。' : '对已勾选且符合当前状态的服务执行操作，包含筛选隐藏的勾选项。';
-    document.getElementById('svcAll' + suffix).disabled = !ready || !eligible.length;
   }
 }
 
@@ -1702,7 +1930,7 @@ let serviceDrag = null;
 
 function serviceView(id) {
   if (!serviceViews.has(id)) {
-    const view = { order: [], key: null, dir: 1 };
+    const view = { order: [], key: null, dir: 1, reorderMode: false };
     try {
       const saved = JSON.parse(localStorage.getItem('jp_service_view_' + encodeURIComponent(id)) || 'null');
       if (saved && typeof saved === 'object') {
@@ -1718,7 +1946,8 @@ function serviceView(id) {
 
 function saveServiceView(id) {
   try {
-    localStorage.setItem('jp_service_view_' + encodeURIComponent(id), JSON.stringify(serviceView(id)));
+    const view = serviceView(id);
+    localStorage.setItem('jp_service_view_' + encodeURIComponent(id), JSON.stringify({order:view.order,key:view.key,dir:view.dir}));
     return true;
   } catch (e) {
     toast('排序已应用，但浏览器无法保存设置；关闭页面后可能丢失。', true);
@@ -1747,6 +1976,7 @@ function setSort(key) {
   if (!selId || !serviceSortKeys.includes(key)) return;
   finishServiceDrag(false);
   const view = serviceView(selId);
+  view.reorderMode = false;
   if (view.key === key) {
     if (view.dir === 1) view.dir = -1;
     else { view.key = null; view.dir = 1; }
@@ -1767,7 +1997,11 @@ function setManualServiceOrder() {
   if (!selId) return;
   finishServiceDrag(false);
   const view = serviceView(selId);
-  view.key = null; view.dir = 1;
+  if (!view.reorderMode) {
+    view.key = null; view.dir = 1; view.reorderMode = true;
+    const search = document.getElementById('svcSearch');
+    if (search) search.value = '';
+  } else view.reorderMode = false;
   saveServiceView(selId);
   renderMain();
 }
@@ -1775,7 +2009,7 @@ function setManualServiceOrder() {
 function resetServiceOrder() {
   if (!selId) return;
   finishServiceDrag(false);
-  serviceViews.set(selId, { order: [], key: null, dir: 1 });
+  serviceViews.set(selId, { order: [], key: null, dir: 1, reorderMode: serviceView(selId).reorderMode });
   const saved = saveServiceView(selId);
   renderMain();
   if (saved) toast('已恢复按服务名排列。');
@@ -1783,7 +2017,7 @@ function resetServiceOrder() {
 
 function serviceReorderAllowed() {
   const search = document.getElementById('svcSearch');
-  return !!selId && !serviceView(selId).key && !(search && search.value.trim());
+  return !!selId && serviceView(selId).reorderMode && !serviceView(selId).key && !(search && search.value.trim());
 }
 
 function focusServiceHandle(name) {
@@ -3208,6 +3442,7 @@ function uploadClientID() {
 
 // 浏览器上传与控制端到 Agent 的分发分别显示真实进度。
 function uploadWithProgress(url, fd, label) {
+  if (/^https?:$/.test(location.protocol)) return secureUploadWithProgress(url, fd, label);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const clientID = uploadClientID();
@@ -3257,6 +3492,34 @@ function uploadWithProgress(url, fd, label) {
     xhr.onabort = () => { stopPolling(); reject(new Error('上传已取消')); };
     xhr.send(fd);
   });
+}
+
+async function secureUploadWithProgress(url, fd, label) {
+  const clientID = uploadClientID();
+  const approximateSize = [...fd.values()].reduce((sum, value) => sum + (value instanceof Blob ? value.size : new TextEncoder().encode(String(value)).length), 0);
+  let pollTimer = null;
+  const poll = async () => {
+    try {
+      const data = await api('GET', '/api/operations/mine?client_id=' + clientID);
+      const task = (data.active || []).find(item => item.client_id === clientID);
+      if (task && task.transfer_total > 0) {
+        const bytes = Math.min(task.transfer_total, task.transfer_bytes || 0);
+        progStage(`${label}：分发到 ${task.transfer_node || '目标机器'} ${Math.floor(bytes / task.transfer_total * 100)}%`, Math.min(99, Math.floor(bytes / task.transfer_total * 100)), `${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}`);
+      }
+    } catch (_) { /* 进度轮询失败不影响上传。 */ }
+  };
+  progShow(label, 0, 0, approximateSize);
+  try {
+    const response = await JarPilotCrypto.request('POST', url, {base:appBasePath,body:fd,headers:{'X-JarPilot-CSRF':csrfToken,'X-JarPilot-Client-Operation':clientID},onUploadProgress:bytes => {
+      if (approximateSize > 0 && bytes < approximateSize) progShow(label, Math.min(99, Math.floor(bytes / approximateSize * 100)), bytes, approximateSize);
+      else { progIndet(`${label}：已加密，正在上传到控制端…`); if (!pollTimer) { pollTimer = setInterval(poll, 700); poll(); } }
+    }});
+    const text = await response.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) {}
+    if (!response.ok) throw new Error((data && data.error) || 'HTTP ' + response.status);
+    return data;
+  } finally { if (pollTimer) clearInterval(pollTimer); }
 }
 
 // 操作绑定节点快照；同名服务在不同节点上互不阻塞。
@@ -3455,6 +3718,8 @@ window.addEventListener('resize', fitDrawersToViewport);
 let machineEnvState = null;
 let systemTimeState = null;
 let terminalState = null;
+function closeNodeActionsMenu() { const menu = document.getElementById('nodeActionsMenu'); if (menu) menu.open = false; }
+document.addEventListener('click', event => { const menu = document.getElementById('nodeActionsMenu'); if (menu && !menu.contains(event.target)) menu.open = false; });
 function openTerminal() {
   const node = nodes.find(item => item.id === selId);
   if (!canManage() || !node || !node.online || !node.terminal_exec) return;
@@ -3466,6 +3731,11 @@ function openTerminal() {
   document.getElementById('terminalOutput').textContent = '';
   openDrawer('terminalDrawer');
   document.getElementById('terminalCommand').focus();
+}
+function handleTerminalCommandKeydown(event) {
+  if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  executeTerminal();
 }
 async function executeTerminal() {
   const state = terminalState;
@@ -3665,6 +3935,7 @@ function closeDrawers() {
   document.getElementById('machineEnvDrawer').classList.remove('open');
   document.getElementById('systemTimeDrawer').classList.remove('open');
   document.getElementById('terminalDrawer').classList.remove('open');
+  document.getElementById('serviceMetricsDrawer').classList.remove('open');
   logSvc = null;
   logReadTicket++;
   logBusy = false;
@@ -3865,7 +4136,19 @@ async function downloadLogs() {
   } catch (e) { toast('下载失败: ' + e.message, true); }
 }
 
-function downloadTreeFile(url, filename) {
+async function downloadTreeFile(url, filename) {
+  if (/^https?:$/.test(location.protocol)) {
+    try {
+      const response = await JarPilotCrypto.request('GET', url, {base:appBasePath});
+      if (!response.ok) { const message = await response.text(); throw new Error(message || 'HTTP ' + response.status); }
+      const blob = await response.blob();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob); link.download = baseName(filename);
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    } catch (error) { toast('下载失败：' + error.message, true); }
+    return;
+  }
   const link = document.createElement('a');
   link.href = appURL(url);
   link.download = baseName(filename);
@@ -4394,7 +4677,7 @@ function renderUpd() {
     <h3 class="d-sec">服务配置
       <button style="margin-left:8px" onclick="editSpec()">编辑配置</button>
     </h3>
-    <div class="d-note">${svc.label ? esc(svc.label) + ' · ' : ''}JVM 参数、程序参数、健康检查、自启策略等在这里修改，保存后重启服务生效</div>
+    <div class="d-note">${svc.label ? esc(svc.label) + ' · ' : ''}${['nacos','redis','minio','rustfs'].includes(svc.kind) ? '健康检查、自启与重启策略等在这里修改，保存后重启服务生效' : 'JVM 参数、程序参数、健康检查、自启策略等在这里修改，保存后重启服务生效'}</div>
     <hr class="d-hr">
     ${svc.kind === 'nacos' || managedBinary ? `<h3 class="d-sec">${svc.kind === 'nacos' ? 'Nacos 安装目录' : '程序目录'}</h3>
       <div class="d-note">${svc.kind === 'nacos' ? esc(svc.jar || '') + '<br>由 Agent 直接监管 Nacos 的 Java 进程。在下方文件树编辑 conf/application.properties；修改后重启生效。完整发行包升级请部署新的独立实例并迁移配置。' : '由 Agent 直接监管前台进程。可在下方文件树查看程序配置；数据存放在独立目录。更新程序二进制请部署新的独立实例并迁移数据。'}</div>` : `<h3 class="d-sec">jar 包</h3>
@@ -4542,6 +4825,16 @@ function webTreeDirectory(state, path) {
 
 function sortedWebTreeEntries(entries) {
   return [...new Map(entries.map(entry => [entry.name, entry])).values()].sort((a, b) => Number(!!b.is_dir) - Number(!!a.is_dir) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+function removeTreeEntry(state, path, directory = false) {
+  const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+  const entries = state.dirs.get(parent);
+  if (entries) entries.entries = entries.entries.filter(file => file.name !== path);
+  if (directory) {
+    for (const expanded of state.expanded) if (expanded === path || expanded.startsWith(path + '/')) state.expanded.delete(expanded);
+    for (const key of state.dirs.keys()) if (key === path || key.startsWith(path + '/')) state.dirs.delete(key);
+  }
 }
 
 function webTreePage(directory, data, path, append) {
@@ -4965,6 +5258,7 @@ async function editSpec() {
     editingSpec = true;
     const s = specCache;
     const nacos = s.kind === 'nacos';
+    const middleware = ['nacos', 'redis', 'minio', 'rustfs'].includes(s.kind);
     const hc = s.health_check || {};
     document.getElementById('updBody').innerHTML = `
       <div class="responsive-toolbar" style="justify-content:space-between;margin-bottom:10px">
@@ -4976,14 +5270,14 @@ async function editSpec() {
       </div>
       <div class="form-grid" style="grid-template-columns:1fr;max-width:none">
         <div><label>中文名称 / 备注</label><input id="e_label" value="${esc(s.label || '')}"></div>
-        <div><label>目标机器 jar 路径${nacos ? '（Nacos 安装包固定）' : ''}</label><input id="e_jar" value="${esc(s.jar || '')}" ${nacos ? 'readonly' : ''}></div>
+        ${middleware ? '' : `<div><label>目标机器 jar 路径</label><input id="e_jar" value="${esc(s.jar || '')}"></div>
         <div><label>前端目录（可多个，分号分隔）</label><input id="e_web" value="${esc((s.web_dirs || []).join('; '))}"></div>
-        <div><label>JVM 参数${nacos ? '（Nacos 安装时生成）' : '（空格分隔）'}</label><input id="e_jvm" value="${esc((s.jvm_opts || []).join(' '))}" ${nacos ? 'readonly' : ''}></div>
-        <div><label>程序参数${nacos ? '（Nacos 安装时生成）' : '（空格分隔）'}</label><input id="e_args" value="${esc((s.args || []).join(' '))}" ${nacos ? 'readonly' : ''}></div>
-        <div><label>JDK（下拉选已上传的，或手填目录）</label>${jdkSelectHtml('e_java')}</div>
-        <div><label>工作目录${nacos ? '（Nacos 安装目录）' : '（留空用 jar 所在目录）'}</label><input id="e_workdir" value="${esc(s.workdir || '')}" ${nacos ? 'readonly' : ''}></div>
+        <div><label>JVM 参数（空格分隔）</label><input id="e_jvm" value="${esc((s.jvm_opts || []).join(' '))}"></div>
+        <div><label>程序参数（空格分隔）</label><input id="e_args" value="${esc((s.args || []).join(' '))}"></div>
+        <div><label>JDK（下拉选已上传的，或手填目录）</label>${jdkSelectHtml('e_java')}</div>`}
+        ${nacos ? '' : `<div><label>工作目录${middleware ? '' : '（留空用 jar 所在目录）'}</label><input id="e_workdir" value="${esc(s.workdir || '')}"></div>`}
         <div><label>健康检查（端口或 http URL，留空关闭）</label><input id="e_check" value="${esc(hc.target || '')}"></div>
-        <div><label>发布验收超时（秒，0=自动）</label><input type="number" id="e_deploy_timeout" min="0" max="600" value="${s.deploy_timeout_seconds || 0}"></div>
+        ${middleware ? '' : `<div><label>发布验收超时（秒，0=自动）</label><input type="number" id="e_deploy_timeout" min="0" max="600" value="${s.deploy_timeout_seconds || 0}"></div>`}
         <div><label>健康连续失败 N 次自动重启服务（0=关闭）</label>
           <input type="number" id="e_hfails" min="0" value="${hc.restart_after_fails || 0}"></div>
         <div><label>自动启动顺序（数字小先启动，默认 0）</label><input type="number" id="e_order" value="${s.start_order || 0}"></div>
@@ -5001,24 +5295,25 @@ async function editSpec() {
           <label for="e_restart" title="连续失败达到该次数后放弃；稳定运行 5 分钟后计数清零">次后放弃（0=不限）</label>
         </div>
       </div>
-      <div class="d-note">保存后新配置在下次启动/重启服务时生效（右上角"重启服务"按钮）。环境变量等高级项可在目标机器 services 目录的 yaml 中修改。</div>`;
-    document.getElementById('e_java').value = s.java_home || '';
+      <div class="d-note">保存后新配置在下次启动/重启服务时生效（右上角"重启服务"按钮）。${middleware ? '安装路径、启动命令、Nacos 的 JDK/JVM 参数及环境变量在目标机器 services 目录的 yaml 中修改。' : '环境变量等高级项可在目标机器 services 目录的 yaml 中修改。'}</div>`;
+    if (!middleware) document.getElementById('e_java').value = s.java_home || '';
   } catch (e) { toast('读取配置失败: ' + e.message, true); }
 }
 
 async function saveSpec() {
   const s = JSON.parse(JSON.stringify(specCache));
   s.label = v('e_label') || undefined;
-  const jar = v('e_jar');
-  if (!jar && !(s.exec && s.exec.length)) { toast('jar 路径不能为空', true); return; }
-  if (s.kind !== 'nacos') s.jar = jar;
-  s.web_dirs = v('e_web') ? v('e_web').split(/[;\n]+/).map(x => x.trim()).filter(Boolean) : undefined;
-  pruneWebDirNotes(s);
-  if (s.kind !== 'nacos') {
+  const middleware = ['nacos', 'redis', 'minio', 'rustfs'].includes(s.kind);
+  if (!middleware) {
+    const jar = v('e_jar');
+    if (!jar && !(s.exec && s.exec.length)) { toast('jar 路径不能为空', true); return; }
+    s.jar = jar;
+    s.web_dirs = v('e_web') ? v('e_web').split(/[;\n]+/).map(x => x.trim()).filter(Boolean) : undefined;
+    pruneWebDirNotes(s);
     s.jvm_opts = v('e_jvm') ? v('e_jvm').split(/\s+/) : undefined;
     s.args = v('e_args') ? v('e_args').split(/\s+/) : undefined;
+    s.java_home = v('e_java') || undefined;
   }
-  s.java_home = v('e_java') || undefined;
   if (s.kind !== 'nacos') s.workdir = v('e_workdir') || undefined;
   s.auto_start = document.getElementById('e_auto').checked;
   s.start_order = parseInt(v('e_order'), 10) || 0;
@@ -5028,7 +5323,7 @@ async function saveSpec() {
   if (s.depends_on.length && !(nodes.find(x => x.id === selId) || {}).start_dependencies) { toast('启动依赖需要先升级目标 Agent', true); return; }
   s.start_delay_seconds = parseInt(v('e_sdelay'), 10) || 0;
   if (!s.start_delay_seconds) delete s.start_delay_seconds;
-  s.deploy_timeout_seconds = retriesVal0('e_deploy_timeout') || undefined;
+  if (!middleware) s.deploy_timeout_seconds = retriesVal0('e_deploy_timeout') || undefined;
   const daily = v('e_daily');
   if (daily && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(daily)) { toast('每日定时重启格式应为 HH:MM，如 03:30', true); return; }
   s.daily_restart = daily || undefined;
@@ -5172,7 +5467,15 @@ async function delCfg(name, scope, web) {
   try {
     await api('POST', `${target.base}/files/delete`, { path: name, scope: target.scope });
     toast(`已删除 ${name}`);
-    if (cfgTargetIsCurrent(target)) loadUpdData();
+    if (!cfgTargetIsCurrent(target)) return;
+    if (web) {
+      removeTreeEntry(webTreeState(web), name);
+      renderWebFileTree(web);
+    } else {
+      const treeTarget = currentServiceFileTarget();
+      removeTreeEntry(serviceFileTreeState(treeTarget), name);
+      renderServiceFileTree(treeTarget);
+    }
   } catch (e) { toast('删除失败: ' + e.message, true); }
 }
 
@@ -5216,6 +5519,7 @@ async function refreshSelectedMachine() {
 
 function fmtGB(n) {
   if (!n) return '-';
+  if (n >= 1099511627776) return (n / 1099511627776).toFixed(1) + ' TB';
   if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
   return (n / 1048576).toFixed(0) + ' MB';
 }
@@ -5258,10 +5562,139 @@ function initSiBar() {
 // 阈值语义色：≥90% 红、≥75% 琥珀、其余主题蓝；数字常显，颜色只是辅助通道
 function meterColor(p) { return p >= 90 ? 'var(--bad)' : p >= 75 ? 'var(--warn)' : 'var(--accent)'; }
 
-function siTile(label, valueHtml, pct) {
+function siTile(label, valueHtml, pct, extraClass = '') {
   const meter = pct == null ? '' :
     `<div class="sit-m"><span style="width:${Math.min(100, Math.max(0, pct)).toFixed(0)}%;background:${meterColor(pct)}"></span></div>`;
-  return `<div class="sit"><div class="sit-l">${label}</div><div class="sit-v">${valueHtml}</div>${meter}</div>`;
+  return `<div class="sit ${extraClass}"><div class="sit-l">${label}</div><div class="sit-v">${valueHtml}</div>${meter}</div>`;
+}
+
+function cpuCoreBars(info) {
+  const cores = Array.isArray(info.cpu_cores) ? info.cpu_cores : [];
+  if (!cores.length) return '<span class="cpu-core-note">每核数据不可用</span>';
+  const width = Math.max(120, cores.length * 3), step = width / cores.length, barWidth = Math.max(.7, step - .8);
+  const bars = cores.map((value, index) => {
+    const percent = Math.max(0, Math.min(100, Number(value) || 0));
+    const height = Math.max(1, percent / 100 * 37);
+    return `<rect x="${(index * step).toFixed(2)}" y="${(39-height).toFixed(2)}" width="${barWidth.toFixed(2)}" height="${height.toFixed(2)}" rx=".5" fill="${meterColor(percent)}"><title>核心 ${index}: ${percent.toFixed(1)}%</title></rect>`;
+  }).join('');
+  return `<svg class="cpu-core-chart" viewBox="0 0 ${width} 40" preserveAspectRatio="none" role="img" aria-label="${cores.length} 个逻辑核心的 CPU 使用率柱图">${bars}</svg>`;
+}
+
+function memoryMiniView(info) {
+  if (!info.mem_total) return '<b>内存容量不可用</b>';
+  const used = Math.max(0, Math.min(info.mem_total, info.mem_used || 0));
+  const percent = used / info.mem_total * 100;
+  return `<b>${percent.toFixed(1)}%</b><div class="memory-inline"><div class="memory-ring" style="--memory-used:${percent.toFixed(1)}%" role="img" aria-label="内存已使用 ${percent.toFixed(1)}%"><span></span></div><div class="memory-amounts"><span>已用：${fmtGB(used)}</span><span>总计：${fmtGB(info.mem_total)}</span></div></div>`;
+}
+
+function physicalDisksInline(info) {
+  const disks = Array.isArray(info.physical_disks) ? info.physical_disks.filter(item => item && item.size > 0) : [];
+  if (!disks.length) return '<span class="cpu-core-note">物理磁盘数据不可用</span>';
+  const maxSize = Math.max(...disks.map(item => item.size));
+  return `<div class="physical-disks-inline" title="横条比较物理磁盘容量，不表示空间使用率"><div class="physical-disk-items">${disks.map(item =>
+    `<div class="physical-disk-row"><div class="physical-disk-row-head"><strong title="${esc(item.name)}">${esc(item.name)}</strong><span>${fmtGB(item.size)}</span></div><div class="physical-disk-track"><span style="width:${(item.size/maxSize*100).toFixed(1)}%"></span></div></div>`).join('')}</div></div>`;
+}
+
+function systemInfoTile(info) {
+  const name = info.os_name || ({windows:'Windows',linux:'Linux',darwin:'macOS'}[info.os] || info.os || '系统信息');
+  const version = info.os_version ? '版本 ' + info.os_version : '';
+  const bits = info.os_bits ? info.os_bits + ' 位' : '';
+  const detail = [version, bits].filter(Boolean).join(' · ');
+  const kernel = info.kernel_version ? '内核 ' + info.kernel_version : '';
+  const title = [name, detail, kernel].filter(Boolean).join(' · ');
+  return `<div class="system-card" title="${esc(title)}"><span class="system-name">${esc(name)}</span>${detail ? `<span class="system-detail">${esc(detail)}</span>` : ''}${kernel ? `<span class="system-detail">${esc(kernel)}</span>` : ''}<span class="system-uptime">运行 ${esc(fmtUpDays(info.uptime_sec))}</span></div>`;
+}
+
+const serviceMetricHistory = new Map();
+const machineMetricHistory = new Map();
+function rememberMachineMetrics(nodeID, info) {
+  if (!nodeID) return;
+  let samples = machineMetricHistory.get(nodeID);
+  if (!samples) { samples = []; machineMetricHistory.set(nodeID, samples); }
+  samples.push({
+    diskRead: info.disk_io?.sampled ? info.disk_io.read_bps : null,
+    diskWrite: info.disk_io?.sampled ? info.disk_io.write_bps : null,
+    netReceive: info.network_io?.sampled ? info.network_io.receive_bps : null,
+    netSend: info.network_io?.sampled ? info.network_io.send_bps : null
+  });
+  if (samples.length > 20) samples.shift();
+  if (machineMetricHistory.size > 100) machineMetricHistory.delete(machineMetricHistory.keys().next().value);
+}
+
+function metricPairSpark(points, first, second, secondColor, label) {
+  const values = (points || []).filter(point => Number.isFinite(point[first]) && Number.isFinite(point[second]));
+  if (values.length < 2) return '<span class="metric-mini-placeholder">积累趋势中…</span>';
+  const max = Math.max(1, ...values.flatMap(point => [point[first], point[second]]));
+  const line = field => values.map((point, index) => `${(index * 90 / (values.length - 1)).toFixed(1)},${(19 - Math.max(0, point[field]) / max * 17).toFixed(1)}`).join(' ');
+  return `<svg class="metric-mini-chart" viewBox="0 0 92 21" preserveAspectRatio="none" role="img" aria-label="${label}最近采样趋势"><polyline points="${line(first)}" fill="none" stroke="var(--accent)" stroke-width="1.7" stroke-linejoin="round"/><polyline points="${line(second)}" fill="none" stroke="${secondColor}" stroke-width="1.7" stroke-linejoin="round"/></svg>`;
+}
+function rememberServiceMetrics(nodeList) {
+  for (const node of nodeList || []) {
+    if (!node.online) continue;
+    const stamp = node.last_seen || Date.now();
+    for (const service of node.services || []) {
+      if (!service.pid) continue;
+      const key = node.id + '\u0000' + service.name;
+      let history = serviceMetricHistory.get(key);
+      if (!history || history.pid !== service.pid) history = {pid:service.pid, stamp:null, points:[]};
+      if (history.stamp !== stamp) {
+        history.stamp = stamp;
+        history.points.push({cpu:Number.isFinite(service.cpu_percent) ? service.cpu_percent : null, mem:service.mem_rss || 0});
+        if (history.points.length > 20) history.points.shift();
+      }
+      serviceMetricHistory.set(key, history);
+    }
+  }
+}
+
+function metricSpark(points, field, color) {
+  const values = points.map(point => point[field]).filter(value => Number.isFinite(value));
+  if (values.length < 2) return '';
+  const min = field === 'cpu' ? 0 : Math.min(...values), max = Math.max(...values, min + 1);
+  const data = values.map((value, index) => `${(index * 58 / Math.max(1, values.length - 1)).toFixed(1)},${(16 - (value - min) / (max - min) * 14).toFixed(1)}`).join(' ');
+  return `<svg class="metric-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${data}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+function renderServiceMetrics(node) {
+  const box = document.getElementById('serviceMetricList');
+  if (!box) return;
+  if (!node.online) { box.textContent = '节点离线'; return; }
+  const running = (node.services || []).filter(service => service.pid).sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0) || (b.mem_rss || 0) - (a.mem_rss || 0));
+  if (!running.length) { box.textContent = '暂无运行中的受管服务'; return; }
+  box.innerHTML = '<div class="service-metric-line metric-header"><span>服务</span><span>CPU</span><span>常驻内存</span></div>' + running.map(service => {
+    const history = serviceMetricHistory.get(node.id + '\u0000' + service.name)?.points || [];
+    const cpu = Number.isFinite(service.cpu_percent) ? service.cpu_percent.toFixed(1) + '%' : '采样中';
+    return `<div class="service-metric-line"><span class="metric-name" title="${esc(service.name)}">${esc(service.label || service.name)}</span><span class="metric-value" title="CPU 占用：按单个核心计算，可能超过 100%"><span class="metric-number">${cpu}</span>${metricSpark(history, 'cpu', 'var(--accent)')}</span><span class="metric-value"><span class="metric-number">${fmtGB(service.mem_rss)}</span>${metricSpark(history, 'mem', 'var(--ok)')}</span></div>`;
+  }).join('');
+}
+
+function serviceMetricTile(node) {
+  const running = (node?.services || []).filter(service => service.pid);
+  const top = running.slice().sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0))[0];
+  const note = top ? `<span class="lbl" title="CPU 最高的服务：${esc(top.name)}">最高 CPU ${Number.isFinite(top.cpu_percent) ? top.cpu_percent.toFixed(1) + '%' : '采样中'} · 内存 ${fmtGB(top.mem_rss)}</span>` : '';
+  const samples = top ? serviceMetricHistory.get(node.id + '\u0000' + top.name)?.points || [] : [];
+  const chart = metricSpark(samples, 'cpu', 'var(--accent)') || '<span class="metric-mini-placeholder">积累趋势中…</span>';
+  return `<div id="serviceTrendTile" class="sit sit-extra"><div class="sit-l">受管服务</div><div class="sit-v"><button class="metric-count-link" type="button" onclick="openServiceMetrics()" title="查看受管服务 CPU / 内存趋势">${running.length} 个运行中</button><br>${note}<span class="metric-tile-footer">${chart}</span></div></div>`;
+}
+
+function openServiceMetrics() {
+  const node = nodes.find(item => item.id === selId);
+  if (!node) return;
+  document.getElementById('serviceMetricsTitle').textContent = '受管服务 CPU / 内存趋势 · ' + (node.label || node.name);
+  openDrawer('serviceMetricsDrawer');
+  renderServiceMetrics(node);
+}
+
+function machineIOTiles(info, nodeID) {
+  const unavailable = !info ? '节点离线' : info.error ? '采集失败' : '不可用';
+  const io = info?.disk_io, net = info?.network_io;
+  const samples = machineMetricHistory.get(nodeID) || [];
+  const pressure = io?.pressure_some >= 0 ? ` · 压力 ${io.pressure_some.toFixed(1)}%` : '';
+  const diskValue = !io ? `<b>${unavailable}</b>` : !io.device ? `<b>读写不可用</b><br><span class="lbl">I/O 压力 ${io.pressure_some.toFixed(1)}%</span>` : !io.sampled ? '<b>采样中…</b>' :
+    `<span class="metric-main"><b style="color:var(--accent)">读 ${fmtSize(io.read_bps)}/s</b><br><b style="color:var(--warn)">写 ${fmtSize(io.write_bps)}/s</b><br><span class="lbl">延迟 ${io.operations_ps > 0 ? io.latency_ms.toFixed(1) + ' ms' : '—'}${pressure}</span></span><span class="metric-tile-footer">${metricPairSpark(samples, 'diskRead', 'diskWrite', 'var(--warn)', '磁盘读写')}</span>`;
+  const netValue = !net ? `<b>${unavailable}</b>` : !net.sampled ? '<b>采样中…</b>' :
+    `<span class="metric-main"><b style="color:var(--accent)">↓ ${fmtSize(net.receive_bps)}/s</b><br><b style="color:var(--ok)">↑ ${fmtSize(net.send_bps)}/s</b><br><span class="lbl" title="网卡累计计数">错误 ${net.receive_errors + net.send_errors}${net.drops_available ? ' · 丢弃 ' + (net.receive_drops + net.send_drops) : ''}</span></span><span class="metric-tile-footer">${metricPairSpark(samples, 'netReceive', 'netSend', 'var(--ok)', '网络收发')}</span>`;
+  return siTile('磁盘 I/O', diskValue, null, 'sit-extra') + siTile('网络', netValue, null, 'sit-extra');
 }
 
 async function pollSysInfo() {
@@ -5275,14 +5708,14 @@ async function pollSysInfo() {
   try {
     const d = await api('GET', `/api/nodes/${encodeURIComponent(nodeId)}/sysinfo`);
     if (ticket !== siRequest || selId !== nodeId || box !== document.getElementById('siData')) return;
-    const mp = d.mem_total ? d.mem_used / d.mem_total * 100 : null;
-    const dp = d.disk_total ? d.disk_used / d.disk_total * 100 : null;
     const cpuOk = d.cpu_percent != null && d.cpu_percent >= 0;
+    rememberMachineMetrics(nodeId, d);
     box.innerHTML =
-      siTile('CPU', `<b>${cpuOk ? d.cpu_percent.toFixed(1) + '%' : '-'}</b> <span class="lbl">${d.num_cpu} 核</span>`, cpuOk ? d.cpu_percent : null) +
-      siTile('内存', mp != null ? `<b>${mp.toFixed(1)}%</b> <span class="lbl">${fmtGB(d.mem_used)} / ${fmtGB(d.mem_total)}</span>` : '<b>-</b>', mp) +
-      siTile('磁盘', dp != null ? `<b>${dp.toFixed(1)}%</b> <span class="lbl">${fmtGB(d.disk_used)} / ${fmtGB(d.disk_total)}</span>` : '<b>-</b>', dp) +
-      siTile('系统已运行', `<b>${fmtUpDays(d.uptime_sec)}</b>`, null);
+      siTile('CPU', `<span class="cpu-summary"><b>${cpuOk ? d.cpu_percent.toFixed(1) + '%' : '-'}</b><span class="lbl">${d.num_cpu} 核</span></span>${cpuCoreBars(d)}`, null) +
+      siTile('内存', memoryMiniView(d), null) +
+      siTile('物理磁盘', physicalDisksInline(d), null) +
+      machineIOTiles(d, nodeId) + serviceMetricTile(n) +
+      siTile('系统信息', systemInfoTile(d), null);
   } catch (e) {
     if (ticket === siRequest && selId === nodeId && box === document.getElementById('siData'))
       box.innerHTML = '<span class="lbl">机器信息采集失败: ' + esc(e.message) + '</span>';
@@ -5335,6 +5768,17 @@ function restoreServerUpgradeWatch() {
 }
 
 function serverUpgradeUpload(file) {
+  if (/^https?:$/.test(location.protocol)) return (async () => {
+    const body = new FormData(); body.append('file', file);
+    const response = await JarPilotCrypto.request('POST', '/api/server/upgrade', {base:appBasePath,body,headers:{'X-JarPilot-CSRF':csrfToken},onUploadProgress:bytes => {
+      svUpgrade.message = bytes >= file.size ? '文件已上传，控制端正在校验并准备升级…' : '正在上传控制端文件：' + Math.min(99, Math.floor(bytes / Math.max(1,file.size) * 100)) + '%';
+      renderServerUpgrade();
+    }});
+    const text = await response.text();
+    let data; try { data = JSON.parse(text); } catch (_) {}
+    if (response.status === 202 && data && data.result === 'updating' && data.upgrade_id) return data;
+    throw new Error((data && data.error) || '控制端升级响应无效：HTTP ' + response.status);
+  })();
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', appURL('/api/server/upgrade'));
@@ -5399,7 +5843,9 @@ async function serverUpgradeStatus(timeout) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const response = await fetch(appURL('/api/server/upgrade/status'), { signal: controller.signal, cache: 'no-store' });
+    const response = /^https?:$/.test(location.protocol)
+      ? await JarPilotCrypto.request('GET', '/api/server/upgrade/status', {base:appBasePath,signal:controller.signal})
+      : await fetch(appURL('/api/server/upgrade/status'), { signal: controller.signal, cache: 'no-store' });
     const text = await response.text();
     let data;
     try { data = JSON.parse(text); } catch (e) {}
@@ -5500,14 +5946,12 @@ async function loadServerInfo() {
     svUpgradeInfo = d.upgrade || { supported: false, reason: '当前控制端版本未提供线上升级能力', busy: false };
     renderServerUpgrade();
     if (svUpgradeRoleReady && myRole === 'admin' && svUpgradeInfo.busy && !svUpgrade.busy && svUpgrade.phase === 'idle') startServerUpgradeWatch('');
-    const mp = s.mem_total ? s.mem_used / s.mem_total * 100 : null;
-    const dp = s.disk_total ? s.disk_used / s.disk_total * 100 : null;
     const cpuOk = s.cpu_percent != null && s.cpu_percent >= 0;
     box.innerHTML =
-      siTile('CPU', `<b>${cpuOk ? s.cpu_percent.toFixed(1) + '%' : '-'}</b> <span class="lbl">${s.num_cpu} 核</span>`, cpuOk ? s.cpu_percent : null) +
-      siTile('内存', mp != null ? `<b>${mp.toFixed(1)}%</b> <span class="lbl">${fmtGB(s.mem_used)} / ${fmtGB(s.mem_total)}</span>` : '<b>-</b>', mp) +
-      siTile('磁盘', dp != null ? `<b>${dp.toFixed(1)}%</b> <span class="lbl">${fmtGB(s.disk_used)} / ${fmtGB(s.disk_total)}</span>` : '<b>-</b>', dp) +
-      siTile('系统已运行', `<b>${fmtUpDays(s.uptime_sec)}</b>`, null);
+      siTile('CPU', `<span class="cpu-summary"><b>${cpuOk ? s.cpu_percent.toFixed(1) + '%' : '-'}</b><span class="lbl">${s.num_cpu} 核</span></span>${cpuCoreBars(s)}`, null) +
+      siTile('内存', memoryMiniView(s), null) +
+      siTile('物理磁盘', physicalDisksInline(s), null) +
+      siTile('系统信息', systemInfoTile(s), null);
     const meta = document.getElementById('svMeta');
     if (meta) {
       meta.innerHTML = `<div class="d-note" style="margin:2px 0 0 2px">
@@ -5545,7 +5989,7 @@ function toggleDial() {
 // 输入框只在卡片首次挂载时创建；刷新地址列表不会打断输入、选区或中文输入法。
 function drawDial(w) {
   if (!w.querySelector('#dialCard')) {
-    w.innerHTML = `<div class="card" id="dialCard">
+    w.innerHTML = `<div class="card home-section-card" id="dialCard">
       <h2 style="cursor:pointer" onclick="toggleDial()">
         主动连接节点 <span id="dialArrow"></span>
         <span id="dialCount" style="font-weight:400;color:var(--muted);font-size:12px"></span></h2>
@@ -5554,7 +5998,7 @@ function drawDial(w) {
           <input id="dialEp" placeholder="IP:端口[/路径]，或 via://跳板ID/目标IP:端口[/路径]" oninput="rememberDialDraft()" style="width:360px;padding:6px 8px;border:1px solid var(--border);border-radius:6px">
           <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap"><input id="dialUseTLS" type="checkbox" onchange="dialUseTLS=this.checked;syncDialCertInput()" ${dialUseTLS ? 'checked' : ''}>TLS 证书连接</label>
           <label id="dialCertWrap" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">Agent CRT <input id="dialCertFile" type="file" accept=".crt,.pem,.cer" style="max-width:200px"></label>
-          <button id="dialAdd" class="primary" onclick="addDial()">添加拨号</button>
+          <button id="dialAdd" class="primary" data-icon="＋" onclick="addDial()">添加拨号</button>
         </div>
         <div class="d-note">无路径的 IP:端口使用原始 TCP（Agent control_listen）；带路径的地址改用 WebSocket，如 192.168.1.186:7777/jarpilot，Agent 需配置 control_ws_listen，代理转发到其 /ws/control。TLS 可上传 Agent CRT 或使用受信任证书。跳板地址示例 via://跳板ID/172.16.12.22:7777/jarpilot，relay_allow 只需允许目标 IP:端口。${myRole === 'admin' ? '原始 TCP 的旧 Agent 才能切换旧握手协议。' : ''}</div>
         <input id="dialCertUpdateFile" type="file" accept=".crt,.pem,.cer" style="position:absolute;width:1px;height:1px;opacity:0;clip-path:inset(50%)" onchange="updateDialCertificate(this.files[0])">
@@ -5568,12 +6012,33 @@ function drawDial(w) {
   w.querySelector('#dialBody').hidden = !dialOpen;
   w.querySelector('#dialAdd').disabled = dialAdding;
   syncDialCertInput();
+  const rowSignature = JSON.stringify([dialEndpoints, dialRebootAllowed, dialTLSCertificates, dialDefaultTLS, myRole]);
+  const rowContainer = w.querySelector('#dialRows');
+  if (rowContainer.dataset.renderSignature === rowSignature) return;
   const rows = dialEndpoints.map(e => {
     const encrypted = dialDefaultTLS || e.replace(/^legacy:\/\//, '').startsWith('tls://') || e.replace(/^legacy:\/\//, '').startsWith('wss://');
     return `<tr><td class="jar">${esc(e)}${encrypted ? ' <span class="tag">TLS</span>' : ''}${dialTLSCertificates[e] ? ' <span class="tag running">CRT 已上传</span>' : ''}${e.startsWith('legacy://') ? ' <span class="tag FAIL">旧协议</span>' : ''}</td>
-    <td><label style="display:inline-flex;align-items:center;gap:4px;margin-right:8px;white-space:nowrap" title="仅超级管理员或管理员可重启这条拨号连接的机器"><input type="checkbox" ${dialRebootAllowed[e] ? 'checked' : ''} ${canManage() ? `onchange="setDialRebootAllowed(this, ${esc(JSON.stringify(e))})"` : 'disabled'}>可重启机器</label>${encrypted ? `<label class="dial-cert-label" for="dialCertUpdateFile" onclick="dialCertTarget=${esc(JSON.stringify(e))}">更新证书</label>` : ''}${myRole === 'admin' && !dialHasPath(e) ? `<button onclick="toggleLegacyDial(${esc(JSON.stringify(e))})">${e.startsWith('legacy://') ? '切回 HMAC' : '连接旧 Agent'}</button>` : ''}${canOperate() ? `<button class="danger" onclick="removeDial(${esc(JSON.stringify(e))})">移除</button>` : ''}</td></tr>`;
+    <td><div class="dial-row-actions"><button data-icon="↻" type="button" onclick="reconnectDial(${esc(JSON.stringify(e))})">刷新连接</button><select class="dial-more-select" data-endpoint="${esc(e)}" aria-label="${esc(e)} 更多操作" onchange="dialMoreChanged(this)">
+      <option value="">更多</option>
+      ${canManage() ? `<option value="reboot">${dialRebootAllowed[e] ? '禁止重启机器' : '允许重启机器'}</option>` : ''}
+      ${encrypted ? '<option value="cert">更新证书</option>' : ''}
+      ${myRole === 'admin' && !dialHasPath(e) ? `<option value="legacy">${e.startsWith('legacy://') ? '切回 HMAC' : '连接旧 Agent'}</option>` : ''}
+      ${canOperate() ? '<option value="remove">移除拨号</option>' : ''}
+    </select></div></td></tr>`;
   }).join('');
-  w.querySelector('#dialRows').innerHTML = rows ? `<table style="margin-top:8px"><thead><tr><th>拨号地址</th><th>迁移 / 操作</th></tr></thead><tbody>${rows}</tbody></table>` : '';
+  rowContainer.innerHTML = rows ? `<table style="margin-top:8px"><thead><tr><th>拨号地址</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : '';
+  rowContainer.dataset.renderSignature = rowSignature;
+}
+
+function dialMoreChanged(select) {
+  const action = select.value, endpoint = select.dataset.endpoint;
+  select.value = '';
+  if (action === 'reboot') setDialRebootAllowed(endpoint, !dialRebootAllowed[endpoint]);
+  else if (action === 'cert') {
+    dialCertTarget = endpoint;
+    document.getElementById('dialCertUpdateFile')?.click();
+  } else if (action === 'legacy') toggleLegacyDial(endpoint);
+  else if (action === 'remove') removeDial(endpoint);
 }
 
 function syncDialCertInput() {
@@ -5658,6 +6123,14 @@ async function removeDial(ep) {
   } catch (e) { toast(e.message, true); }
 }
 
+async function reconnectDial(ep) {
+  try {
+    await api('POST', '/api/dial/reconnect', {endpoint: ep});
+    toast('正在重新连接 ' + ep);
+    renderDial();
+  } catch (e) { toast('刷新连接失败：' + e.message, true); }
+}
+
 async function toggleLegacyDial(ep) {
   const legacy = ep.startsWith('legacy://');
   if (!legacy && !confirm('仅为升级旧 Agent 临时启用旧协议。旧协议会发送原始 Token，确认该链路位于可信内网后继续？')) return;
@@ -5668,10 +6141,8 @@ async function toggleLegacyDial(ep) {
   } catch (e) { toast(e.message, true); }
 }
 
-async function setDialRebootAllowed(input, endpoint) {
+async function setDialRebootAllowed(endpoint, allowed) {
   if (!canManage()) return;
-  const allowed = input.checked;
-  input.disabled = true;
   try {
     await api('POST', '/api/dial/reboot', {endpoint, allowed});
     if (allowed) dialRebootAllowed[endpoint] = true;
@@ -5679,7 +6150,7 @@ async function setDialRebootAllowed(input, endpoint) {
     toast(allowed ? '已允许该拨号机器重启' : '已禁止该拨号机器发起新重启；已有计划仍可取消');
     renderDial();
     refresh();
-  } catch (e) { input.checked = !allowed; input.disabled = false; toast(e.message, true); }
+  } catch (e) { toast(e.message, true); }
 }
 
 // ---- 批量升级 Agent（主页，版本与控制端不一致的在线节点）----
@@ -5690,48 +6161,67 @@ let batchUpOpen = false;
 function renderBatchUp() {
   const w = document.getElementById('batchUpWrap');
   if (!w) return;
-  if (!canManage()) { w.innerHTML = ''; return; }
+  if (!canManage()) { w.innerHTML = ''; delete w.dataset.batchSignature; return; }
   const online = nodes.filter(n => n.online);
   const misCount = svVersion ? online.filter(n => n.version !== svVersion).length : 0;
+  const signature = JSON.stringify([batchUpOpen, svVersion, online.map(n => [n.id, n.name, n.label, n.os, n.arch, n.version, n.preserve_upgrade])]);
+  if (w.dataset.batchSignature === signature) return;
+  const scrollPositions = new Map([...w.querySelectorAll('.batch-node-list')].map(list => [list.dataset.plat, list.scrollTop]));
+  const focusedID = w.contains(document.activeElement) && document.activeElement.matches('.bu') ? document.activeElement.value : '';
   const saved = [...w.querySelectorAll('.bu:checked')].map(x => x.value);
   const head = `<h2 style="cursor:pointer" onclick="batchUpOpen=!batchUpOpen;renderBatchUp()">
       批量升级 Agent <span id="buArrow">${batchUpOpen ? '▾' : '▸'}</span>
       <span style="font-weight:400;color:var(--muted);font-size:12px">
         控制端 ${esc(svVersion || '?')} · 在线 ${online.length} 台${misCount ? ` · <span style="color:var(--warn)">${misCount} 台版本不一致</span>` : ''}
       </span></h2>`;
-  if (!batchUpOpen) { w.innerHTML = `<div class="card">${head}</div>`; return; }
-  if (!online.length) { w.innerHTML = `<div class="card">${head}<div class="d-note">没有在线机器</div></div>`; return; }
+  if (!batchUpOpen) { w.innerHTML = `<div class="card home-section-card">${head}</div>`; w.dataset.batchSignature = signature; return; }
+  if (!online.length) { w.innerHTML = `<div class="card home-section-card">${head}<div class="d-note">没有在线机器</div></div>`; w.dataset.batchSignature = signature; return; }
   // 按平台分组（同一次上传只能推一个平台的二进制）
   const groups = {};
   online.forEach(n => { const k = `${n.os}/${n.arch}`; (groups[k] = groups[k] || []).push(n); });
   const groupHtml = Object.keys(groups).sort().map(plat => `
-    <div style="margin:8px 0">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:4px">
-        ${esc(plat)}
-        <a href="javascript:;" onclick="buSelectPlat('${esc(plat)}',true)" style="margin-left:8px">全选</a>
-        <a href="javascript:;" onclick="buSelectPlat('${esc(plat)}',false)" style="margin-left:6px">清空</a>
+    <section class="batch-platform">
+      <div class="batch-platform-head"><strong>${esc(plat)}</strong><span class="batch-count">${groups[plat].length} 台</span>
+        <span class="batch-platform-actions"><button type="button" onclick="buSelectPlat('${esc(plat)}',true)">全选</button><button type="button" onclick="buSelectPlat('${esc(plat)}',false)">清空</button></span>
       </div>
-      <div style="display:flex;flex-wrap:wrap;gap:6px 16px">
-        ${groups[plat].map(n => {
-          const mism = svVersion && n.version !== svVersion;
-          return `<label style="font-size:12.5px;cursor:pointer">
-            <input type="checkbox" class="bu" data-plat="${esc(plat)}" value="${esc(n.id)}" ${n.preserve_upgrade ? (saved.includes(n.id) ? 'checked' : '') : 'disabled'}>
-            ${esc(n.label || n.name)}
-            <span style="color:${mism ? 'var(--warn)' : 'var(--muted)'}">（${esc(n.version)}${mism ? ' ⚠' : ''}${n.preserve_upgrade ? '' : '；首次迁移需安排维护'}）</span></label>`;
-        }).join('')}
-      </div>
-    </div>`).join('');
-  w.innerHTML = `<div class="card">${head}
-    ${groupHtml}
-    <div style="margin-top:8px">
-      <button class="primary" onclick="pickBatchUp()">选择新版 agent 文件，升级勾选的机器</button>
-      <span class="d-note" style="display:inline;margin-left:8px">勾选的机器必须是同一平台；含跳板时先升级下级，待其重新上线再升级跳板；⚠ 为与控制端版本不一致的机器</span>
+      <div class="batch-node-list" data-plat="${esc(plat)}"><table><thead><tr><th class="batch-select-col"></th><th>机器</th><th class="batch-version-col">Agent 版本</th></tr></thead><tbody>${groups[plat].map(n => {
+        const mism = svVersion && n.version !== svVersion;
+        return `<tr class="batch-node-card" title="${esc(n.label || n.name)} · ${esc(n.id)}${n.preserve_upgrade ? '' : ' · 首次迁移需安排维护'}">
+          <td class="batch-select-col"><input type="checkbox" class="bu" aria-label="选择 ${esc(n.label || n.name)}" data-plat="${esc(plat)}" value="${esc(n.id)}" onchange="batchUpNodeChanged(this)" ${n.preserve_upgrade ? (saved.includes(n.id) ? 'checked' : '') : 'disabled'}></td>
+          <td><span class="batch-node-name" title="${esc(n.label || n.name)}">${esc(n.label || n.name)}</span></td>
+          <td><span class="batch-node-version${mism ? ' mismatch' : ''}" title="Agent ${esc(n.version)}${mism ? ' · 与控制端版本不同' : ''}">${esc(n.version)}${mism ? ' ⚠' : ''}</span></td>
+        </tr>`;
+      }).join('')}</tbody></table></div>
+    </section>`).join('');
+  w.innerHTML = `<div class="card home-section-card">${head}
+    <div class="batch-platform-grid">${groupHtml}</div>
+    <div class="batch-up-footer">
+      <span id="batchSelectedCount" class="batch-selected-count">已选 0 台</span>
+      <button class="primary" data-icon="⇧" onclick="pickBatchUp()">选择 Agent 文件并升级</button>
+      <span class="d-note">一次只选同一平台；有跳板时先升级下级，待其上线后再升级跳板。</span>
     </div>
   </div>`;
+  w.dataset.batchSignature = signature;
+  updateBatchUpSelection();
+  if (focusedID) [...w.querySelectorAll('.bu')].find(box => box.value === focusedID)?.focus({preventScroll:true});
+  w.querySelectorAll('.batch-node-list').forEach(list => { list.scrollTop = scrollPositions.get(list.dataset.plat) || 0; });
+}
+
+function batchUpNodeChanged(input) {
+  if (input.checked) document.querySelectorAll('#batchUpWrap .bu').forEach(box => { if (box.dataset.plat !== input.dataset.plat) box.checked = false; });
+  updateBatchUpSelection();
+}
+
+function updateBatchUpSelection() {
+  const count = document.getElementById('batchSelectedCount');
+  const selected = [...document.querySelectorAll('#batchUpWrap .bu:checked')];
+  if (count) count.textContent = '已选 ' + selected.length + ' 台' + (selected.length ? ' · ' + selected[0].dataset.plat : '');
 }
 
 function buSelectPlat(plat, on) {
+  if (on) document.querySelectorAll('#batchUpWrap .bu').forEach(box => { if (box.dataset.plat !== plat) box.checked = false; });
   document.querySelectorAll(`.bu[data-plat="${plat}"]`).forEach(cb => { if (!cb.disabled) cb.checked = on; });
+  updateBatchUpSelection();
 }
 
 function pickBatchUp() {
@@ -5778,9 +6268,7 @@ function initBatchUpInput() {
 }
 
 // ---- Agent 远程升级 / 配置导出 ----
-function exportNode() {
-  window.location.href = appURL(`${nodeBase()}/export`);
-}
+function exportNode() { downloadTreeFile(`${nodeBase()}/export`, `${nodes.find(n => n.id === selId)?.name || 'node'}-config.json`); }
 
 function pickImport() {
   const el = document.getElementById('importFile');
@@ -6064,7 +6552,7 @@ function openDBConsole(name, type) {
   const target = dbTarget(selId, conn || { name, type });
   dbConsoleName = name; dbConsoleType = type;
   const node = nodes.find(item => item.id === selId);
-  const context = dbContext = { target, session: ++dbSession, listed: !!conn, capable: !!(node && node.db_data && type !== 'dm'), tab: node && node.db_data && type !== 'dm' ? 'data' : 'console', query: '', rawResult: null, rawTicket: 0, readTicket: 0, sql: null, rowEditor: null, sqlDrafts: new Map(), redis: { cursor: '0', history: [], pattern: '*', keys: [] }, redisEditor: null };
+  const context = dbContext = { target, session: ++dbSession, listed: !!conn, capable: !!(node && node.db_data && type !== 'dm'), tab: node && node.db_data && type !== 'dm' ? 'data' : 'console', query: '', rawResult: null, rawResults: [], rawTicket: 0, readTicket: 0, sql: null, rowEditor: null, sqlDrafts: new Map(), redis: { cursor: '0', history: [], pattern: '*', keys: [] }, redisEditor: null };
   document.getElementById('dbTitle').textContent = `${type} 数据库 - ${target.label}`;
   const ph = type === 'redis' ? 'redis 命令，如：KEYS *  或  GET foo  或  INFO' : type === 'dm' || type === 'oracle' ? 'SQL，如：SELECT * FROM t FETCH FIRST 50 ROWS ONLY' : 'SQL，如：SELECT * FROM t LIMIT 100';
   const upgrade = dbAdmin() && node && node.preserve_upgrade ? '<button onclick="upgradeDBAgent()">升级 Agent</button>' : '';
@@ -6073,7 +6561,7 @@ function openDBConsole(name, type) {
     ${dbCanRunConsole(type) ? `<div id="dbConsolePane" ${context.tab === 'data' ? 'hidden' : ''}>
       <div class="responsive-toolbar" style="margin-bottom:6px"><label>快捷模板 <select id="dbQueryTemplate" onchange="dbApplyQueryTemplate(this.value)">${dbQueryTemplates(type).map((template, index) => `<option value="${index}">${esc(template.name)}</option>`).join('')}</select></label></div>
       <textarea id="dbQ" rows="4" placeholder="${esc(type === 'redis' ? '例如 GET example:key；一次执行一条命令' : ph)}" oninput="dbContext.query=this.value" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){event.preventDefault();runDBQuery()}" style="display:block;width:100%;min-width:0;padding:8px;font-family:ui-monospace,monospace"></textarea>
-      <div class="responsive-toolbar" style="margin-top:8px"><button id="dbQueryRun" class="primary" onclick="runDBQuery()">执行</button><span class="d-note" style="margin:0">Ctrl/⌘+Enter 执行；写入或未知命令将确认目标。</span></div><div id="dbResult" style="margin-top:10px"></div></div>` : ''}`;
+      <div class="responsive-toolbar" style="margin-top:8px"><button id="dbQueryRun" class="primary" onclick="runDBQuery()">执行</button><span class="d-note" style="margin:0">${type === 'redis' ? 'Ctrl/⌘+Enter 执行；一次一条命令。' : 'Ctrl/⌘+Enter 执行；多条 SQL 用分号分隔，同一事务执行，失败全部回滚（最多 20 条）。'}写入或未知命令将确认目标。</span></div><div id="dbResult" style="margin-top:10px"></div></div>` : ''}`;
   openDrawer('dbDrawer');
   dbRenderIdentity(context);
   if (context.capable) dbInitData(context);
@@ -6155,9 +6643,9 @@ function dbCSV(matrix) {
   };
   return [matrix.columns, ...matrix.rows].map(row => row.map(cell).join(',')).join('\r\n');
 }
-function dbResultFor(kind) { return dbContext && (kind === 'raw' ? dbContext.rawResult : dbContext.dataResult); }
-async function dbCopyResult(kind) {
-  const context = dbContext, result = dbResultFor(kind); if (!dbRequireContext(context) || !result) return;
+function dbResultFor(kind, index = -1) { return dbContext && (kind === 'raw' ? index >= 0 ? dbContext.rawResults?.[index] : dbContext.rawResult : dbContext.dataResult); }
+async function dbCopyResult(kind, index = -1) {
+  const context = dbContext, result = dbResultFor(kind, index); if (!dbRequireContext(context) || !result) return;
   const text = dbCSV(result);
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
@@ -6165,18 +6653,44 @@ async function dbCopyResult(kind) {
     toast('当前结果已复制（CSV）');
   } catch (e) { toast('复制失败：' + e.message + '，可改用导出 CSV。', true); }
 }
-function dbExportCSV(kind) {
-  const context = dbContext, result = dbResultFor(kind); if (!dbRequireContext(context) || !result) return;
+function dbExportCSV(kind, index = -1) {
+  const context = dbContext, result = dbResultFor(kind, index); if (!dbRequireContext(context) || !result) return;
   const url = URL.createObjectURL(new Blob(['\uFEFF' + dbCSV(result)], { type: 'text/csv;charset=utf-8' }));
-  const link = document.createElement('a'); link.href = url; link.download = (context.target.name + '-' + (context.sql && context.sql.table || 'result')).replace(/[\\/:*?"<>|\r\n]/g, '_') + '.csv';
+  const link = document.createElement('a'); link.href = url; link.download = (context.target.name + '-' + (context.sql && context.sql.table || 'result') + (index >= 0 ? '-' + (index + 1) : '')).replace(/[\\/:*?"<>|\r\n]/g, '_') + '.csv';
   document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function dbResultTools(kind) { return `<div class="responsive-toolbar" style="margin:8px 0"><button onclick="dbCopyResult('${kind}')">复制当前结果</button><button onclick="dbExportCSV('${kind}')">导出当前页 CSV</button></div>`; }
+function dbResultTools(kind, index = -1) { return `<div class="responsive-toolbar" style="margin:8px 0"><button onclick="dbCopyResult('${kind}',${index})">复制当前结果</button><button onclick="dbExportCSV('${kind}',${index})">导出当前页 CSV</button></div>`; }
+
+function dbSplitSQL(script) {
+  const statements = [];
+  let part = '', quote = '', lineComment = false, blockComment = false, hasSQL = false;
+  const flush = () => { if (hasSQL) statements.push(part.trim()); part = ''; hasSQL = false; };
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i], next = script[i + 1] || '';
+    if (quote) {
+      part += ch;
+      if (ch === '\\' && next) part += script[++i];
+      else if (ch === quote) { if (next === quote) part += script[++i]; else quote = ''; }
+      continue;
+    }
+    if (lineComment) { part += ch; if (ch === '\n') lineComment = false; continue; }
+    if (blockComment) { part += ch; if (ch === '*' && next === '/') { part += script[++i]; blockComment = false; } continue; }
+    if (ch === '-' && next === '-' && (i === 0 || /\s/.test(script[i - 1]) || /\s/.test(script[i + 2] || '')) || ch === '#') { lineComment = true; part += ch; if (ch === '-') part += script[++i]; continue; }
+    if (ch === '/' && next === '*') { blockComment = true; part += ch + script[++i]; continue; }
+    if (ch === ';') { flush(); continue; }
+    if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+    if (!/\s/.test(ch)) hasSQL = true;
+    part += ch;
+  }
+  if (quote || blockComment) throw new Error('SQL 中的引号或注释未闭合');
+  flush();
+  return statements;
+}
 
 function dbQueryNeedsConfirmation(type, query) {
   if (type === 'redis') return /[\r\n]/.test(query) || !/^(GET|MGET|EXISTS|TYPE|TTL|PTTL|STRLEN|HGET|HGETALL|HMGET|HLEN|LRANGE|LLEN|SMEMBERS|SCARD|SISMEMBER|ZRANGE|ZRANGEBYSCORE|ZCARD|ZSCORE|SCAN|HSCAN|SSCAN|ZSCAN|PING|INFO|DBSIZE)\b/i.test(query);
-  const statement = query.replace(/;\s*$/, '');
-  return statement.includes(';') || !/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b/i.test(statement);
+  const statement = query.replace(/^(?:\s|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '');
+  return !/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b/i.test(statement);
 }
 
 function dbInvalidateDataReads(context, invalidateTokens = false) {
@@ -6198,27 +6712,43 @@ async function runDBQuery() {
   const q = document.getElementById('dbQ').value.trim();
   if (!q) return;
   if (context.rowEditor && context.rowEditor.busy || context.redisEditor && context.redisEditor.busy) { toast('请等待当前数据操作完成。', true); return; }
-  const mayWrite = dbQueryNeedsConfirmation(context.target.type, q);
-  if (mayWrite && !confirm(`在 ${context.target.label} 执行以下${context.target.type === 'redis' ? '命令' : 'SQL'}？\n${q}\n命令控制台可以修改数据，请核对目标与条件。`)) return;
+  let statements = [q];
+  if (context.target.type !== 'redis') {
+    try { statements = dbSplitSQL(q); } catch (e) { toast(e.message, true); return; }
+    if (!statements.length) { toast('请输入 SQL', true); return; }
+  }
+  const batch = statements.length > 1;
+  if (batch && statements.length > 20) { toast('一次最多执行 20 条 SQL', true); return; }
+  if (batch && !nodes.find(node => node.id === context.target.node)?.sql_batch) { toast('多条 SQL 事务需要先升级目标 Agent', true); return; }
+  const mayWrite = statements.some(statement => dbQueryNeedsConfirmation(context.target.type, statement));
+  if (mayWrite && !confirm(`在 ${context.target.label} 执行以下${context.target.type === 'redis' ? '命令' : batch ? statements.length + ' 条 SQL（同一事务，失败全部回滚）' : 'SQL'}？\n${q}\n命令控制台可以修改数据，请核对目标与条件。`)) return;
   dbInvalidateDataReads(context, mayWrite);
   const ticket = ++context.rawTicket, started = performance.now(); dbWriteBusy.add(context.target.key);
   document.getElementById('dbQueryRun').disabled = true;
   const box = document.getElementById('dbResult');
   box.innerHTML = '<div class="d-note">执行中…</div>';
   try {
-    const body = { query: q }; if (context.target.revision) body.expected = context.target.revision;
+    const body = { query: q }; if (context.target.revision) body.expected = context.target.revision; if (batch) body.batch = true;
     const d = await api('POST', context.target.base + '/query', body);
     if (!dbContextCurrent(context) || ticket !== context.rawTicket || box !== document.getElementById('dbResult')) return;
     const elapsed = Math.round(performance.now() - started);
-    if (d.columns) {
+    if (batch) {
+      if (!Array.isArray(d.results) || d.results.length !== statements.length) throw new Error('Agent 返回的批量 SQL 结果不完整，请核查事务状态');
+      context.rawResults = d.results.map(result => result.columns ? { columns: result.columns, rows: result.rows || [] } : { columns: ['结果'], rows: [[result.text || JSON.stringify(result)]] });
+      context.rawResult = context.rawResults.at(-1);
+      box.innerHTML = `<div class="d-note">${d.results.length} 条 SQL 已提交 · 耗时 ${elapsed} ms</div>` + d.results.map((result, index) =>
+        `<section class="card" style="margin:8px 0;padding:10px"><strong>第 ${index + 1} 条</strong><pre style="white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0">${esc(statements[index])}</pre><div class="d-note">${result.columns ? context.rawResults[index].rows.length + ' 行' + (result.truncated ? '（结果已截断）' : '') : result.affected !== undefined ? '影响 ' + esc(result.affected) + ' 行' : '执行成功'}</div>${dbResultTools('raw', index)}${result.columns ? dbMatrixHtml(context.rawResults[index]) : `<pre style="background:#0f172a;color:#d1e3f8;padding:12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(result.text || JSON.stringify(result))}</pre>`}</section>`).join('');
+    } else if (d.columns) {
+      context.rawResults = [];
       context.rawResult = { columns: d.columns, rows: d.rows || [] };
       box.innerHTML = `<div class="d-note">${context.rawResult.rows.length} 行${d.truncated ? '（结果已截断）' : ''} · 耗时 ${elapsed} ms</div>${dbResultTools('raw')}${dbMatrixHtml(context.rawResult)}`;
     } else {
+      context.rawResults = [];
       context.rawResult = { columns: ['结果'], rows: [[d.text || JSON.stringify(d)]] };
       box.innerHTML = `<div class="d-note">${d.affected !== undefined ? '影响 ' + esc(d.affected) + ' 行 · ' : ''}耗时 ${elapsed} ms</div>${dbResultTools('raw')}<pre style="background:#0f172a;color:#d1e3f8;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-all">${esc(d.text || JSON.stringify(d))}</pre>`;
     }
   } catch (e) {
-    if (dbContextCurrent(context) && ticket === context.rawTicket) box.innerHTML = `<pre style="background:#0f172a;color:#fca5a5;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-all">${esc(e.message)}</pre>`;
+    if (dbContextCurrent(context) && ticket === context.rawTicket) { context.rawResult = null; context.rawResults = []; box.innerHTML = `<pre style="background:#0f172a;color:#fca5a5;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-all">${esc(e.message)}</pre>`; }
   }
   finally { dbWriteBusy.delete(context.target.key); dbInvalidateDataReads(context, mayWrite); if (dbContextCurrent(context)) document.getElementById('dbQueryRun').disabled = false; }
 }
@@ -7000,7 +7530,10 @@ async function ngTreeAction(button) {
     try {
       await api('POST', `${target.base}/delete-dir`, { path });
       toast('已删除目录：' + path);
-      if (ngTargetIsCurrent(target) && ngView === 'main') { ngFileTrees.delete(target.key); await loadNginx(); }
+      if (ngTargetIsCurrent(target) && ngView === 'main') {
+        removeTreeEntry(ngTreeState(target), path, true);
+        renderNgFileTree(target);
+      }
     } catch (e) { toast('删除目录失败：' + e.message, true); }
   } else if (action === 'rename-file') {
     if (!file || file.is_dir || file.is_link || !file.is_regular || !nodes.find(item => item.id === target.node)?.nginx_file_rename || !ngCanWrite(target, true) || ngUploadActive) return;
@@ -7283,7 +7816,10 @@ async function ngDelFile(path) {
   try {
     await api('POST', `${target.base}/delete`, { path });
     toast(`${target.label}：已删除 ${path}`);
-    if (ngTargetIsCurrent(target) && ngView === 'main') await ngRefreshFiles();
+    if (ngTargetIsCurrent(target) && ngView === 'main') {
+      removeTreeEntry(ngTreeState(target), path);
+      renderNgFileTree(target);
+    }
   } catch (e) { toast('删除失败: ' + e.message, true); }
 }
 
@@ -7497,13 +8033,14 @@ async function changeOwnPassword() {
   } catch (e) { toast(e.message, true); }
 }
 
-let accountUsers = [], accountNodeCatalog = [], accountNodeEditorUser = '';
+let accountUsers = [], accountNodeCatalog = [], accountNodeGroups = [], accountNodeEditorUser = '';
 async function loadAccountUsers() {
   try {
-    const [data, nodeData] = await Promise.all([api('GET', '/api/users'), myRole === 'admin' ? api('GET', '/api/nodes') : Promise.resolve([])]);
+    const [data, nodeData, groupData] = await Promise.all([api('GET', '/api/users'), myRole === 'admin' ? api('GET', '/api/nodes') : Promise.resolve([]), myRole === 'admin' ? api('GET', '/api/node-groups').catch(() => ({groups:nodeGroups})) : Promise.resolve({groups:[]})]);
     const users = data.users || [];
     accountUsers = users;
     accountNodeCatalog = nodeData || [];
+    accountNodeGroups = groupData.groups || [];
     const roles = myRole === 'admin' ? ['admin', 'manager', 'operator', 'developer', 'viewer'] : ['manager', 'operator', 'developer', 'viewer'];
     document.getElementById('accountList').innerHTML = users.map(u => `<div class="account-row" data-username="${esc(u.username)}" data-role="${esc(u.role)}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--border)">
       <span>${esc(u.username)}${u.username === myUsername ? ' <small>（当前账号）</small>' : ''} <small style="color:var(--muted)">· ${u.all_nodes ? '全部机器' : `${(u.node_ids || []).length} 台机器`}</small></span>
@@ -7527,9 +8064,16 @@ function openAccountNodeAccess(username) {
   accountNodeEditorUser = username;
   document.getElementById('accountNodeAccessTitle').textContent = `机器查看权限 · ${username}`;
   document.getElementById('accountAllNodes').checked = !!user.all_nodes;
+  document.getElementById('accountNodeSearch').value = '';
   const selected = new Set(user.node_ids || []);
-  document.getElementById('accountNodeChoices').innerHTML = accountNodeCatalog.length ? accountNodeCatalog.map(n => `<label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid var(--border);border-radius:7px;min-width:0"><input class="account-node-choice" type="checkbox" value="${esc(n.id)}" ${selected.has(n.id) ? 'checked' : ''}><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(n.id)}">${esc(n.label || n.name || n.id)}${n.online ? '' : '（离线）'}</span></label>`).join('') : '<div class="d-note">暂无已登记机器</div>';
+  const groupNames = new Map(accountNodeGroups.map(group => [group.id, group.name]));
+  document.getElementById('accountNodeChoices').innerHTML = accountNodeCatalog.length ? accountNodeCatalog.map(n => {
+    const name = n.label || n.name || n.id, group = n.group_id ? groupNames.get(n.group_id) || n.group_id : '根目录', meta = [n.ip || n.id, n.online ? '在线' : '离线'].join(' · ');
+    const search = [name, n.name, n.ip, n.id, group].filter(Boolean).join(' ').toLocaleLowerCase();
+    return `<label class="node-access-item" data-search="${esc(search)}" title="${esc(name)} · ${esc(group)} · ${esc(meta)}"><input class="account-node-choice" type="checkbox" value="${esc(n.id)}" onchange="updateAccountNodeCount()" ${selected.has(n.id) ? 'checked' : ''}><span class="node-access-copy"><span class="node-access-name">${esc(name)}</span><span class="node-access-meta"><span class="node-access-group">${esc(group)}</span> · ${esc(meta)}</span></span></label>`;
+  }).join('') : '<div class="d-note">暂无已登记机器</div>';
   accountAllNodesChanged();
+  filterAccountNodeChoices();
   const panel = document.getElementById('accountNodeAccess');
   panel.hidden = false;
   panel.scrollIntoView({block:'nearest',behavior:'smooth'});
@@ -7538,6 +8082,29 @@ function openAccountNodeAccess(username) {
 function accountAllNodesChanged() {
   const all = document.getElementById('accountAllNodes').checked;
   document.querySelectorAll('.account-node-choice').forEach(input => { input.disabled = all; });
+  document.getElementById('accountNodeChoices').classList.toggle('is-all', all);
+  document.querySelectorAll('.node-access-toolbar button').forEach(button => { button.disabled = all; });
+  updateAccountNodeCount();
+}
+
+function updateAccountNodeCount() {
+  const all = document.getElementById('accountAllNodes').checked;
+  const selected = document.querySelectorAll('.account-node-choice:checked').length;
+  document.getElementById('accountNodeSelectedCount').textContent = all ? '全部机器' : `已选 ${selected} 台`;
+}
+
+function filterAccountNodeChoices() {
+  const query = document.getElementById('accountNodeSearch').value.trim().toLocaleLowerCase();
+  const choices = document.querySelectorAll('#accountNodeChoices .node-access-item');
+  let visible = 0;
+  choices.forEach(item => { item.hidden = !!query && !item.dataset.search.includes(query); if (!item.hidden) visible++; });
+  document.getElementById('accountNodeResultCount').textContent = query ? `找到 ${visible} / ${choices.length} 台` : `共 ${choices.length} 台机器`;
+}
+
+function selectAccountNodeChoices(checked) {
+  if (document.getElementById('accountAllNodes').checked) return;
+  document.querySelectorAll('#accountNodeChoices .node-access-item:not([hidden]) .account-node-choice').forEach(input => { input.checked = checked; });
+  updateAccountNodeCount();
 }
 
 async function saveAccountNodeAccess() {
@@ -7652,7 +8219,7 @@ function renderOperationTasks() {
   wrap.innerHTML = `<div style="font-weight:600;margin:5px 0">进行中</div>` +
     (rows.length ? `<div class="table-scroll"><table><thead><tr><th>账号</th><th>操作</th><th>进度</th><th>已运行</th><th>管理</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>` : '<div class="d-note">当前没有进行中的用户操作</div>') +
     `<div style="font-weight:600;margin:12px 0 5px">最近完成</div>` +
-    (recent || completedUpgrade ? `<div class="table-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>操作</th><th>结果</th></tr></thead><tbody>${completedUpgrade}${recent}</tbody></table></div><div class="d-note">更早记录可展开下方“操作记录”查看。</div>` : '<div class="d-note">暂无已完成操作</div>');
+    (recent || completedUpgrade ? `<div class="table-scroll operation-recent-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>操作</th><th>结果</th></tr></thead><tbody>${completedUpgrade}${recent}</tbody></table></div><div class="d-note">更早记录可展开下方“操作记录”查看。</div>` : '<div class="d-note">暂无已完成操作</div>');
   renderServerUpgrade();
 }
 

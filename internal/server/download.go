@@ -51,10 +51,7 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 	if a.operations != nil {
 		a.operations.startFileTransfer(fileID, a.hub.NodeLabel(nodeID), size)
 	}
-	if conn.localHost != "" {
-		if !supported {
-			return nil, fmt.Errorf("该 Agent 不支持正向 TCP 文件传输，请先在目标机升级 Agent 至 0.19.0 或更新版本")
-		}
+	if supported {
 		var progress func(int64)
 		if a.operations != nil {
 			progress = func(bytes int64) { a.operations.fileProgress(fileID, bytes) }
@@ -65,7 +62,13 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		}
 		defer cleanup()
 		transferID = id
+		if action == proto.ActionAgentUpdate {
+			conn.setFileChunkLimit(id, proto.AgentUpgradeChunkSize)
+		}
 	} else {
+		if conn.localHost != "" {
+			return nil, fmt.Errorf("该 Agent 不支持正向 TCP 文件传输，请先升级 Agent")
+		}
 		var err error
 		base, err = a.fileDownloadBase()
 		if err != nil {

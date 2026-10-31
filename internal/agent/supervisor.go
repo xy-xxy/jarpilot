@@ -52,7 +52,8 @@ type Status struct {
 	// HealthTarget 健康检查目标（端口或 URL），未配置为空
 	HealthTarget string `json:"health_target,omitempty"`
 	// MemRSS 进程常驻内存（字节），仅 running 时有值
-	MemRSS uint64 `json:"mem_rss,omitempty"`
+	MemRSS     uint64   `json:"mem_rss,omitempty"`
+	CPUPercent *float64 `json:"cpu_percent,omitempty"`
 }
 
 type Supervisor struct {
@@ -70,15 +71,20 @@ type Supervisor struct {
 	lastErr   string
 	healthy   *bool
 
-	desired    bool
-	stopCh     chan struct{}
-	done       chan struct{}
-	detachCh   chan struct{}
-	handoff    bool
-	record     *processRecord
-	waitDone   <-chan error
-	blockedErr error
-	deploying  bool
+	desired            bool
+	stopCh             chan struct{}
+	done               chan struct{}
+	detachCh           chan struct{}
+	handoff            bool
+	record             *processRecord
+	waitDone           <-chan error
+	blockedErr         error
+	deploying          bool
+	cpuSamplePID       int
+	cpuSampleStartedAt time.Time
+	cpuSampleAt        time.Time
+	cpuSampleTotal     time.Duration
+	cpuPercent         *float64
 }
 
 var errSupervisorDetached = errors.New("supervision handed off")
@@ -129,8 +135,39 @@ func (s *Supervisor) Status() Status {
 	// 进程内存采集放到锁外（darwin 走 exec，不能占着 supervisor 锁）
 	if st.PID > 0 {
 		st.MemRSS = procRSS(st.PID)
+		st.CPUPercent = s.sampleCPU(st.PID, st.StartedAt)
 	}
 	return st
+}
+
+func (s *Supervisor) sampleCPU(pid int, startedAt time.Time) *float64 {
+	total, ok := procCPUTime(pid)
+	if !ok {
+		return nil
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cpuSamplePID != pid || !s.cpuSampleStartedAt.Equal(startedAt) {
+		s.cpuSamplePID, s.cpuSampleStartedAt = pid, startedAt
+		s.cpuSampleAt, s.cpuSampleTotal, s.cpuPercent = now, total, nil
+		return nil
+	}
+	seconds := now.Sub(s.cpuSampleAt).Seconds()
+	if seconds >= .8 {
+		if total >= s.cpuSampleTotal {
+			value := float64(total-s.cpuSampleTotal) / float64(time.Second) / seconds * 100
+			s.cpuPercent = &value
+		} else {
+			s.cpuPercent = nil
+		}
+		s.cpuSampleAt, s.cpuSampleTotal = now, total
+	}
+	if s.cpuPercent == nil {
+		return nil
+	}
+	value := *s.cpuPercent
+	return &value
 }
 
 func (s *Supervisor) startState() (State, string, bool) {

@@ -15,7 +15,7 @@ window.fetch = async (url, options = {}) => {
   layoutAPI.calls.push({ url, method: options.method || 'GET' });
   if (url === '/api/me') return response({ role: 'admin' });
   if (url === '/api/nodes') { layoutAPI.nodeReads++; return response(layoutAPI.nodes); }
-  if (url === '/api/server/info') return response({ version: '0.21.0', sysinfo: {}, upgrade: { supported: false } });
+  if (url === '/api/server/info') return response({ version: '0.21.0', sysinfo: {cpu_percent:12,num_cpu:4,cpu_cores:[4,17,52,9],mem_total:16*1024**3,mem_used:8*1024**3,physical_disks:[{name:'disk0',size:1024**4},{name:'disk1',size:512*1024**3}]}, upgrade: { supported: false } });
   if (url === '/api/dial') return response({ endpoints: [] });
   if (url.endsWith('/nginx')) return response({ configured: false });
   if (url.endsWith('/jdks')) return response({ jdks: [] });
@@ -23,7 +23,7 @@ window.fetch = async (url, options = {}) => {
   if (url.endsWith('/ping')) return response({ ok: true, latency_ms: 12, version: 'mysql-server-version-'.repeat(10) });
   if (url.endsWith('/query')) return response({ columns: ['long-column-name-'.repeat(12), 'second-column', 'third-column'], rows: [['long-query-value-'.repeat(40), 'second value', 'third value']] });
   if (url.startsWith('/api/audit?')) return response({ entries: [{ time: '2026-10-10T14:24:40+08:00', role: 'admin', ip: '2001:db8:0000:0000:0000:0000:0000:1234', method: 'POST', path: '/api/nodes/n1/services/' + 'long-service-name-'.repeat(30) + '/restart', status: 200 }] });
-  if (url.endsWith('/sysinfo')) return response({ hostname: 'server-with-a-long-hostname', cpu_percent: 12, mem_total: 17179869184, mem_used: 8589934592 });
+  if (url.endsWith('/sysinfo')) return response({ hostname: 'server-with-a-long-hostname', cpu_percent: 12, cpu_cores:[4,17,52,9], mem_total: 17179869184, mem_used: 8589934592, disk_total: 43980465111040, disk_used: 21818433863, physical_disks:[{name:'disk0',size:1099511627776},{name:'disk1',size:549755813888}], disk_io:{sampled:true,read_bps:2048,write_bps:4096,latency_ms:1.5,operations_ps:10,device:'disk0',pressure_some:2.4}, network_io:{sampled:true,receive_bps:1024,send_bps:2048,receive_errors:1,send_errors:2,receive_drops:3,send_drops:4,drops_available:true} });
   if (/\\/logs\\?/.test(url)) return response({ lines: ['2026/10/10 INFO ready', 'long-log-message-'.repeat(30)] });
   throw new Error('Unexpected API: ' + url);
 };
@@ -101,10 +101,54 @@ const run = `<script>
     return grip;
   };
   const finishColumnResize = async () => { document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); await sleep(0); };
-  const sameWidth = (key, width, text) => assert(Math.abs(columnWidth(key) - width) <= 2, text + ': ' + columnWidth(key) + ' != ' + width);
+  const sameWidth = (key, width, text) => assert(Math.abs(columnWidth(key) - width) <= 2, text + ': ' + columnWidth(key) + ' != ' + width + ' col=' + document.querySelector('#serviceTable col[data-col="' + key + '"]')?.style.width + '/' + document.querySelector('#serviceTable col[data-col="' + key + '"]')?.getBoundingClientRect().width + ' table=' + el('serviceTable').style.width + '/' + el('serviceTable').getBoundingClientRect().width + ' saved=' + JSON.stringify(serviceColumnWidths));
   const stopTimers = () => { applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer); stopLogTimer(); };
-  await refresh(); await sleep(0); await clickNode('n1');
+  await refresh(); await sleep(0);
+  assert(document.querySelector('.home-server-card') && document.querySelectorAll('.header-control-group').length === 3 && document.querySelector('.sidebar-search')?.contains(el('nodeSearch')), 'home/header/sidebar islands are missing');
+  await clickNode('n1');
   assert(el('serviceTable') && document.querySelector('.service-table-scroll'), 'scrollable service table missing');
+  assert(el('nodeHead').closest('.node-info-island') && el('serviceTable').closest('.service-list-island') && el('nodeHead').closest('.card') !== el('serviceTable').closest('.card'), 'machine and service islands are not separate cards');
+  assert(el('siRefreshBtn').closest('.machine-sample-controls') && parseFloat(getComputedStyle(el('siRefreshBtn').closest('.machine-sample-controls')).borderRadius) >= 9, 'collection frequency and refresh are not grouped');
+  assert(parseFloat(getComputedStyle(el('svcSelectedStart')).borderRadius) >= 8 && parseFloat(getComputedStyle(el('svcManualSort')).borderRadius) >= 8 && parseFloat(getComputedStyle(el('nodeExportConfig')).borderRadius) >= 8, 'buttons do not share rounded controls');
+  assert(getComputedStyle(el('svcSelectedCount')).backgroundColor !== getComputedStyle(el('svcSelectedStart')).backgroundColor, 'selection count lacks its own badge style');
+  siBusyNode = ''; await pollSysInfo();
+  siBusyNode = ''; await pollSysInfo();
+  const tileLabels = [...el('siData').querySelectorAll('.sit-l')].map(item => item.textContent);
+  assert(tileLabels.slice(0, 6).join(',') === 'CPU,内存,物理磁盘,磁盘 I/O,网络,受管服务' && el('siData').textContent.includes('1.5 ms') && !el('machineMetrics'), 'inline CPU/memory/physical-disk metrics are missing');
+  assert(el('siData').querySelectorAll('.cpu-core-chart rect').length === 4 && el('siData').querySelector('.memory-ring') && el('siData').querySelectorAll('.physical-disk-row').length === 2, 'per-core bars, memory ring, or physical disk bars are missing from machine cards');
+  const cpuSummary = el('siData').querySelector('.cpu-summary');
+  assert(cpuSummary && Math.abs(cpuSummary.querySelector('b').getBoundingClientRect().top - cpuSummary.querySelector('.lbl').getBoundingClientRect().top) <= 3, 'CPU percentage and core count are not on one line');
+  const memoryLines = [...el('siData').querySelectorAll('.memory-amounts span')];
+  assert(memoryLines.length === 2 && memoryLines[0].textContent.startsWith('已用：') && memoryLines[1].textContent.startsWith('总计：') && memoryLines[1].getBoundingClientRect().top > memoryLines[0].getBoundingClientRect().top, 'memory amounts are not two labeled lines beside the ring');
+  const chartOffsets = [...el('siData').querySelectorAll('.sit')].slice(0, 6).map((tile, index) => {
+    const chart = tile.querySelector(['.cpu-core-chart','.memory-inline','.physical-disks-inline','.metric-tile-footer','.metric-tile-footer','.metric-tile-footer'][index]);
+    return tile.getBoundingClientRect().bottom - chart.getBoundingClientRect().bottom;
+  });
+  assert(chartOffsets.every(offset => offset >= 6 && offset <= 16) && Math.max(...chartOffsets) - Math.min(...chartOffsets) <= 3, 'machine charts are not aligned to card bottoms: ' + chartOffsets.join(','));
+  const diskList = el('siData').querySelector('.physical-disks-inline');
+  const diskTile = diskList.closest('.sit'), lastDisk = diskList.querySelector('.physical-disk-row:last-child');
+  assert(diskTile.getBoundingClientRect().bottom - lastDisk.getBoundingClientRect().bottom <= 16, 'physical disk bars still leave empty space below the last row');
+  const diskItems = diskList.querySelector('.physical-disk-items');
+  diskItems.innerHTML += diskItems.innerHTML + diskItems.innerHTML;
+  diskList.scrollTop = diskList.scrollHeight;
+  assert(diskList.scrollTop > 0 && getComputedStyle(diskList).scrollbarWidth === 'none', 'physical disk list lost scrolling or still shows a scrollbar');
+  assert(el('siData').querySelectorAll('.metric-mini-chart').length === 2, 'disk and network mini charts did not render after two rate samples');
+  const compactChart = el('siData').querySelector('.metric-mini-chart'), compactTile = compactChart.closest('.sit');
+  assert(compactChart.getAttribute('preserveAspectRatio') === 'none' && Math.abs(compactChart.getBoundingClientRect().width - (compactTile.clientWidth - 16)) <= 2, 'mini chart does not fill the tile width');
+  assert(el('siData').querySelector('.metric-count-link')?.textContent.includes('运行中') && !el('siData').querySelector('.metric-open-button'), 'running-count text did not replace the separate trend button');
+  assert(!el('machineResourceDrawer'), 'resource monitor still requires a drawer');
+  const metricNode = {id:'metrics-fixture',online:true,services:[{name:'business',pid:100,cpu_percent:25,mem_rss:104857600},{name:'worker',pid:101,cpu_percent:10,mem_rss:73400320}]};
+  rememberServiceMetrics([{...metricNode,last_seen:'sample-one'}]);
+  metricNode.services[0] = {...metricNode.services[0],cpu_percent:40,mem_rss:115343360};
+  metricNode.services[1] = {...metricNode.services[1],cpu_percent:12,mem_rss:83886080};
+  rememberServiceMetrics([{...metricNode,last_seen:'sample-two'}]); renderServiceMetrics(metricNode);
+  const metricRows = [...el('serviceMetricList').querySelectorAll('.service-metric-line:not(.metric-header)')];
+  assert(metricRows.length === 2 && el('serviceMetricList').textContent.includes('40.0%') && el('serviceMetricList').querySelectorAll('.metric-spark').length === 4, 'service CPU/memory trends did not render');
+  assert(Math.abs(metricRows[0].querySelectorAll('.metric-value')[0].getBoundingClientRect().left - metricRows[1].querySelectorAll('.metric-value')[0].getBoundingClientRect().left) <= 1 && Math.abs(metricRows[0].querySelectorAll('.metric-value')[1].getBoundingClientRect().left - metricRows[1].querySelectorAll('.metric-value')[1].getBoundingClientRect().left) <= 1, 'service CPU and memory columns are not aligned');
+  assert(serviceMetricTile(metricNode).includes('metric-spark'), 'service summary mini chart is missing');
+  el('siData').querySelector('.metric-count-link').click(); assert(el('serviceMetricsDrawer').classList.contains('open'), 'clicking the running-count text did not open the trend drawer');
+  await clickNode('n2'); assert(!el('serviceMetricsDrawer').classList.contains('open'), 'node switch retained another node trend drawer'); await clickNode('n1');
+  renderServiceMetrics(nodes.find(node => node.id === 'n1'));
 
   if (parent.layoutStage === 0) {
     expectedOrder(['alpha', 'beta', 'gamma'], 'default order is not natural name order');
@@ -121,6 +165,7 @@ const run = `<script>
     await refresh(); await sleep(0); sameWidth('name', resizedName, 'refresh lost custom column width');
     el('si_name').closest('th').click(); sameWidth('name', resizedName, 'column sort lost custom width');
     el('svcManualSort').click();
+    assert(el('svcManualSort').textContent === '完成' && getComputedStyle(el('svcSelectAll').closest('th')).display === 'none' && getComputedStyle(handle('alpha')).display !== 'none', 'manual sorting mode did not swap checkboxes for drag handles');
     const jarWidth = columnWidth('jar');
     columnGrip('jar').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     sameWidth('jar', jarWidth + 16, 'keyboard column resize did not use 16px step');
@@ -144,6 +189,15 @@ const run = `<script>
     const addInput = el('f_name'), tomcatInput = el('tc_name');
     for (const width of [1920, 1366, 1024, 768, 683, 390]) {
       await resize(width); noOverflow('node page with existing-service form');
+      [...el('siData').querySelectorAll('.sit')].forEach(tile => assert(tile.scrollHeight <= tile.clientHeight + 1, 'compact metric tile clips content at ' + width + ': ' + tile.querySelector('.sit-l')?.textContent));
+      if (width === 1920) {
+        const selection = document.querySelector('.service-selection-toolbar').getBoundingClientRect();
+        const ordering = document.querySelector('.service-order-controls').getBoundingClientRect();
+        if (serviceView(selId).reorderMode) assert(getComputedStyle(document.querySelector('.service-selection-toolbar')).display === 'none' && ordering.width > 0, 'sorting mode did not hide selection actions');
+        else assert(Math.abs(selection.top - ordering.top) <= 2 && selection.left < ordering.left, 'selection actions and order controls are not on one left/right row');
+        const metricHeights = [...el('siData').querySelectorAll('.sit')].map(tile => tile.getBoundingClientRect().height);
+        assert(metricHeights.length >= 7 && Math.max(...metricHeights) - Math.min(...metricHeights) <= 1, 'machine statistic tiles are not equal height: ' + metricHeights.join(','));
+      }
       sameWidth('name', parent.expectedColumnWidth, 'viewport resize changed custom column width');
       const wrapper = document.querySelector('.service-table-scroll');
       const bounds = wrapper.getBoundingClientRect(), main = el('main').getBoundingClientRect();
@@ -202,6 +256,9 @@ const run = `<script>
     assert(drag.source.isConnected && drag.source === handle('beta'), 'periodic refresh replaced dragged handle');
     await drop(drag, 'alpha', false);
     expectedOrder(['beta', 'alpha', 'gamma'], 'drop after refresh lost manual order');
+    el('svcManualSort').click();
+    assert(el('svcManualSort').textContent === '手动排序' && getComputedStyle(el('svcSelectAll').closest('th')).display !== 'none' && getComputedStyle(handle('alpha')).display === 'none', 'done did not restore checkboxes and hide drag handles');
+    el('svcManualSort').click();
 
     el('si_name').closest('th').click();
     expectedOrder(['alpha', 'beta', 'gamma'], 'name ascending sort failed');
@@ -227,6 +284,7 @@ const run = `<script>
     sameWidth('name', parent.expectedColumnWidth, 'node switch lost shared column width');
     await drop(crossNodeDrag, 'echo', true);
     expectedOrder(['delta', 'echo', 'foxtrot'], 'an old node drag changed the newly selected node');
+    el('svcManualSort').click();
     await drop(startDrag('foxtrot'), 'delta', false);
     expectedOrder(['foxtrot', 'delta', 'echo'], 'second node drag failed');
     el('si_name').closest('th').click(); el('si_name').closest('th').click();
@@ -263,6 +321,7 @@ const run = `<script>
     const setItem = Storage.prototype.setItem;
     Storage.prototype.setItem = function () { throw new Error('Quota exceeded'); };
     try {
+      el('svcManualSort').click();
       await keyMove('zulu', 'ArrowUp');
       expectedOrder(['beta', 'zulu', 'gamma'], 'storage write failure prevented in-memory sorting');
       await refresh();
@@ -277,6 +336,7 @@ const run = `<script>
   }
 
   expectedOrder(['beta', 'gamma', 'zulu'], 'storage read failure prevented rendering default order');
+  el('svcManualSort').click();
   await drop(startDrag('zulu'), 'beta', false);
   expectedOrder(['zulu', 'beta', 'gamma'], 'storage unavailable prevented drag ordering');
   await keyMove('zulu', 'ArrowDown');
@@ -298,10 +358,24 @@ const run = `<script>
   [...el('dbDrawer').querySelectorAll('button')].forEach(button => withinViewport(button, 'query drawer action is clipped'));
   [...el('dbDrawer').querySelectorAll('button')].find(button => button.textContent === '关闭').click();
   document.querySelector('header h1').click(); await sleep(0);
+  await loadServerInfo();
+  assert(el('svData').querySelectorAll('.cpu-core-chart rect').length === 4 && el('svData').querySelector('.memory-ring') && el('svData').querySelectorAll('.physical-disk-row').length === 2, 'server home resource cards did not show the same inline charts');
+  assert(el('svData').querySelector('.cpu-summary') && [...el('svData').querySelectorAll('.memory-amounts span')].map(line => line.textContent.slice(0, 3)).join(',') === '已用：,总计：', 'server home CPU or memory labels differ from Agent cards');
+  assert([...el('svData').querySelectorAll('.sit')].slice(0, 3).every(tile => tile.getBoundingClientRect().bottom - tile.querySelector('.cpu-core-chart,.memory-inline,.physical-disks-inline').getBoundingClientRect().bottom <= 16), 'server resource charts are not bottom-aligned');
+  nodes.push({id:'arm-layout',name:'ARM node',os:'linux',arch:'arm64',version:'0.21.0',online:true,preserve_upgrade:true,services:[]});
+  batchUpOpen = true; renderBatchUp();
+  assert([...document.querySelectorAll('.batch-platform-head strong')].map(item => item.textContent).join(',') === 'linux/amd64,linux/arm64,windows/amd64', 'batch upgrade platform cards are not left/middle/right');
   document.querySelector('[onclick="toggleDial()"]').click(); await sleep(0);
   document.querySelector('[onclick*="auditOpen=!auditOpen"]').click(); await sleep(0);
   assert(el('dialEp') && el('auditTbody') && el('auditTbody').children.length, 'home dial/audit fixtures did not render');
-  for (const width of [1920, 1366, 1024, 768, 683, 390]) { await resize(width); noOverflow('home page'); }
+  for (const width of [1920, 1366, 1024, 768, 683, 390]) {
+    await resize(width); noOverflow('home page');
+    if (width === 1920) {
+      const bounds = [...document.querySelectorAll('.batch-platform')].map(card => card.getBoundingClientRect());
+      assert(bounds.length === 3 && bounds[0].left < bounds[1].left && bounds[1].left < bounds[2].left && Math.max(...bounds.map(rect => rect.top)) - Math.min(...bounds.map(rect => rect.top)) < 2, 'platform cards are not in three desktop columns');
+      assert(Math.abs(el('batchUpWrap').querySelector('.card').getBoundingClientRect().width - document.querySelector('.home-operation-card').getBoundingClientRect().width) <= 2, 'batch upgrade island does not fill the available main width');
+    }
+  }
   const dialInput = el('dialEp').getBoundingClientRect(), dialCard = el('dialWrap').getBoundingClientRect();
   assert(dialInput.left >= dialCard.left && dialInput.right <= dialCard.right, 'dial input exceeds mobile card');
   const auditTable = document.querySelector('#auditWrap .table-scroll');

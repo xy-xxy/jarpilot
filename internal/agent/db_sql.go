@@ -89,9 +89,9 @@ func sqlPing(c proto.DBConn) (map[string]any, error) {
 }
 
 func isReadQuery(q string) bool {
-	t := strings.ToUpper(strings.TrimSpace(q))
+	keyword := sqlStatementKeyword(q)
 	for _, p := range []string{"SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN", "WITH", "PRAGMA"} {
-		if strings.HasPrefix(t, p) {
+		if keyword == p {
 			return true
 		}
 	}
@@ -115,7 +115,15 @@ func sqlQuery(c proto.DBConn, query string) (result map[string]any, err error) {
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	return runSQLStatement(ctx, db, query, sqlQueryMax)
+}
 
+type sqlStatementRunner interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func runSQLStatement(ctx context.Context, db sqlStatementRunner, query string, rowLimit int) (map[string]any, error) {
 	if !isReadQuery(query) {
 		// 非查询语句用 Exec，返回受影响行数
 		res, err := db.ExecContext(ctx, query)
@@ -138,7 +146,7 @@ func sqlQuery(c proto.DBConn, query string) (result map[string]any, err error) {
 	out := [][]string{}
 	truncated := false
 	for rows.Next() {
-		if len(out) >= sqlQueryMax {
+		if len(out) >= rowLimit {
 			truncated = true
 			break
 		}

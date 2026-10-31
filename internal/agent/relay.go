@@ -15,7 +15,7 @@ import (
 	"jarpilot/internal/proto"
 )
 
-const relayIdleTimeout = 2 * time.Minute
+const relayIdleTimeout = 5 * time.Minute
 
 func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMessage, error) {
 	var p proto.RelayPayload
@@ -86,7 +86,7 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 			if len(p.Data) > 64*1024 {
 				return nil, fmt.Errorf("relay 写入数据过大")
 			}
-			_ = conn.SetWriteDeadline(time.Now().Add(25 * time.Second))
+			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Minute))
 			_, err := conn.Write(p.Data)
 			if err != nil {
 				c.takeRelay(p.ID)

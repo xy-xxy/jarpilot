@@ -110,6 +110,7 @@ func TestDatabaseCommandAndConfigIdentity(t *testing.T) {
 		action                   string
 	}{
 		{"POST", "/api/nodes/n/db/main/query", `{"query":"SELECT 1","expected":"revision"}`, "admin", 200, proto.ActionDBQuery},
+		{"POST", "/api/nodes/n/db/main/query", `{"query":"UPDATE items SET value=1; SELECT value FROM items","expected":"revision","batch":true}`, "admin", 200, proto.ActionDBBatch},
 		{"POST", "/api/nodes/n/db/main/ping", `{"expected":"revision"}`, "admin", 200, proto.ActionDBPing},
 		{"POST", "/api/nodes/n/db/main/ping", "", "admin", 200, proto.ActionDBPing},
 		{"DELETE", "/api/nodes/n/db/main?expected=revision", "", "admin", 200, proto.ActionDBRemove},

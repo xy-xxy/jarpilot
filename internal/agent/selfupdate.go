@@ -54,9 +54,15 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 			_ = os.Remove(helper)
 		}
 	}()
-	if err := c.downloadPayload(p.FileID, newPath, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...); err != nil {
+	var downloadErr error
+	if p.TransferID == "" {
+		downloadErr = c.downloadFileWithTimeout(p.FileID, newPath, p.SHA256, proto.AgentUpgradeTimeout(p.Size), p.DownloadBaseURL)
+	} else {
+		downloadErr = c.downloadPayload(p.FileID, newPath, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...)
+	}
+	if downloadErr != nil {
 		_ = os.Remove(newPath)
-		return nil, err
+		return nil, downloadErr
 	}
 	if err := os.Chmod(newPath, 0o755); err != nil {
 		_ = os.Remove(newPath)
@@ -92,6 +98,9 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 	if err := os.Rename(exe, oldPath); err != nil {
 		return abort(fmt.Errorf("备份当前程序失败: %w", err))
 	}
+	// Retention orders backups by upgrade time, not by the binary build time.
+	now := time.Now()
+	_ = os.Chtimes(oldPath, now, now)
 	if err := os.Rename(newPath, exe); err != nil {
 		if restoreErr := os.Rename(oldPath, exe); restoreErr != nil {
 			return abort(fmt.Errorf("替换失败: %v；程序备份在 %s，恢复失败: %w", err, oldPath, restoreErr))

@@ -193,6 +193,10 @@ func chmodExecutables(dir string) {
 }
 
 func (c *Connector) downloadFile(fileID, dst, wantSHA string, baseURLs ...string) error {
+	return c.downloadFileWithTimeout(fileID, dst, wantSHA, 10*time.Minute, baseURLs...)
+}
+
+func (c *Connector) downloadFileWithTimeout(fileID, dst, wantSHA string, timeout time.Duration, baseURLs ...string) error {
 	base := ServerHTTPBase(c.cfg.ServerURL)
 	if len(baseURLs) > 0 && baseURLs[0] != "" {
 		base = baseURLs[0]
@@ -214,7 +218,7 @@ func (c *Connector) downloadFile(fileID, dst, wantSHA string, baseURLs ...string
 	}
 	req.Header.Set("X-JarPilot-Token", c.cfg.Token)
 	client := &http.Client{
-		Timeout: 10 * time.Minute,
+		Timeout: timeout,
 		// Never forward the control token to a redirect destination.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kardianos/service"
+	"jarpilot/internal/upgradebackup"
 )
 
 const (
@@ -148,6 +149,8 @@ func runUpgradeHelperWithOps(planPath string, ops upgradeHelperOps) error {
 	if err := ops.rename(p.Target, p.Backup); err != nil {
 		return rollbackUpgrade(planPath, p, ops, nil, false, false, fmt.Errorf("备份旧控制端失败: %w", err))
 	}
+	now := time.Now()
+	_ = os.Chtimes(p.Backup, now, now)
 	if err := ops.rename(p.Staged, p.Target); err != nil {
 		return rollbackUpgrade(planPath, p, ops, nil, true, false, fmt.Errorf("替换控制端失败: %w", err))
 	}
@@ -165,6 +168,11 @@ func runUpgradeHelperWithOps(planPath string, ops upgradeHelperOps) error {
 	p.State, p.Message = "succeeded", "控制端升级成功，旧版本备份已保留"
 	if err := ops.save(planPath, p); err != nil {
 		return fail(fmt.Errorf("新控制端已运行，但保存成功状态失败: %w", err))
+	}
+	if removed, err := upgradebackup.Prune(p.Target, 10, p.Backup); err != nil {
+		fmt.Fprintf(os.Stderr, "控制端旧版本备份清理失败: %v\n", err)
+	} else if removed > 0 {
+		fmt.Fprintf(os.Stderr, "控制端已清理 %d 份旧版本备份，保留最近 10 份\n", removed)
 	}
 	return nil
 }

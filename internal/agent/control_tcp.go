@@ -21,7 +21,7 @@ import (
 // 认证后进入与反向 WS 相同的会话语义。
 // （agent 发 register → 周期推 status → 收 req 回 resp）。
 
-const tcpReadTimeout = 90 * time.Second
+const tcpReadTimeout = 3 * time.Minute
 
 // prepareControlListener validates and binds synchronously so Program.Start
 // cannot report success while the requested control port is unavailable.
@@ -35,7 +35,7 @@ func (c *Connector) prepareControlListener(addr string) (net.Listener, error) {
 	}
 	if externallyBound(addr) {
 		if tlsCfg == nil {
-			log.Printf("安全警告：正向控制监听 %s 未启用 TLS，认证后控制数据仍为明文；请仅用于可信内网", addr)
+			log.Printf("安全提示：正向控制监听 %s 未启用 TLS；新版控制端可使用应用层加密，旧版连接仍为明文", addr)
 		}
 		if len(c.cfg.ControlAllow) == 0 {
 			log.Printf("控制监听未配置来源白名单：将仅依赖 Token 认证；可变来源 IP 场景可保持此设置")
@@ -55,6 +55,7 @@ func (c *Connector) prepareControlListener(addr string) (net.Listener, error) {
 // startup. Stop closes the listener and ends the accept loop.
 func (c *Connector) ServeControlListener(ln net.Listener, stop <-chan struct{}) {
 	log.Printf("控制监听已启动（正向连接）: %s", ln.Addr())
+	gate := c.handshakeGate()
 	go func() {
 		<-stop
 		ln.Close()
@@ -69,7 +70,14 @@ func (c *Connector) ServeControlListener(ln net.Listener, stop <-chan struct{}) 
 				continue
 			}
 		}
-		go c.serveControlConn(conn)
+		ip := controlRemoteIP(conn.RemoteAddr())
+		release, allowed := gate.admit(ip, time.Now())
+		if !allowed {
+			gate.logFailure(conn.RemoteAddr().String(), fmt.Errorf("连接过多或暂时限流"))
+			_ = conn.Close()
+			continue
+		}
+		go c.serveControlConnAdmitted(conn, gate, ip, release)
 	}
 }
 
@@ -86,21 +94,44 @@ func externallyBound(addr string) bool {
 }
 
 func (c *Connector) serveControlConn(conn net.Conn) {
+	gate := c.handshakeGate()
+	ip := controlRemoteIP(conn.RemoteAddr())
+	release, allowed := gate.admit(ip, time.Now())
+	if !allowed {
+		gate.logFailure(conn.RemoteAddr().String(), fmt.Errorf("连接过多或暂时限流"))
+		_ = conn.Close()
+		return
+	}
+	c.serveControlConnAdmitted(conn, gate, ip, release)
+}
+
+func (c *Connector) serveControlConnAdmitted(conn net.Conn, gate *controlHandshakeGate, ip string, release func()) {
 	defer conn.Close()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	// IP 白名单：非空时只接受列表内来源，未通过者直接断开（不进握手）
 	if !c.controlIPAllowed(conn.RemoteAddr()) {
-		log.Printf("控制连接被拒（IP 不在白名单）: %s", conn.RemoteAddr())
+		gate.failed(ip, time.Now())
+		gate.logFailure(conn.RemoteAddr().String(), fmt.Errorf("IP 不在白名单"))
 		return
 	}
 	r := bufio.NewReaderSize(conn, 4096)
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if err := proto.TCPServerAuth(conn, r, c.cfg.Token); err != nil {
-		log.Printf("控制连接 HMAC 认证失败，来自 %s: %v", conn.RemoteAddr(), err)
+	key, authErr := proto.TCPServerAuthWithKey(conn, r, c.cfg.Token)
+	if authErr != nil {
+		gate.failed(ip, time.Now())
+		gate.logFailure(conn.RemoteAddr().String(), authErr)
 		return
 	}
+	gate.succeeded(ip)
+	release()
+	release = nil
 	_ = conn.SetDeadline(time.Time{})
 	log.Printf("控制端已连入（正向）: %s", conn.RemoteAddr())
-	c.runTCPSession(conn, r)
+	c.runTCPSession(conn, r, key, false, false)
 }
 
 // controlIPAllowed 校验拨号来源 IP 是否在白名单内；白名单为空则放行（仅靠 token）
@@ -141,7 +172,7 @@ func trimLine(s string) string {
 }
 
 // runTCPSession 与反向 WS 的 session 同语义，但走换行 JSON
-func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader) {
+func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader, key [32]byte, requireSecure, clientSide bool) {
 	var writeMu sync.Mutex
 	send := func(m *proto.Message) error {
 		b, err := json.Marshal(m)
@@ -168,11 +199,31 @@ func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader) {
 			ID: c.nodeID, Name: name,
 			OS: runtime.GOOS, Arch: runtime.GOARCH,
 			Version: Version, DataDir: c.paths.Base, IP: localIP(), ControlFiles: true,
-			PreserveUpgrade: true, ExistingServices: true, ManagedProcesses: true, StartDependencies: true, WebBackups: true, WebDirNotes: true, WebRollback: true, BackupDelete: true, BackupNotes: true, DBData: true, MachineReboot: true, RebootControl: true, FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true, BinaryServiceInstall: true, ServiceConsole: true, CrestConsole: true, JdkCertImport: true, MachineEnv: true, SystemTime: true, TerminalExec: true,
+			PreserveUpgrade: true, ExistingServices: true, ManagedProcesses: true, StartDependencies: true, WebBackups: true, WebDirNotes: true, WebRollback: true, BackupDelete: true, BackupNotes: true, DBData: true, SQLBatch: true, MachineReboot: true, RebootControl: true, FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true, BinaryServiceInstall: true, ServiceConsole: true, CrestConsole: true, JdkCertImport: true, MachineEnv: true, SystemTime: true, TerminalExec: true, EncryptedControl: true,
 		},
 	}); err != nil {
 		return
 	}
+	var pendingLine []byte
+	if key != ([32]byte{}) {
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		ackLine, ackErr := proto.ReadLine(r, proto.MaxMessageSize)
+		if ackErr == nil {
+			var ack proto.Message
+			if json.Unmarshal(ackLine, &ack) == nil && ack.Type == proto.TypeSecureAck && ack.Proof == proto.SecureAckMAC(key) {
+				conn = proto.NewSecureConn(proto.NewBufferedConn(conn, r), key, clientSide)
+				r = bufio.NewReaderSize(conn, 4096)
+				log.Printf("控制连接已启用应用层加密: %s", conn.RemoteAddr())
+			} else if requireSecure {
+				return
+			} else {
+				pendingLine = ackLine
+			}
+		} else if requireSecure {
+			return
+		}
+	}
+	_ = conn.SetReadDeadline(time.Time{})
 	if err := c.pushStatus(send); err != nil {
 		return
 	}
@@ -197,7 +248,11 @@ func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader) {
 
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(tcpReadTimeout))
-		line, err := proto.ReadLine(r, proto.MaxMessageSize)
+		line, err := pendingLine, error(nil)
+		if line == nil {
+			line, err = proto.ReadLine(r, proto.MaxMessageSize)
+		}
+		pendingLine = nil
 		if err != nil {
 			return
 		}
@@ -217,7 +272,11 @@ func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader) {
 		}
 		m := msg
 		go func() {
-			data, err := c.handle(&m, files.download)
+			downloader := fileDownloader(files.download)
+			if m.Action == proto.ActionAgentUpdate {
+				downloader = files.downloadUpgrade
+			}
+			data, err := c.handle(&m, downloader)
 			resp := &proto.Message{Type: proto.TypeResp, ID: m.ID}
 			if err != nil {
 				resp.Error = err.Error()

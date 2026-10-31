@@ -59,6 +59,16 @@ func TestAllUploadRoutesUseControlTransfer(t *testing.T) {
 					if err := json.Unmarshal(m.Payload, &p); err != nil {
 						t.Fatal(err)
 					}
+					ac.fileMu.Lock()
+					grant := ac.files[p.TransferID]
+					limit := int64(0)
+					if grant != nil {
+						limit = grant.chunkLimit
+					}
+					ac.fileMu.Unlock()
+					if m.Action == proto.ActionAgentUpdate && limit != proto.AgentUpgradeChunkSize {
+						t.Fatalf("agent upgrade did not use small chunks: %d", limit)
+					}
 					payload, _ := json.Marshal(proto.FileChunkRequest{TransferID: p.TransferID, FileID: p.FileID})
 					response := ac.fileResponse(&proto.Message{Payload: payload})
 					if !response.OK {

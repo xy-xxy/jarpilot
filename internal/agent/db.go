@@ -212,3 +212,18 @@ func (m *DBManager) QueryExpected(name, query, expected string) (map[string]any,
 		return nil, fmt.Errorf("未知类型 %q", c.Type)
 	}
 }
+
+// QueryBatchExpected executes a SQL script inside one transaction. Any failed
+// statement rolls back earlier statements in the same batch.
+func (m *DBManager) QueryBatchExpected(name, query, expected string) (map[string]any, error) {
+	unlock := m.lockDBData(name)
+	defer unlock()
+	c, _, err := m.getDataConn(name, expected, false)
+	if err != nil {
+		return nil, err
+	}
+	if c.Type != "mysql" && c.Type != "oracle" && c.Type != "dm" {
+		return nil, fmt.Errorf("批量事务只支持 SQL 数据库")
+	}
+	return sqlBatchQuery(c, query)
+}

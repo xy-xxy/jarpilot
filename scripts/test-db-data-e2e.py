@@ -47,8 +47,8 @@ def main():
             if failure:
                 assert "error" in result, result
                 return result
-            raise AssertionError(f"{req.method} {path}: {result}") from error
-        assert not failure, f"request unexpectedly succeeded: {req.method} {path}"
+            raise AssertionError(f"{req.get_method()} {path}: {result}") from error
+        assert not failure, f"request unexpectedly succeeded: {req.get_method()} {path}"
         return result
 
     def sql(statement):
@@ -113,7 +113,7 @@ INSERT INTO binary_rows VALUES (1, X'00FF');
 CREATE VIEW item_view AS SELECT id,code FROM items;
 CREATE TABLE `odd``table` (id INT PRIMARY KEY, note VARCHAR(80)) ENGINE=InnoDB;
 """)
-        assert all(node.get("db_data") for node in request("/api/nodes") if node["id"] in (node1, node2)), "missing Agent capability"
+        assert all(node.get("db_data") and node.get("sql_batch") for node in request("/api/nodes") if node["id"] in (node1, node2)), "missing Agent database capability"
         for index, node in enumerate((node1, node2), 1):
             endpoint = "/api/nodes/" + node + "/db"
             configs = {
@@ -138,6 +138,19 @@ CREATE TABLE `odd``table` (id INT PRIMARY KEY, note VARCHAR(80)) ENGINE=InnoDB;
                 rows = read("sql", "rows", table=table, filter_column=column, filter_op="eq", filter_value=value)["rows"]
                 assert len(rows) == 1, rows
                 return rows[0]
+
+            batch_id = 100000 + index
+            batch_base = {"expected": connections["sql"]["revision"], "batch": True}
+            failed_batch = request(endpoint + "/sql/query", {**batch_base, "query":
+                f"INSERT INTO items(id,code) VALUES({batch_id},'first'); INSERT INTO items(id,code) VALUES({batch_id},'duplicate')"}, failure=True)
+            assert "第 2 条" in failed_batch["error"] and "前 1 条已回滚" in failed_batch["error"] and not read("sql", "rows", table="items", filter_column="id", filter_value=str(batch_id))["rows"], "failed batch changed InnoDB data"
+            rejected_ddl = request(endpoint + "/sql/query", {**batch_base, "query":
+                f"INSERT INTO items(id,code) VALUES({batch_id},'first'); CREATE TABLE forbidden(id INT)"}, failure=True)
+            assert "不支持批量事务" in rejected_ddl["error"] and not read("sql", "rows", table="items", filter_column="id", filter_value=str(batch_id))["rows"], "batch DDL was not rejected before execution"
+            committed_batch = request(endpoint + "/sql/query", {**batch_base, "query":
+                f"INSERT INTO items(id,code) VALUES({batch_id},'committed'); SELECT code FROM items WHERE id={batch_id}"})
+            assert len(committed_batch["results"]) == 2 and committed_batch["results"][1]["rows"] == [["committed"]], "batch results or commit missing"
+            request(endpoint + "/sql/query", {"query": f"DELETE FROM items WHERE id={batch_id}", "expected": connections["sql"]["revision"]})
 
             assert request(endpoint + "/cache/ping", {"expected": connections["cache"]["revision"]})["ok"], "Redis ACL authentication failed"
             tables = read("sql", "tables")["tables"]

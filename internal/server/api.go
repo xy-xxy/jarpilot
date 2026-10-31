@@ -36,6 +36,12 @@ var webFS embed.FS
 //go:embed web/login.html
 var loginFS embed.FS
 
+//go:embed web/nacl-fast.min.js
+var naclFS embed.FS
+
+//go:embed web/app-crypto.js
+var appCryptoClientFS embed.FS
+
 type apiServer struct {
 	hub         *Hub
 	cfg         *Config
@@ -51,6 +57,7 @@ type apiServer struct {
 	sessions    *sessionStore
 	operations  *OperationTracker
 	consoles    *consolePortals
+	cryptoState appCryptoState
 }
 
 func NewHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, updaters ...*ServerUpdater) http.Handler {
@@ -65,6 +72,9 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 		a.updater = updaters[0]
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/assets/nacl-fast.min.js", a.handleNaclScript)
+	mux.HandleFunc("/assets/app-crypto.js", a.handleAppCryptoClientScript)
+	mux.HandleFunc("/api/crypto/key", a.handleAppCryptoKey)
 	mux.HandleFunc("/ws/agent", hub.HandleAgentWS)
 	mux.HandleFunc("/api/files/", a.handleFileDownload)
 	mux.HandleFunc("/login", a.handleLoginPage)
@@ -82,6 +92,7 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/dial", a.auth(a.handleDial))
 	mux.HandleFunc("/api/dial/cert", a.auth(a.handleDialCertificate))
 	mux.HandleFunc("/api/dial/remove", a.auth(a.handleDialRemove))
+	mux.HandleFunc("/api/dial/reconnect", a.auth(a.handleDialReconnect))
 	mux.HandleFunc("/api/dial/legacy", a.auth(a.handleDialLegacy))
 	mux.HandleFunc("/api/dial/reboot", a.auth(a.handleDialReboot))
 	mux.HandleFunc("/api/server/info", a.auth(a.handleServerInfo))
@@ -105,10 +116,10 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 			}
 			urlCopy.RawPath = ""
 			copy.URL = &urlCopy
-			mux.ServeHTTP(w, copy)
+			a.serveAppCrypto(w, copy, mux)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		a.serveAppCrypto(w, r, mux)
 	})), consoles: a.consoles}
 }
 
@@ -299,7 +310,7 @@ func (a *apiServer) handleAgentsUpgrade(w http.ResponseWriter, r *http.Request) 
 				entry["ok"], entry["error"] = false, err.Error()
 			} else {
 				previous := a.agentUpgradeConnection(nid)
-				data, err := a.callFile(nid, proto.ActionAgentUpdate, "", payload, 5*time.Minute)
+				data, err := a.callFile(nid, proto.ActionAgentUpdate, "", payload, proto.AgentUpgradeTimeout(size)+2*time.Minute)
 				if err != nil {
 					entry["ok"], entry["error"] = false, err.Error()
 				} else {
@@ -343,7 +354,7 @@ func (a *apiServer) handleAgentUpdate(w http.ResponseWriter, r *http.Request, no
 	// agent 会在回复后才重启，此时已完成下载，暂存可删
 	defer os.Remove(filepath.Join(a.paths.UploadsDir(), id))
 	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size}
-	data, err := a.callFile(nodeID, proto.ActionAgentUpdate, "", payload, 5*time.Minute)
+	data, err := a.callFile(nodeID, proto.ActionAgentUpdate, "", payload, proto.AgentUpgradeTimeout(size)+2*time.Minute)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
@@ -729,13 +740,16 @@ func (a *apiServer) principalOf(r *http.Request) principal {
 
 func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// The encrypted browser session lives in sessionStorage and is sent only
+		// with API requests. A document navigation cannot attach that header.
+		// The console HTML is static; all data and mutations remain API-gated.
+		if a.accounts != nil && r.URL.Path == "/" && r.Method == http.MethodGet {
+			next(w, r)
+			return
+		}
 		limiter := a.getAuthLimiter()
 		ip := clientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"), a.cfg.TrustedProxies)
 		p := a.principalOf(r)
-		if a.accounts != nil && r.URL.Path == "/" && r.Method == http.MethodGet && !p.Session {
-			http.Redirect(w, r, a.externalPath("/login"), http.StatusSeeOther)
-			return
-		}
 		basicAttempt := r.Header.Get("Authorization") != "" && !p.Session
 		if basicAttempt {
 			if wait := limiter.retryAfter(ip, time.Now()); wait > 0 {
@@ -1405,6 +1419,7 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 		var q struct {
 			Query    string `json:"query"`
 			Expected string `json:"expected,omitempty"`
+			Batch    bool   `json:"batch,omitempty"`
 		}
 		if err = decodeDBJSON(r, &q); err != nil || strings.TrimSpace(q.Query) == "" || len(q.Query) > 65536 {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("请输入有效命令，长度不能超过 65536 字节"))
@@ -1414,8 +1429,12 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 			writeErr(w, http.StatusConflict, fmt.Errorf("数据库连接配置已变化，请刷新连接后重试"))
 			return
 		}
-		data, err = a.hub.CallT(nodeID, proto.ActionDBQuery, "",
-			proto.DBQueryPayload{Name: parts[2], Query: q.Query, Expected: q.Expected}, 60*time.Second)
+		action, timeout := proto.ActionDBQuery, 60*time.Second
+		if q.Batch {
+			action, timeout = proto.ActionDBBatch, 120*time.Second
+		}
+		data, err = a.hub.CallT(nodeID, action, "",
+			proto.DBQueryPayload{Name: parts[2], Query: q.Query, Expected: q.Expected}, timeout)
 	default:
 		writeErr(w, http.StatusNotFound, fmt.Errorf("未知路径或方法"))
 		return
@@ -1695,6 +1714,33 @@ func (a *apiServer) handleDialRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"result": "ok"})
+}
+
+func (a *apiServer) handleDialReconnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+		return
+	}
+	if !canAddMachine(a.roleOf(r)) {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权管理拨号连接"))
+		return
+	}
+	var in struct {
+		Endpoint string `json:"endpoint"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if !a.canUseDialEndpoint(a.principalOf(r), in.Endpoint, false) {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("拨号地址不存在"))
+		return
+	}
+	if err := a.dialer.Reconnect(in.Endpoint); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"result": "reconnecting"})
 }
 
 func (a *apiServer) handleDialLegacy(w http.ResponseWriter, r *http.Request) {

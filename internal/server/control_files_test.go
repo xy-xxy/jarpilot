@@ -25,6 +25,7 @@ func TestControlFileGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
+	ac.setFileChunkLimit(token, proto.AgentUpgradeChunkSize)
 	request := func(conn *agentConn, transfer, file string, offset int64) *proto.Message {
 		data, _ := json.Marshal(proto.FileChunkRequest{TransferID: transfer, FileID: file, Offset: offset})
 		return conn.fileResponse(&proto.Message{ID: "1", Payload: data})
@@ -39,7 +40,7 @@ func TestControlFileGrants(t *testing.T) {
 		if err := json.Unmarshal(r.Data, &chunk); err != nil {
 			t.Fatal(err)
 		}
-		if chunk.Offset != offset || len(chunk.Data) > proto.FileChunkSize {
+		if chunk.Offset != offset || int64(len(chunk.Data)) > proto.AgentUpgradeChunkSize {
 			t.Fatalf("bad chunk: offset=%d size=%d", chunk.Offset, len(chunk.Data))
 		}
 		got = append(got, chunk.Data...)
@@ -95,6 +96,15 @@ func TestControlFileGrants(t *testing.T) {
 	}
 	if _, _, err := ac.allowFile(dir, id, int64(len(contents)), time.Minute); err == nil {
 		t.Fatal("closed connection accepted grant")
+	}
+}
+
+func TestUpgradeFileResponsesGetLongerWriteDeadline(t *testing.T) {
+	if controlWriteTimeout(&proto.Message{Type: proto.TypeFileResponse}) != 2*time.Minute {
+		t.Fatal("file response deadline too short")
+	}
+	if controlWriteTimeout(&proto.Message{Type: proto.TypeResp}) != 10*time.Second {
+		t.Fatal("ordinary response deadline changed")
 	}
 }
 

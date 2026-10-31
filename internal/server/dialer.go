@@ -251,6 +251,23 @@ func (d *Dialer) Remove(ep string) error {
 	return nil
 }
 
+// Reconnect drops the current session and starts a fresh dial attempt without
+// changing the saved address, TLS certificate, or reboot permission.
+func (d *Dialer) Reconnect(ep string) error {
+	ep = normalizeDialEndpoint(ep)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	stop, ok := d.eps[ep]
+	if !ok {
+		return fmt.Errorf("拨号地址 %q 不存在", ep)
+	}
+	close(stop)
+	next := make(chan struct{})
+	d.eps[ep] = next
+	go d.dialLoop(ep, next)
+	return nil
+}
+
 // SwitchLegacy explicitly changes one saved endpoint between the old raw-Token
 // handshake and the current HMAC handshake. It never falls back automatically.
 func (d *Dialer) SwitchLegacy(ep string) (string, error) {
@@ -477,13 +494,14 @@ func (d *Dialer) dialOnce(ep string, stop chan struct{}) error {
 	}
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	var r *bufio.Reader
+	var controlKey [32]byte
 	if legacy {
 		if _, err := conn.Write([]byte(d.token + "\n")); err != nil {
 			return err
 		}
 		r = bufio.NewReaderSize(conn, 4096)
 	} else {
-		r, err = proto.TCPClientAuth(conn, d.token)
+		r, controlKey, err = proto.TCPClientAuthWithKey(conn, d.token)
 		if err != nil {
 			return err
 		}
@@ -500,6 +518,14 @@ func (d *Dialer) dialOnce(ep string, stop chan struct{}) error {
 		return fmt.Errorf("对端注册消息无效")
 	}
 	node := *reg.Node
+	if node.EncryptedControl && !legacy {
+		ack, _ := json.Marshal(proto.Message{Type: proto.TypeSecureAck, Proof: proto.SecureAckMAC(controlKey)})
+		if _, err := conn.Write(append(ack, '\n')); err != nil {
+			return err
+		}
+		conn = proto.NewSecureConn(proto.NewBufferedConn(conn, r), controlKey, true)
+		r = bufio.NewReaderSize(conn, 4096)
+	}
 
 	var wmu sync.Mutex
 	localHost, _, err := net.SplitHostPort(conn.LocalAddr().String())
@@ -517,7 +543,7 @@ func (d *Dialer) dialOnce(ep string, stop chan struct{}) error {
 			}
 			wmu.Lock()
 			defer wmu.Unlock()
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = conn.SetWriteDeadline(time.Now().Add(controlWriteTimeout(m)))
 			_, e := conn.Write(append(b, '\n'))
 			return e
 		},

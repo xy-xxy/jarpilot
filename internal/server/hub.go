@@ -83,6 +83,7 @@ type NodeView struct {
 	BackupDelete         bool            `json:"backup_delete,omitempty"`
 	BackupNotes          bool            `json:"backup_notes,omitempty"`
 	DBData               bool            `json:"db_data,omitempty"`
+	SQLBatch             bool            `json:"sql_batch,omitempty"`
 	MachineReboot        bool            `json:"machine_reboot,omitempty"`
 	RebootControl        bool            `json:"reboot_control,omitempty"`
 	RebootAllowed        bool            `json:"reboot_allowed,omitempty"`
@@ -105,6 +106,7 @@ type NodeView struct {
 	MachineEnv           bool            `json:"machine_env,omitempty"`
 	SystemTime           bool            `json:"system_time,omitempty"`
 	TerminalExec         bool            `json:"terminal_exec,omitempty"`
+	EncryptedControl     bool            `json:"encrypted_control,omitempty"`
 }
 
 type Hub struct {
@@ -234,7 +236,8 @@ func (h *Hub) upgraderFor() websocket.Upgrader {
 }
 
 func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
-	if !validToken(r.Header.Get("X-JarPilot-Token"), h.token) {
+	secure := r.Header.Get("X-JarPilot-Auth") == "hmac-v1"
+	if !secure && !validToken(r.Header.Get("X-JarPilot-Token"), h.token) {
 		log.Printf("agent 接入 token 无效，来自 %s", r.RemoteAddr)
 		http.Error(w, "invalid token", http.StatusUnauthorized)
 		return
@@ -246,6 +249,10 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 	ws.SetReadLimit(32 << 20)
+	if secure {
+		h.handleSecureAgentWS(ws, r)
+		return
+	}
 
 	_ = ws.SetReadDeadline(time.Now().Add(15 * time.Second))
 	var reg proto.Message
@@ -257,7 +264,7 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	conn := &agentConn{
 		pending: map[string]chan *proto.Message{},
 		writeFn: func(m *proto.Message) error {
-			_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = ws.SetWriteDeadline(time.Now().Add(controlWriteTimeout(m)))
 			return ws.WriteJSON(m)
 		},
 		closeFn: func() { ws.Close() },
@@ -469,8 +476,8 @@ func (h *Hub) Nodes() []NodeView {
 			ID: e.info.ID, Name: e.info.Name, Label: e.label, GroupID: h.nodeGroups[e.info.ID], OS: e.info.OS, Arch: e.info.Arch,
 			Version: e.info.Version, DataDir: e.info.DataDir, IP: nodeIP(e),
 			Online: e.conn != nil, LastSeen: e.lastSeen, Services: e.services,
-			PreserveUpgrade: e.info.PreserveUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename,
-			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, JdkCertImport: e.info.JdkCertImport, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec,
+			PreserveUpgrade: e.info.PreserveUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, SQLBatch: e.info.SQLBatch, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename,
+			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, JdkCertImport: e.info.JdkCertImport, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec, EncryptedControl: e.info.EncryptedControl,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

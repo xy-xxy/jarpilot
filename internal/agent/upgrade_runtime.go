@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kardianos/service"
+	"jarpilot/internal/upgradebackup"
 )
 
 const agentUpgradeCommandTimeout = 20 * time.Second
@@ -191,6 +192,13 @@ func RunAgentUpgradeHelper(exe, dataDir string, parentPID int, mode string, pare
 		fmt.Fprintf(logFile, "%s Agent 升级重新启动失败（未停止任何业务进程）: %v\n", time.Now().Format(time.RFC3339), err)
 	} else {
 		fmt.Fprintf(logFile, "%s Agent 升级重新启动已发起，数据目录 %s\n", time.Now().Format(time.RFC3339), dataDir)
+		id := strings.TrimSuffix(strings.TrimPrefix(helper, exe+".upgrade-helper-"), ".exe")
+		backup := exe + ".old-" + id
+		if removed, err := upgradebackup.Prune(exe, 10, backup); err != nil {
+			fmt.Fprintf(logFile, "Agent 旧版本备份清理失败: %v\n", err)
+		} else if removed > 0 {
+			fmt.Fprintf(logFile, "Agent 已清理 %d 份旧版本备份，保留最近 10 份\n", removed)
+		}
 	}
 	return err
 }

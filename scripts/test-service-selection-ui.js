@@ -75,7 +75,14 @@ const run = `<script>
   const actionLabels = name => [...rows().find(row => row.dataset.service === name).querySelectorAll('.svc-actions button')]
     .map(button => button.textContent.trim()).filter(label => ['启动', '停止', '重启'].includes(label));
   assert(JSON.stringify(actionLabels('alpha')) === JSON.stringify(['启动']) && JSON.stringify(actionLabels('gamma')) === JSON.stringify(['启动']), 'inactive services still show stop/restart');
+  assert(rows().find(row => row.dataset.service === 'alpha').querySelector('.svc-action-start') && rows().find(row => row.dataset.service === 'alpha').querySelector('.svc-action-log') && rows().find(row => row.dataset.service === 'alpha').querySelector('.svc-action-edit') && rows().find(row => row.dataset.service === 'alpha').querySelector('.svc-action-delete'), 'service action colors are missing');
   for (const name of ['beta', 'delta', 'epsilon']) assert(JSON.stringify(actionLabels(name)) === JSON.stringify(['停止', '重启']), name + ' still shows start or hides active actions');
+  assert(rows().find(row => row.dataset.service === 'beta').querySelector('.svc-action-stop') && rows().find(row => row.dataset.service === 'beta').querySelector('.svc-action-restart'), 'active service action colors are missing');
+  const coloredActions = ['.svc-action-start','.svc-action-stop','.svc-action-restart','.svc-action-log','.svc-action-edit','.svc-action-delete'].map(selector => document.querySelector('#svcTbody ' + selector));
+  assert(coloredActions.every(Boolean) && new Set(coloredActions.map(button => getComputedStyle(button).backgroundColor)).size === 6, 'service action backgrounds are not distinct');
+  document.documentElement.dataset.theme = 'dark';
+  assert(new Set(coloredActions.map(button => getComputedStyle(button).backgroundColor)).size === 6, 'dark theme service action backgrounds are not distinct');
+  document.documentElement.dataset.theme = 'light';
   selectionAPI.nodes[0].services.find(service => service.name === 'alpha').state = 'running'; await refresh(); await sleep(0);
   assert(JSON.stringify(actionLabels('alpha')) === JSON.stringify(['停止', '重启']), 'status change did not switch visible buttons');
   selectionAPI.nodes[0].services.find(service => service.name === 'alpha').state = 'stopped'; await refresh(); await sleep(0);
@@ -187,9 +194,8 @@ const run = `<script>
   await batchAct('start', true); requests(start, [], 'viewer accepted batch requests');
   myRole = 'admin'; renderMain();
 
-  await select(['beta']); start = selectionAPI.posts.length;
-  [...document.querySelectorAll('button')].find(button => button.getAttribute('onclick') === "batchAct('start')").click(); await sleep(0);
-  requests(start, ['n1/alpha/start', 'n1/eta/start', 'n1/gamma/start', 'n1/zeta/start'], 'existing all-start command was restricted to selection or targeted nginx');
+  assert(![...document.querySelectorAll('button')].some(button => ["batchAct('start')", "batchAct('stop')", "batchAct('restart')"].includes(button.getAttribute('onclick'))), 'obsolete all-service actions remain visible');
+  assert(el('svcSearch').nextElementSibling === el('svcSelectedStart'), 'service filter is not immediately before selected start');
   assert(selectionAPI.posts.every(request => request.name !== 'nginx'), 'selection actions targeted nginx');
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer);
   document.documentElement.setAttribute('data-selection-test', 'PASS');
@@ -217,6 +223,6 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-selection-ui-'));
       child.on('exit', () => { if (!done && !stdout) finish(new Error(stderr || 'Browser exited without output')); });
     });
     if (!result.stdout.includes('data-selection-test="PASS"')) { const failure = result.stdout.match(/<pre id="selection-test-error">([\s\S]*?)<\/pre>/); throw new Error(failure ? failure[1] : result.stderr || 'Tests did not finish'); }
-    console.log('PASS: real checkbox/header clicks; partial/filtered/hidden selections; refresh focus; sorting/dragging; per-node isolation; deletion/addition/empty nodes; selected start/stop/restart and state eligibility; confirmation cancellation; duplicate suppression; original-node batch snapshot across navigation; continue after failure; concurrent node batches retain shared progress; offline/viewer guards; existing all-service actions.');
+    console.log('PASS: real checkbox/header clicks; partial/filtered/hidden selections; refresh focus; sorting/dragging; per-node isolation; selected start/stop/restart and state eligibility; confirmation cancellation; duplicate suppression; original-node batch snapshot across navigation; offline/viewer guards; obsolete all-service actions removed.');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

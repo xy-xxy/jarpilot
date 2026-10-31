@@ -60,6 +60,11 @@ func TestCrestConsoleRequiresRoleRunningAgentAndDerivedRelay(t *testing.T) {
 	hub.nodes["n"] = &nodeEntry{info: proto.NodeInfo{CrestConsole: true}, conn: conn}
 	open := func(role string) *httptest.ResponseRecorder {
 		r := withPrincipal(httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7700/api/nodes/n/nginx/console", nil), principal{Role: role})
+		issued := httptest.NewRecorder()
+		if err := a.sessions.issue(issued, principal{Username: role, Role: role}, false); err != nil {
+			t.Fatal(err)
+		}
+		r.AddCookie(issued.Result().Cookies()[0])
 		w := httptest.NewRecorder()
 		a.handleCrestConsole(w, r, "n")
 		return w

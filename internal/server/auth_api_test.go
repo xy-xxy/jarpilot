@@ -38,15 +38,15 @@ func TestBrowserLoginAccountsPasswordAndLogout(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	if got := request("GET", "/", "", nil, ""); got.Code != http.StatusSeeOther || got.Header().Get("Location") != "/login" {
-		t.Fatalf("unauthenticated page status=%d location=%q", got.Code, got.Header().Get("Location"))
+	if got := request("GET", "/", "", nil, ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "JarPilot 控制台") {
+		t.Fatalf("static console shell unavailable: %d", got.Code)
 	}
 	legacyBrowser := httptest.NewRequest("GET", "http://console.example/", nil)
 	legacyBrowser.SetBasicAuth("admin", "initial-admin-password")
 	legacyResult := httptest.NewRecorder()
 	h.ServeHTTP(legacyResult, legacyBrowser)
-	if legacyResult.Code != http.StatusSeeOther {
-		t.Fatalf("browser Basic Auth bypassed login page: %d", legacyResult.Code)
+	if legacyResult.Code != http.StatusOK {
+		t.Fatalf("static console shell unavailable with Basic Auth: %d", legacyResult.Code)
 	}
 	if got := request("GET", "/login", "", nil, ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "登录控制台") {
 		t.Fatalf("login page unavailable: %d", got.Code)

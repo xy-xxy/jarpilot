@@ -9,7 +9,7 @@ import (
 // and services, but cannot reboot machines or manage accounts, databases,
 // proxy settings, Agent binaries, or the controller itself.
 func operatorMayMutate(method, path string) bool {
-	if method == http.MethodPost && (path == "/api/dial" || path == "/api/dial/cert" || path == "/api/dial/remove") {
+	if method == http.MethodPost && (path == "/api/dial" || path == "/api/dial/cert" || path == "/api/dial/remove" || path == "/api/dial/reconnect") {
 		return true
 	}
 	if !strings.HasPrefix(path, "/api/nodes/") {
@@ -51,7 +51,7 @@ func roleMayMutate(role, method, path string) bool {
 }
 
 func developerMayMutate(method, path string) bool {
-	if method == http.MethodPost && (path == "/api/dial" || path == "/api/dial/cert") {
+	if method == http.MethodPost && (path == "/api/dial" || path == "/api/dial/cert" || path == "/api/dial/reconnect") {
 		return true
 	}
 	if !strings.HasPrefix(path, "/api/nodes/") {

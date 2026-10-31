@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登录 · JarPilot</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzI1NjNlYiIvPjxwYXRoIGQ9Ik0zLjQgMjAgTDIxIDEyIEwzLjQgNCBWMTAgTDE0LjUgMTIgTDMuNCAxNCBaIiBmaWxsPSIjZmZmIi8+PC9zdmc+">
+<script src="assets/nacl-fast.min.js"></script>
+<script src="assets/app-crypto.js"></script>
 <script>
 (function () {
   var choice = 'system';
@@ -25,15 +27,17 @@
   body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 24px; color: var(--text); background: radial-gradient(circle at 20% 10%, var(--glow), transparent 38%), var(--bg); }
   .card { width: min(100%, 400px); padding: 32px; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 20px 60px rgba(0, 0, 0, .12); }
   .theme-control { display:flex; align-items:center; justify-content:flex-end; gap:7px; margin-bottom:16px; color:var(--muted); font-size:12px; }
-  .theme-control select { border:1px solid var(--border); border-radius:7px; background:var(--input); color:var(--text); padding:5px 7px; font:inherit; }
+  .theme-control select { border:1px solid var(--border); border-radius:8px; background:var(--input); color:var(--text); padding:5px 7px; font:inherit; }
   .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; font-size: 21px; font-weight: 700; }
   .brand svg { width: 34px; height: 34px; flex: none; }
   h1 { font-size: 18px; margin: 0 0 8px; }
   .note { color: var(--muted); font-size: 13px; margin: 0 0 26px; line-height: 1.5; }
   label { display: block; font-size: 13px; font-weight: 600; margin: 16px 0 7px; }
-  input { width: 100%; height: 42px; border: 1px solid var(--border); border-radius: 8px; padding: 0 12px; font: inherit; outline: none; color:var(--text); background:var(--input); }
+  input { width: 100%; height: 42px; border: 1px solid var(--border); border-radius: 9px; padding: 0 12px; font: inherit; outline: none; color:var(--text); background:var(--input); }
   input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,.18); }
-  button { width: 100%; height: 42px; margin-top: 24px; background: #2563eb; color: white; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+  button { width: 100%; height: 42px; margin-top: 24px; background: #2563eb; color: white; border: 0; border-radius: 9px; font: inherit; font-weight: 600; cursor: pointer; transition: background-color .15s, box-shadow .15s; }
+  button:hover:not(:disabled) { background:#1d4ed8; }
+  button:focus-visible, .theme-control select:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
   button:disabled { opacity: .6; cursor: wait; }
   #message { min-height: 20px; margin-top: 14px; color: var(--bad); font-size: 13px; }
 </style>
@@ -80,7 +84,10 @@ document.getElementById('loginForm').addEventListener('submit', async event => {
   button.disabled = true; message.textContent = '';
   try {
     const base = /^https?:$/.test(location.protocol) ? location.pathname.replace(/\/login\/?$/, '').replace(/\/$/, '') : '';
-    const response = await fetch(base + '/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin', body:JSON.stringify({username:document.getElementById('username').value.trim(), password:document.getElementById('password').value}) });
+    const body = JSON.stringify({username:document.getElementById('username').value.trim(), password:document.getElementById('password').value});
+    const response = /^https?:$/.test(location.protocol)
+      ? await JarPilotCrypto.request('POST', '/api/login', {base, headers:{'Content-Type':'application/json'}, body})
+      : await fetch(base + '/api/login', {method:'POST', headers:{'Content-Type':'application/json'}, body});
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '登录失败');
     location.replace(base + '/');

@@ -224,6 +224,49 @@ func TestControlFileSessionIsolationAndClose(t *testing.T) {
 	}
 }
 
+func TestUpgradeFileDownloadUsesLongerChunkWait(t *testing.T) {
+	var client *controlFileClient
+	client = newControlFileClient(func(req *proto.Message) error {
+		response := chunkResponse(t, req, []byte("a"))
+		go func() {
+			time.Sleep(25 * time.Millisecond)
+			client.deliver(response)
+		}()
+		return nil
+	})
+	defer client.close()
+	client.chunkTimeout = time.Millisecond // ordinary transfer would fail
+	dst := filepath.Join(t.TempDir(), "agent.bin")
+	if err := client.downloadUpgrade(testControlFileID, dst, controlSHA([]byte("a")), 1, "transfer"); err != nil {
+		t.Fatalf("weak-link upgrade transfer failed: %v", err)
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "a" {
+		t.Fatalf("downloaded upgrade contents: %q %v", data, err)
+	}
+}
+
+func TestUpgradeFileDownloadRetriesTimedOutChunkAtSameOffset(t *testing.T) {
+	var client *controlFileClient
+	var requests []proto.FileChunkRequest
+	client = newControlFileClient(func(req *proto.Message) error {
+		var p proto.FileChunkRequest
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return err
+		}
+		requests = append(requests, p)
+		if len(requests) == 2 {
+			client.deliver(chunkResponse(t, req, []byte("a")))
+		}
+		return nil
+	})
+	defer client.close()
+	dst := filepath.Join(t.TempDir(), "agent.bin")
+	err := client.downloadWithTimeout(testControlFileID, dst, controlSHA([]byte("a")), 1, "transfer", time.Second, 10*time.Millisecond, 2)
+	if err != nil || len(requests) != 2 || requests[0].Offset != requests[1].Offset {
+		t.Fatalf("retry: %v requests=%+v", err, requests)
+	}
+}
+
 func TestControlFileNeverFallsBackToHTTP(t *testing.T) {
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { atomic.AddInt32(&hits, 1) }))
@@ -303,7 +346,10 @@ func TestTCPSessionFileTransferWithoutHTTP(t *testing.T) {
 	defer agentConn.Close()
 	defer serverConn.Close()
 	done := make(chan struct{})
-	go func() { defer close(done); c.runTCPSession(agentConn, bufio.NewReader(agentConn)) }()
+	go func() {
+		defer close(done)
+		c.runTCPSession(agentConn, bufio.NewReader(agentConn), [32]byte{}, false, false)
+	}()
 	defer func() {
 		serverConn.Close()
 		select {

@@ -16,11 +16,27 @@ import (
 // A grant belongs to one upload operation on one authenticated connection.
 // File IDs alone do not authorize reads. Reconnects do not inherit grants.
 type fileGrant struct {
-	file     *os.File
-	fileID   string
-	size     int64
-	expires  time.Time
-	progress func(int64)
+	file       *os.File
+	fileID     string
+	size       int64
+	expires    time.Time
+	progress   func(int64)
+	chunkLimit int64
+}
+
+func controlWriteTimeout(m *proto.Message) time.Duration {
+	if m != nil && m.Type == proto.TypeFileResponse {
+		return 2 * time.Minute
+	}
+	return 10 * time.Second
+}
+
+func (c *agentConn) setFileChunkLimit(id string, limit int64) {
+	c.fileMu.Lock()
+	defer c.fileMu.Unlock()
+	if grant := c.files[id]; grant != nil && limit > 0 && limit <= proto.FileChunkSize {
+		grant.chunkLimit = limit
+	}
 }
 
 func (c *agentConn) allowFile(dir, fileID string, size int64, timeout time.Duration, progress ...func(int64)) (string, func(), error) {
@@ -97,6 +113,9 @@ func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
 	size := g.size - p.Offset
 	if size > proto.FileChunkSize {
 		size = proto.FileChunkSize
+	}
+	if g.chunkLimit > 0 && size > g.chunkLimit {
+		size = g.chunkLimit
 	}
 	buf := make([]byte, int(size))
 	n, err := g.file.ReadAt(buf, p.Offset)

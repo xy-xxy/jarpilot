@@ -32,7 +32,7 @@ func TestServiceConsoleUsesAgentRelayAndBrowserSession(t *testing.T) {
 			}
 			return
 		}
-		if r.URL.Path != "/nacos/" || strings.Contains(r.Header.Get("Cookie"), sessionCookieName) {
+		if r.URL.Path != "/nacos/" || strings.Contains(r.Header.Get("Cookie"), sessionCookieName) || strings.Contains(r.Header.Get("Cookie"), "jarpilot_console_") {
 			http.Error(w, "wrong upstream request", http.StatusBadRequest)
 			return
 		}
@@ -155,6 +155,51 @@ func TestServiceConsoleUsesAgentRelayAndBrowserSession(t *testing.T) {
 		t.Fatalf("wrong native console URL: %q, %v", opened["url"], err)
 	}
 	client := &http.Client{Timeout: 6 * time.Second}
+	if opened["ticket"] == "" {
+		t.Fatal("console open did not return a one-time ticket")
+	}
+	portal := "http://" + parsed.Host
+	bridge, err := client.Get(portal + consoleLoginPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridgeBody, _ := io.ReadAll(bridge.Body)
+	_ = bridge.Body.Close()
+	if bridge.StatusCode != http.StatusOK || !strings.Contains(bridge.Header.Get("Content-Security-Policy"), "form-action 'self'") || !strings.Contains(string(bridgeBody), "location.hash.slice(1)") {
+		t.Fatalf("console bridge: status %d, CSP %q, body %q", bridge.StatusCode, bridge.Header.Get("Content-Security-Policy"), bridgeBody)
+	}
+	noRedirect := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	exchanged, err := noRedirect.PostForm(portal+consoleLoginPath, url.Values{"ticket": {opened["ticket"]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = exchanged.Body.Close()
+	if exchanged.StatusCode != http.StatusSeeOther || exchanged.Header.Get("Location") != "/nacos/" || len(exchanged.Cookies()) != 1 {
+		t.Fatalf("ticket exchange: status %d, location %q, cookies %v", exchanged.StatusCode, exchanged.Header.Get("Location"), exchanged.Cookies())
+	}
+	portalCookie := exchanged.Cookies()[0]
+	if portalCookie.Name != consoleCookieName("node", "nacos") || !portalCookie.HttpOnly || portalCookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("invalid portal cookie: %+v", portalCookie)
+	}
+	replay, err := noRedirect.PostForm(portal+consoleLoginPath, url.Values{"ticket": {opened["ticket"]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = replay.Body.Close()
+	if replay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ticket replay status %d", replay.StatusCode)
+	}
+	portalRequest, _ := http.NewRequest(http.MethodGet, opened["url"], nil)
+	portalRequest.AddCookie(portalCookie)
+	portalResponse, err := client.Do(portalRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	portalBody, _ := io.ReadAll(portalResponse.Body)
+	_ = portalResponse.Body.Close()
+	if portalResponse.StatusCode != http.StatusOK || string(portalBody) != "native-console" {
+		t.Fatalf("portal status %d body %q", portalResponse.StatusCode, portalBody)
+	}
 	denied, err := client.Get(opened["url"])
 	if err != nil {
 		t.Fatal(err)
@@ -187,5 +232,16 @@ func TestServiceConsoleUsesAgentRelayAndBrowserSession(t *testing.T) {
 	_, echoed, err := ws.ReadMessage()
 	if err != nil || string(echoed) != "ping" {
 		t.Fatalf("websocket echo %q: %v", echoed, err)
+	}
+	a.sessions.revoke(openRequest)
+	portalRequest, _ = http.NewRequest(http.MethodGet, opened["url"], nil)
+	portalRequest.AddCookie(portalCookie)
+	portalResponse, err = client.Do(portalRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = portalResponse.Body.Close()
+	if portalResponse.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked session portal status %d", portalResponse.StatusCode)
 	}
 }

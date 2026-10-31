@@ -148,7 +148,7 @@ func TestWebBackupReceiptSurvivesBothUploadTransports(t *testing.T) {
 			if err := json.Unmarshal((*calls)[before].Payload, &p); err != nil {
 				t.Fatal(err)
 			}
-			if p.WebBackupID != tc.receipt || p.Scope != "web:0" || (p.TransferID != "") != forward {
+			if p.WebBackupID != tc.receipt || p.Scope != "web:0" || p.TransferID == "" {
 				t.Fatalf("receipt/transport lost: %+v", p)
 			}
 		}

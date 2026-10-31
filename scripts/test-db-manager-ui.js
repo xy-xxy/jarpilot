@@ -19,7 +19,7 @@ const sqlColumns = [
 ];
 const conn = (name,type,revision,host='db-a') => ({name,type,revision,host,port:type==='redis'?6379:type==='oracle'?1521:type==='dm'?5236:3306,user:'user',db_name:type==='redis'?'0':'app'});
 window.dbTest={calls:[],writes:[],tokens:new Map(),serial:0,prompts:[],confirm:true,failWrite:false,failConfig:false,holdWrite:false,holdQuery:false,holdPing:false,holdRows:false,holdNextRows:false,holdNextGet:false,holdList:null,pending:[],queries:[],pings:[],rows:[],gets:[],lists:[],clipboard:[],downloads:[],choices:[],
-  nodes:[{id:'n1',name:'First node',online:true,os:'linux',arch:'amd64',version:'0.21.0',db_data:true,preserve_upgrade:true,services:[]},{id:'n2',name:'Second node',online:true,os:'linux',arch:'amd64',version:'0.21.0',db_data:true,preserve_upgrade:true,services:[]},{id:'old',name:'Older Agent',online:true,os:'linux',arch:'amd64',version:'0.21.0',preserve_upgrade:true,services:[]}],
+  nodes:[{id:'n1',name:'First node',online:true,os:'linux',arch:'amd64',version:'0.21.0',db_data:true,sql_batch:true,preserve_upgrade:true,services:[]},{id:'n2',name:'Second node',online:true,os:'linux',arch:'amd64',version:'0.21.0',db_data:true,sql_batch:true,preserve_upgrade:true,services:[]},{id:'old',name:'Older Agent',online:true,os:'linux',arch:'amd64',version:'0.21.0',preserve_upgrade:true,services:[]}],
   conns:{n1:[conn(sqlName,'mysql','sql-v1'),conn('oracle','oracle','oracle-v1'),conn('cache','redis','redis-v1')],n2:[conn(sqlName,'mysql','second-v1','db-b')],old:[conn('legacy','mysql','')]},
   sql:JSON.parse('{"id":"9007199254740993","name":"=2+2","optional":null,"generated":"42","__proto__":"original proto","constructor":"original constructor"}'),
   redis:new Map([['',{key_type:'string',value:'',ttl:-1}],[' spaced ',{key_type:'string',value:'original',ttl:30}],['line\r\n\u0000key',{key_type:'string',value:'a\r\nb\rc',ttl:-1}],['binary',{key_type:'string',value:'',binary:true,base64_values:['AP8='],read_only:true,warning:'二进制只读',ttl:-1}],['large',{key_type:'list',entries:[{value:'sample'}],truncated:true,read_only:true,warning:'内容已截断，只读',ttl:60}]])};
@@ -84,6 +84,9 @@ window.fetch=async(url,options={})=>{
   if(action==='ping'){if(dbTest.holdPing)return new Promise(resolve=>dbTest.pings.push({...request,resolve}));return response({ok:true,latency_ms:2,version:'test'});}
   if(action==='query'){
     if(dbTest.holdQuery)return new Promise(resolve=>dbTest.queries.push({...request,resolve}));
+    if(request.body.batch)return /UPDATE FAIL/.test(request.body.query)
+      ? response({error:'第 2 条 SQL 失败，前 1 条已回滚: test'},502)
+      : response({results:[{affected:1,text:'updated'},{columns:['name'],rows:[['ok']]}]});
     return response(/^\s*UPDATE/i.test(request.body.query)?{affected:1,text:'updated'}:{columns:['=header','text'],rows:[['9007199254740993',' \t=CMD()'],['quote','line\n"quote"']],truncated:false});
   }
   if(action==='data'){
@@ -203,6 +206,13 @@ const run = String.raw`<script>
   dbTest.holdNextRows=true;const readBeforeCommand=dbReloadSQLRows();await sleep(0);const oldCommandRead=dbTest.rows.shift();
   change('dbQ','UPDATE items SET name=\'updated\' WHERE id=1');prompts=dbTest.prompts.length;el('dbQueryRun').click();await sleep(0);
   assert(dbTest.prompts.length===prompts+1&&el('dbResult').textContent.includes('影响 1 行'),'raw write lacked confirmation/affected count');
+  assert(dbSplitSQL("UPDATE items SET name='a;b'; /* note; */ SELECT name FROM items;").length===2,'SQL splitter broke quoted or commented semicolons');
+  assert(dbSplitSQL('UPDATE items SET name=1; --comment;\nSELECT name FROM items;').length===2,'SQL splitter broke line comments');
+  change('dbQ',"UPDATE items SET name='a;b'; SELECT name FROM items;");prompts=dbTest.prompts.length;el('dbQueryRun').click();await sleep(0);
+  assert(dbTest.prompts.length===prompts+1&&dbTest.calls.filter(call=>call.url.endsWith('/query')).at(-1).body.batch===true
+    && el('dbResult').textContent.includes('2 条 SQL 已提交')&&el('dbResult').textContent.includes('第 2 条'),'multi-SQL transaction or per-statement result missing');
+  change('dbQ','UPDATE items SET name=1; UPDATE FAIL');el('dbQueryRun').click();await sleep(0);
+  assert(el('dbResult').textContent.includes('已回滚'),'failed SQL transaction did not show rollback');
   oldCommandRead.resolve(response(oldCommandRead.data));await readBeforeCommand;
   assert(!el('dbDataTable').querySelector('button')&&el('dbDataTable').textContent.includes('刷新'),'raw write allowed an earlier GET to revive old row tokens');
   dbTest.holdQuery=true;change('dbQ','SELECT delayed');el('dbQueryRun').click();await sleep(0);const query=dbTest.queries.shift();
@@ -216,6 +226,9 @@ const run = String.raw`<script>
   await open('old','legacy');dbTest.holdRows=false;staleRows.resolve(response(staleRows.data));await loading;
   assert(el('dbQ')&&!el('dbDataTable')&&el('dbBody').textContent.includes('升级 Agent'),'late structured response replaced legacy console');
   [...el('dbBody').querySelectorAll('button')].find(b=>b.textContent==='升级 Agent').click();assert(dbTest.choices.at(-1)==='upgrade','same-version old Agent lacks upgrade entry');
+  const oldQueryCount=dbTest.calls.filter(call=>call.url.endsWith('/query')).length;
+  change('dbQ','UPDATE items SET name=1; SELECT name FROM items');el('dbQueryRun').click();await sleep(0);
+  assert(dbTest.calls.filter(call=>call.url.endsWith('/query')).length===oldQueryCount&&el('toast').textContent.includes('升级目标 Agent'),'old Agent received unsupported batch SQL');
   change('dbQ','SELECT 1');el('dbQueryRun').click();await sleep(0);assert(!Object.prototype.hasOwnProperty.call(dbTest.calls.filter(call=>call.url.endsWith('/query')).at(-1).body,'expected'),'legacy raw API received unsupported revision');
   dbTest.holdList='n1';selNode('n1');await sleep(0);const oldLists=dbTest.lists.splice(0);await open('n2',sqlName);
   dbTest.holdList=null;oldLists.forEach(request=>request.resolve(response({conns:request.snapshot})));await sleep(0);assert(dbFor==='n2'&&dbList[0].host==='db-b','late list response replaced current connection configuration');

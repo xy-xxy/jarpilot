@@ -71,7 +71,7 @@ func (a *apiServer) agentUpgradeConnection(id string) *agentConn {
 }
 
 func (a *apiServer) waitAgentUpgradeReconnect(id string, previous *agentConn, version string, cancelled func() bool) error {
-	deadline := time.Now().Add(180 * time.Second)
+	deadline := time.Now().Add(10 * time.Minute)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -86,7 +86,7 @@ func (a *apiServer) waitAgentUpgradeReconnect(id string, previous *agentConn, ve
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("下级 Agent 未在 180 秒内以新版本重新上线；为保护连接，跳过其跳板升级")
+			return fmt.Errorf("下级 Agent 未在 10 分钟内以新版本重新上线；为保护连接，跳过其跳板升级")
 		}
 		<-ticker.C
 	}

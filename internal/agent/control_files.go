@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,8 @@ import (
 )
 
 type fileDownloader func(fileID, dst, wantSHA string, size int64, transferID string) error
+
+var errFileChunkTimeout = errors.New("等待文件分块超时")
 
 // downloadPayload never falls back to HTTP when an operation authorizes an in-session transfer.
 func (c *Connector) downloadPayload(fileID, dst, wantSHA string, size int64, transferID, baseURL string, downloaders ...fileDownloader) error {
@@ -67,6 +70,10 @@ func (f *controlFileClient) deliver(msg *proto.Message) {
 }
 
 func (f *controlFileClient) request(ctx context.Context, p proto.FileChunkRequest) (*proto.Message, error) {
+	return f.requestWithTimeout(ctx, p, f.chunkTimeout)
+}
+
+func (f *controlFileClient) requestWithTimeout(ctx context.Context, p proto.FileChunkRequest, chunkTimeout time.Duration) (*proto.Message, error) {
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
@@ -86,7 +93,7 @@ func (f *controlFileClient) request(ctx context.Context, p proto.FileChunkReques
 		delete(f.pending, id)
 		f.mu.Unlock()
 	}()
-	timer := time.NewTimer(f.chunkTimeout)
+	timer := time.NewTimer(chunkTimeout)
 	defer timer.Stop()
 	if err := f.send(&proto.Message{Type: proto.TypeFileRequest, ID: id, Payload: payload}); err != nil {
 		return nil, fmt.Errorf("发送文件分块请求失败: %w", err)
@@ -97,13 +104,21 @@ func (f *controlFileClient) request(ctx context.Context, p proto.FileChunkReques
 	case <-ctx.Done():
 		return nil, fmt.Errorf("文件传输超时: %w", ctx.Err())
 	case <-timer.C:
-		return nil, fmt.Errorf("等待文件分块超时")
+		return nil, errFileChunkTimeout
 	case msg := <-ch:
 		return msg, nil
 	}
 }
 
 func (f *controlFileClient) download(fileID, dst, wantSHA string, size int64, transferID string) (err error) {
+	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, f.totalTimeout, f.chunkTimeout, 0)
+}
+
+func (f *controlFileClient) downloadUpgrade(fileID, dst, wantSHA string, size int64, transferID string) error {
+	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, proto.AgentUpgradeTimeout(size), 2*time.Minute, 2)
+}
+
+func (f *controlFileClient) downloadWithTimeout(fileID, dst, wantSHA string, size int64, transferID string, totalTimeout, chunkTimeout time.Duration, retries int) (err error) {
 	if transferID == "" || !downloadFileIDRe.MatchString(fileID) {
 		return fmt.Errorf("非法控制通道文件传输标识")
 	}
@@ -114,7 +129,7 @@ func (f *controlFileClient) download(fileID, dst, wantSHA string, size int64, tr
 	if decodeErr != nil || len(want) != sha256.Size {
 		return fmt.Errorf("非法文件 SHA256")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), f.totalTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), totalTimeout)
 	defer cancel()
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -139,7 +154,13 @@ func (f *controlFileClient) download(fileID, dst, wantSHA string, size int64, tr
 			return fmt.Errorf("文件传输超时: %w", ctx.Err())
 		default:
 		}
-		msg, err := f.request(ctx, proto.FileChunkRequest{TransferID: transferID, FileID: fileID, Offset: offset})
+		var msg *proto.Message
+		for attempt := 0; ; attempt++ {
+			msg, err = f.requestWithTimeout(ctx, proto.FileChunkRequest{TransferID: transferID, FileID: fileID, Offset: offset}, chunkTimeout)
+			if err == nil || attempt >= retries || !errors.Is(err, errFileChunkTimeout) {
+				break
+			}
+		}
 		if err != nil {
 			return err
 		}

@@ -5,10 +5,32 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const FileChunkSize = 256 << 10
 const MaxFileSize int64 = 2 << 30
+const AgentUpgradeChunkSize int64 = 32 << 10
+
+// AgentUpgradeTimeout allows roughly 8 KiB/s plus setup time, bounded so a
+// disconnected peer is eventually reported. Per-chunk idle timeouts still
+// detect stalled transfers much earlier.
+func AgentUpgradeTimeout(size int64) time.Duration {
+	const minimum = 10 * time.Minute
+	const maximum = 2 * time.Hour
+	if size <= 0 {
+		return minimum
+	}
+	seconds := size / (8 << 10)
+	if size%(8<<10) != 0 {
+		seconds++
+	}
+	limit := minimum + time.Duration(seconds)*time.Second
+	if limit > maximum {
+		return maximum
+	}
+	return limit
+}
 
 type FileChunkRequest struct {
 	TransferID string `json:"transfer_id"`

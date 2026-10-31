@@ -25,6 +25,7 @@ const (
 	TypeResp         = "resp"     // agent -> server，操作结果
 	TypeFileRequest  = "file_req" // agent -> server，在已有控制连接内按块下载
 	TypeFileResponse = "file_resp"
+	TypeSecureAck    = "secure_ack"
 )
 
 // 远程操作（与 agent 本地 API 语义一致）
@@ -116,6 +117,7 @@ const (
 	ActionDBRemove = "db_remove"
 	ActionDBPing   = "db_ping"
 	ActionDBQuery  = "db_query"
+	ActionDBBatch  = "db_batch"
 	ActionDBData   = "db_data"
 	// Agent TCP relay, used by the controller to reach another Agent through this one.
 	ActionRelayOpen  = "relay_open"
@@ -250,6 +252,7 @@ type NodeInfo struct {
 	BackupDelete         bool   `json:"backup_delete,omitempty"`
 	BackupNotes          bool   `json:"backup_notes,omitempty"`
 	DBData               bool   `json:"db_data,omitempty"`
+	SQLBatch             bool   `json:"sql_batch,omitempty"`
 	MachineReboot        bool   `json:"machine_reboot,omitempty"`
 	RebootControl        bool   `json:"reboot_control,omitempty"`
 	FileManage           bool   `json:"file_manage,omitempty"`
@@ -269,6 +272,7 @@ type NodeInfo struct {
 	MachineEnv           bool   `json:"machine_env,omitempty"`
 	SystemTime           bool   `json:"system_time,omitempty"`
 	TerminalExec         bool   `json:"terminal_exec,omitempty"`
+	EncryptedControl     bool   `json:"encrypted_control,omitempty"`
 }
 
 type Message struct {
@@ -286,6 +290,7 @@ type Message struct {
 	OK      bool            `json:"ok,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
 	Error   string          `json:"error,omitempty"`
+	Proof   string          `json:"proof,omitempty"`
 }
 
 type LogsPayload struct {

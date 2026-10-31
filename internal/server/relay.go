@@ -230,11 +230,11 @@ func (c *relayTunnelConn) Write(b []byte) (int, error) {
 	}
 	n := 0
 	for n < len(b) {
-		end := n + 32*1024
+		end := n + 64*1024
 		if end > len(b) {
 			end = len(b)
 		}
-		if _, err := c.call(proto.ActionRelayWrite, proto.RelayPayload{ID: c.id, Data: b[n:end]}, 25*time.Second); err != nil {
+		if _, err := c.call(proto.ActionRelayWrite, proto.RelayPayload{ID: c.id, Data: b[n:end]}, 2*time.Minute); err != nil {
 			return n, err
 		}
 		n = end
