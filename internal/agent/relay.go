@@ -27,7 +27,17 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 	}
 	switch action {
 	case proto.ActionRelayOpen:
-		if p.Service != "" {
+		if strings.HasPrefix(p.Service, "@db:") {
+			if p.Address != "" {
+				return nil, fmt.Errorf("数据库代理不能指定任意地址")
+			}
+			name := strings.TrimPrefix(p.Service, "@db:")
+			configured, ok := c.dbmgr.get(name)
+			if !ok || !validDBType(configured.Type) || configured.Host == "" || configured.Port < 1 || configured.Port > 65535 {
+				return nil, fmt.Errorf("数据库连接 %q 不存在或无效", name)
+			}
+			p.Address = net.JoinHostPort(configured.Host, strconv.Itoa(configured.Port))
+		} else if p.Service != "" {
 			if p.Address != "" {
 				return nil, fmt.Errorf("服务控制台不能指定任意目标地址")
 			}
@@ -53,6 +63,9 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 			c.relays = make(map[string]net.Conn)
 			c.relayTimers = make(map[string]*time.Timer)
 		}
+		if c.relayTimeouts == nil {
+			c.relayTimeouts = make(map[string]time.Duration)
+		}
 		if len(c.relays) >= 64 {
 			c.relayMu.Unlock()
 			_ = conn.Close()
@@ -64,7 +77,12 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 			return nil, fmt.Errorf("relay id 已存在")
 		}
 		c.relays[p.ID] = conn
-		c.relayTimers[p.ID] = time.AfterFunc(relayIdleTimeout, func() {
+		idleTimeout := relayIdleTimeout
+		if strings.HasPrefix(p.Service, "@db:") {
+			idleTimeout = 30 * time.Minute
+		}
+		c.relayTimeouts[p.ID] = idleTimeout
+		c.relayTimers[p.ID] = time.AfterFunc(idleTimeout, func() {
 			if stale := c.takeRelay(p.ID); stale != nil {
 				_ = stale.Close()
 			}
@@ -371,6 +389,7 @@ func (c *Connector) takeRelay(id string) net.Conn {
 		timer.Stop()
 	}
 	delete(c.relayTimers, id)
+	delete(c.relayTimeouts, id)
 	return conn
 }
 
@@ -380,7 +399,11 @@ func (c *Connector) touchRelay(id string) net.Conn {
 	conn := c.relays[id]
 	if conn != nil {
 		if timer := c.relayTimers[id]; timer != nil {
-			timer.Reset(relayIdleTimeout)
+			timeout := c.relayTimeouts[id]
+			if timeout <= 0 {
+				timeout = relayIdleTimeout
+			}
+			timer.Reset(timeout)
 		}
 	}
 	return conn

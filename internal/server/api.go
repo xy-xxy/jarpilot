@@ -57,6 +57,7 @@ type apiServer struct {
 	sessions    *sessionStore
 	operations  *OperationTracker
 	consoles    *consolePortals
+	dbProxy     *databaseProxyManager
 	cryptoState appCryptoState
 }
 
@@ -68,6 +69,7 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	a := &apiServer{hub: hub, cfg: cfg, paths: paths, startedAt: time.Now(),
 		audit: NewAuditor(paths.AuditLog()), dialer: dialer, loginLimit: newAuthLimiter(), accounts: accounts, sessions: newSessionStore(), operations: newOperationTracker()}
 	a.consoles = newConsolePortals(a)
+	a.dbProxy = newDatabaseProxyManager(hub)
 	if len(updaters) > 0 {
 		a.updater = updaters[0]
 	}
@@ -82,6 +84,9 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/logout", a.auth(a.handleLogout))
 	mux.HandleFunc("/api/users", a.auth(a.handleUsers))
 	mux.HandleFunc("/api/users/", a.auth(a.handleUser))
+	mux.HandleFunc("/api/roles", a.auth(a.handleRoles))
+	mux.HandleFunc("/api/roles/", a.auth(a.handleRoles))
+	mux.HandleFunc("/api/db-proxy", a.auth(a.handleDatabaseProxy))
 	mux.HandleFunc("/api/me", a.auth(a.handleMe))
 	mux.HandleFunc("/api/audit", a.auth(a.handleAudit))
 	mux.HandleFunc("/api/audit/clear", a.auth(a.handleAuditClear))
@@ -627,7 +632,7 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 			a.operationPhase(r, "已跳过 JAR："+a.hub.NodeLabel(nid), i+1, len(targets))
 			continue
 		}
-		data, err := a.callFile(nid, proto.ActionUpdateJar, svcName, payload, updateJarTimeout)
+		data, err := a.callFile(nid, proto.ActionUpdateJar, svcName, payload, proto.AgentUpgradeTimeout(size)+15*time.Minute)
 		if err != nil {
 			entry["ok"] = false
 			entry["error"] = err.Error()
@@ -707,7 +712,17 @@ func (a *apiServer) handleFilePush(w http.ResponseWriter, r *http.Request, nodeI
 }
 
 // roleOf 判定请求身份：admin 全权 / viewer 只读 / "" 未认证。
-func (a *apiServer) roleOf(r *http.Request) string { return a.principalOf(r).Role }
+func (a *apiServer) roleOf(r *http.Request) string {
+	p := a.principalOf(r)
+	if a.accounts == nil {
+		return p.Role
+	}
+	roleID := p.RoleID
+	if roleID == "" {
+		roleID = p.Role
+	}
+	return a.accounts.effectiveRole(roleID, p.Role, r.Method, r.URL.Path)
+}
 
 func (a *apiServer) principalOf(r *http.Request) principal {
 	if p, ok := r.Context().Value(principalContextKey{}).(principal); ok {
@@ -724,7 +739,7 @@ func (a *apiServer) principalOf(r *http.Request) principal {
 	}
 	if a.accounts != nil {
 		if u, valid := a.accounts.authenticate(username, password); valid {
-			return principal{Username: u.Username, Role: u.Role, Hash: u.Hash}
+			return principal{Username: u.Username, Role: a.accounts.baseRole(u.Role), RoleID: u.Role, Hash: u.Hash}
 		}
 		return principal{}
 	}
@@ -772,7 +787,21 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 		if basicAttempt {
 			limiter.success(ip)
 		}
-		if !safeMethod(r.Method) && !roleMayMutate(p.Role, r.Method, r.URL.Path) {
+		roleID := p.RoleID
+		if roleID == "" {
+			roleID = p.Role
+		}
+		if safeMethod(r.Method) && a.accounts != nil {
+			if menu := roleMenuForRoute(r.URL.Path); menu != "" && !a.accounts.menuAllowed(roleID, menu) {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权查看此菜单"))
+				return
+			}
+		}
+		authorizedRole := p.Role
+		if a.accounts != nil {
+			authorizedRole = a.accounts.effectiveRole(roleID, p.Role, r.Method, r.URL.Path)
+		}
+		if !safeMethod(r.Method) && (!roleMayMutate(authorizedRole, r.Method, r.URL.Path) || (a.accounts != nil && !a.accounts.actionAllowed(roleID, r.Method, r.URL.Path))) {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权执行此操作"))
 			a.audit.LogUser(p.Role, p.Username, r, http.StatusForbidden)
 			return
@@ -894,7 +923,19 @@ func requestErrorStatus(code int, err error) int {
 func (a *apiServer) handleMe(w http.ResponseWriter, r *http.Request) {
 	p := a.principalOf(r)
 	all := a.accounts == nil || p.Role == "admin" || a.accounts.allNodes(p.Username)
-	writeJSON(w, http.StatusOK, map[string]string{"role": p.Role, "username": p.Username, "csrf": p.CSRF, "all_nodes": strconv.FormatBool(all)})
+	roleID := p.RoleID
+	if roleID == "" {
+		roleID = p.Role
+	}
+	identity := map[string]string{"role": p.Role, "role_id": roleID, "username": p.Username, "csrf": p.CSRF, "all_nodes": strconv.FormatBool(all)}
+	if a.accounts != nil {
+		if policy, ok := a.accounts.rolePermissions(roleID); ok {
+			identity["role_name"] = policy.Name
+			identity["menus"] = strings.Join(policy.Menus, ",")
+			identity["actions"] = strings.Join(policy.Actions, ",")
+		}
+	}
+	writeJSON(w, http.StatusOK, identity)
 }
 
 // 控制端所在机器的设备信息 + 服务端元信息

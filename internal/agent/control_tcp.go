@@ -275,6 +275,8 @@ func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader, key [32]byte, 
 			downloader := fileDownloader(files.download)
 			if m.Action == proto.ActionAgentUpdate {
 				downloader = files.downloadUpgrade
+			} else if m.Action == proto.ActionUpdateJar {
+				downloader = files.downloadJar
 			}
 			data, err := c.handle(&m, downloader)
 			resp := &proto.Message{Type: proto.TypeResp, ID: m.ID}

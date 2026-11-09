@@ -118,6 +118,10 @@ func (f *controlFileClient) downloadUpgrade(fileID, dst, wantSHA string, size in
 	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, proto.AgentUpgradeTimeout(size), 2*time.Minute, 2)
 }
 
+func (f *controlFileClient) downloadJar(fileID, dst, wantSHA string, size int64, transferID string) error {
+	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, proto.AgentUpgradeTimeout(size), 2*time.Minute, 2)
+}
+
 func (f *controlFileClient) downloadWithTimeout(fileID, dst, wantSHA string, size int64, transferID string, totalTimeout, chunkTimeout time.Duration, retries int) (err error) {
 	if transferID == "" || !downloadFileIDRe.MatchString(fileID) {
 		return fmt.Errorf("非法控制通道文件传输标识")

@@ -153,6 +153,10 @@ func newServiceConsoleConn(h *Hub, nodeID, service string) (*relayTunnelConn, er
 	return openRelayTunnelConn(h, nodeID, "", service)
 }
 
+func newDatabaseProxyConn(h *Hub, nodeID, name string) (*relayTunnelConn, error) {
+	return openRelayTunnelConn(h, nodeID, "", "@db:"+name)
+}
+
 func openRelayTunnelConn(h *Hub, via, target, service string) (*relayTunnelConn, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {

@@ -118,6 +118,9 @@ func (p *Program) setup() error {
 }
 
 func (p *Program) serve() {
+	if h, ok := p.httpSrv.Handler.(*handlerWithConsoles); ok {
+		defer h.consoles.api.dbProxy.Close()
+	}
 	log.Printf("jarpilot-server 启动，监听 %s，数据目录 %s", p.cfg.ListenAddr, p.dataDir)
 	if isExternallyBound(p.cfg.ListenAddr) && p.cfg.TLSCertFile == "" {
 		log.Printf("安全警告：当前监听未启用 TLS，管理密码和 Agent Token 将以明文传输；请仅用于可信内网，公网部署应启用 TLS")
@@ -153,6 +156,7 @@ func (p *Program) Stop(s service.Service) error {
 	if p.httpSrv != nil {
 		if h, ok := p.httpSrv.Handler.(*handlerWithConsoles); ok {
 			h.consoles.Close()
+			h.consoles.api.dbProxy.Close()
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

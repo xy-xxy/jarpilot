@@ -63,7 +63,13 @@ func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders
 		return nil, fmt.Errorf("创建 jar 所在目录失败: %w", err)
 	}
 	tmp := spec.JarPath + ".jptmp"
-	if err := c.downloadPayload(p.FileID, tmp, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...); err != nil {
+	var downloadErr error
+	if p.TransferID == "" {
+		downloadErr = c.downloadFileWithTimeout(p.FileID, tmp, p.SHA256, proto.AgentUpgradeTimeout(p.Size), p.DownloadBaseURL)
+	} else {
+		downloadErr = c.downloadPayload(p.FileID, tmp, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...)
+	}
+	if err := downloadErr; err != nil {
 		_ = os.Remove(tmp)
 		return nil, err
 	}

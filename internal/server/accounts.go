@@ -37,13 +37,18 @@ type accountView struct {
 }
 
 type accountStore struct {
-	mu    sync.RWMutex
-	path  string
-	users map[string]accountRecord
+	mu       sync.RWMutex
+	path     string
+	rolePath string
+	users    map[string]accountRecord
+	roles    map[string]roleDefinition
 }
 
 func openAccounts(path string, cfg *Config) (*accountStore, error) {
 	store := &accountStore{path: path, users: make(map[string]accountRecord)}
+	if err := store.loadRoles(); err != nil {
+		return nil, err
+	}
 	data, err := securefile.ReadFile(path)
 	if err == nil {
 		var records []accountRecord
@@ -51,7 +56,7 @@ func openAccounts(path string, cfg *Config) (*accountStore, error) {
 			return nil, fmt.Errorf("解析账号文件失败: %w", err)
 		}
 		for _, record := range records {
-			if !validAccountName(record.Username) || !validAccountRole(record.Role) || record.Hash == "" || store.users[record.Username].Username != "" {
+			if !validAccountName(record.Username) || !store.validRoleLocked(record.Role) || record.Hash == "" || store.users[record.Username].Username != "" {
 				return nil, fmt.Errorf("账号文件包含无效或重复账号")
 			}
 			store.users[record.Username] = record
@@ -103,6 +108,13 @@ func newAccountRecord(username, role, password string) (accountRecord, error) {
 	}
 	if !validAccountRole(role) {
 		return accountRecord{}, fmt.Errorf("账号角色无效")
+	}
+	return newAccountRecordForRole(username, role, password)
+}
+
+func newAccountRecordForRole(username, role, password string) (accountRecord, error) {
+	if !validAccountName(username) {
+		return accountRecord{}, fmt.Errorf("用户名需为 3 至 32 位字母、数字、点、下划线或横线")
 	}
 	if password == "" {
 		return accountRecord{}, fmt.Errorf("账号密码不能为空")
@@ -259,14 +271,17 @@ func (s *accountStore) create(username, role, password string, actorRole ...stri
 	if err := validateAccountPassword(password); err != nil {
 		return err
 	}
-	u, err := newAccountRecord(username, role, password)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.validRoleLocked(role) {
+		return fmt.Errorf("账号角色无效")
+	}
+	u, err := newAccountRecordForRole(username, role, password)
 	if err != nil {
 		return err
 	}
 	all := role == "admin"
 	u.AllNodes = &all
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if _, exists := s.users[username]; exists {
 		return fmt.Errorf("账号已存在")
 	}
@@ -307,11 +322,11 @@ func (s *accountStore) setPassword(username, password string, actorRole ...strin
 }
 
 func (s *accountStore) setRole(username, role string, actorRole ...string) error {
-	if !validAccountRole(role) {
-		return fmt.Errorf("账号角色无效")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.validRoleLocked(role) {
+		return fmt.Errorf("账号角色无效")
+	}
 	u, ok := s.users[username]
 	if !ok {
 		return fmt.Errorf("账号不存在")

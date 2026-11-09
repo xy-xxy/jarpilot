@@ -31,11 +31,12 @@ type SysInfo struct {
 	AgentVer      string         `json:"agent_ver"`
 }
 
-// PhysicalDisk represents a whole block device. Capacity is the disk's raw
-// size; filesystem used/free cannot be inferred reliably from this value.
+// PhysicalDisk represents a whole block device. Used contains the sum of
+// identifiable mounted filesystems on this disk; nil means it is unavailable.
 type PhysicalDisk struct {
-	Name string `json:"name"`
-	Size uint64 `json:"size"`
+	Name string  `json:"name"`
+	Size uint64  `json:"size"`
+	Used *uint64 `json:"used,omitempty"`
 }
 
 type cpuTicks struct{ idle, total uint64 }
@@ -86,6 +87,7 @@ func CollectSysInfo(dataDir string) SysInfo {
 	si.MemTotal, si.MemUsed = memInfo()
 	si.DiskTotal, si.DiskUsed = diskInfo(dataDir)
 	si.PhysicalDisks = physicalDisks()
+	populatePhysicalDiskUsage(si.PhysicalDisks)
 	si.UptimeSec = uptimeSec()
 	si.DiskIO, si.NetworkIO = collectMachineMetrics(dataDir)
 	return si

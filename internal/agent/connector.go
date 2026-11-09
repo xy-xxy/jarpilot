@@ -48,6 +48,7 @@ type Connector struct {
 	controlGate   *controlHandshakeGate
 	relays        map[string]net.Conn
 	relayTimers   map[string]*time.Timer
+	relayTimeouts map[string]time.Duration
 	rebootMu      sync.Mutex
 	rebootAt      time.Time
 	rebootTimer   *time.Timer

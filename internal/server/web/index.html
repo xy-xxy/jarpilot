@@ -253,12 +253,14 @@
   .svc-title .svc-drag-handle { flex: none; }
   #serviceTable .svc-actions { min-width: 180px; max-width: 260px; white-space: normal; }
   #serviceTable .svc-actions button { margin-top: 2px; margin-bottom: 2px; }
-  .svc-actions button[class^="svc-action-"] { border-color: transparent; font-weight: 600; }
+  .svc-actions button[class^="svc-action-"] { min-height: 29px; padding: 5px 9px; border: 1px solid transparent; border-radius: 9px; font-weight: 600; }
   .svc-actions .svc-action-start { background: var(--ok-bg); color: var(--ok); }
   .svc-actions .svc-action-stop { background: var(--warn-bg); color: var(--warn); }
   .svc-actions .svc-action-restart, .svc-actions .svc-action-open { background: var(--selected); color: var(--accent); }
   .svc-actions .svc-action-log { background: var(--stripe); color: var(--text); }
   .svc-actions .svc-action-edit { background: var(--action-edit-bg); color: var(--action-edit); }
+  .svc-actions .svc-action-check { background: var(--ok-bg); color: var(--ok); }
+  .svc-actions .svc-action-reload { background: var(--warn-bg); color: var(--warn); }
   .svc-actions .svc-action-delete { background: var(--bad-bg); color: var(--bad); }
   .svc-actions button[class^="svc-action-"]:hover:not(:disabled), .svc-actions button[class^="svc-action-"]:focus-visible { border-color: currentColor; }
   .svc-drag-handle { display: none; cursor: grab; touch-action: none; user-select: none; min-width: 54px; min-height: 25px; padding: 3px 6px; border: 1px dashed var(--border); border-radius: 7px; background: var(--filebox); color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
@@ -369,6 +371,33 @@
   .fb-text.has { color: var(--text); }
   .fb-clear { color: var(--muted); padding: 0 4px; font-size: 13px; }
   .fb-clear:hover { color: var(--bad); }
+  .jar-batch-map { margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .jar-batch-map table { width: 100%; table-layout: fixed; margin: 0; }
+  .jar-batch-map th, .jar-batch-map td { padding: 7px 9px; text-align: left; vertical-align: middle; }
+  .jar-batch-map th:first-child { width: 48%; }
+  .jar-batch-map td:first-child { overflow-wrap: anywhere; }
+  .jar-batch-map select { width: 100%; min-width: 0; }
+  .jar-batch-map .d-note { margin: 0; padding: 8px 10px; border-top: 1px solid var(--border); }
+  .jar-batch-target-row td { padding-top: 0; }
+  .jar-batch-target-row details { border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; background: var(--filebox); }
+  .jar-batch-target-row summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  .jar-batch-target-list { display: flex; flex-wrap: wrap; gap: 5px 10px; max-height: 112px; overflow-y: auto; padding: 8px 2px 2px; }
+  .jar-batch-target-list label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 12px; }
+  [data-role-hidden] { display: none !important; }
+  .sibar > #siData[data-role-hidden] { display: none !important; }
+  .role-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px 10px; margin: 8px 0 14px; }
+  #accountDrawer .role-grid label { display: flex; align-items: center; gap: 7px; margin: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); cursor: pointer; }
+  #accountDrawer .role-grid input[type="checkbox"] { display: inline-block; flex: 0 0 16px; width: 16px; height: 16px; min-height: 16px; margin: 0; padding: 0; }
+  .account-reset-inline { display: flex; align-items: center; gap: 8px; width: 100%; flex-wrap: wrap; padding: 7px 0 3px; }
+  .account-reset-inline[hidden] { display: none; }
+  .account-reset-inline input { flex: 1 1 180px; min-width: 160px; max-width: 360px; }
+  .account-more { position: relative; }
+  .account-more > summary { list-style: none; min-height: 30px; padding: 5px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); color: var(--text); font-size: 12px; cursor: pointer; }
+  .account-more > summary::-webkit-details-marker { display: none; }
+  .account-more > summary::after { content: ' ▾'; color: var(--muted); }
+  .account-more[open] > summary { border-color: var(--accent); color: var(--accent); }
+  .account-more-menu { position: absolute; z-index: 4; top: calc(100% + 5px); right: 0; display: grid; gap: 4px; min-width: 132px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: 0 10px 24px rgba(0,0,0,.15); }
+  .account-more-menu button { width: 100%; text-align: left; white-space: nowrap; }
   /* 抽屉 */
   .drawer-bg { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 15; display: none; }
   .drawer { position: fixed; top: 0; right: 0; width: min(680px, 94vw); max-width: 100vw; height: 100vh; height: 100dvh;
@@ -383,6 +412,17 @@
   #accountDrawer label { display: block; margin: 12px 0; font-size: 12px; color: var(--muted); }
   #accountDrawer label input, #accountDrawer label select { display: block; width: 100%; min-height: 34px; margin: 5px 0 0; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; color: var(--text); }
   #accountDrawer h3 { font-size: 14px; margin-bottom: 9px; }
+  .account-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .account-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .account-list-head h3 { margin: 0 !important; }
+  .account-dialog { width: min(460px, calc(100vw - 28px)); max-height: min(88vh, 720px); margin: auto; padding: 0; border: 1px solid var(--border); border-radius: 15px; background: var(--panel); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.32); }
+  .account-dialog::backdrop { background: rgba(5, 11, 24, .62); }
+  .account-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--border); }
+  .account-dialog-head h3 { margin: 0; font-size: 16px; }
+  .account-dialog-body { padding: 4px 18px 18px; }
+  .account-dialog label { display: block; margin: 14px 0; color: var(--muted); font-size: 12px; }
+  .account-dialog label input, .account-dialog label select { display: block; width: 100%; min-height: 36px; margin-top: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); color: var(--text); font-size: 13px; }
+  .account-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   #accountNodeAccess { max-width: 1100px; margin-left: auto; margin-right: auto; }
   .node-access-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
   .node-access-head .d-note { margin: 0; }
@@ -507,7 +547,7 @@
 </head>
 <body>
 <header>
-  <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-controls="nodeSidebar" aria-expanded="false" onclick="toggleSidebar()">☰ 节点</button>
+  <button class="sidebar-toggle" id="sidebarToggle" data-role-menu="machines" type="button" aria-controls="nodeSidebar" aria-expanded="false" onclick="toggleSidebar()">☰ 节点</button>
   <h1 style="cursor:pointer" title="返回主页" onclick="goHome()"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzI1NjNlYiIvPjxwYXRoIGQ9Ik0zLjQgMjAgTDIxIDEyIEwzLjQgNCBWMTAgTDE0LjUgMTIgTDMuNCAxNCBaIiBmaWxsPSIjZmZmIi8+PC9zdmc+" width="22" height="22" style="vertical-align:-5px;margin-right:6px;border-radius:5px">JarPilot 控制台</h1>
   <span class="sub" id="summary">加载中…</span>
   <span class="header-actions">
@@ -531,11 +571,11 @@
 </header>
 <div class="layout">
   <div class="sidebar-shade" onclick="toggleSidebar(false)"></div>
-  <div class="sidebar" id="nodeSidebar">
+  <div class="sidebar" id="nodeSidebar" data-role-menu="machines">
   <div class="sidebar-search"><span class="search-icon" aria-hidden="true">⌕</span><input id="nodeSearch" placeholder="搜索机器、IP、分组…" aria-label="搜索机器、IP、分组" oninput="renderNodes()"></div>
   <div id="sidebarTools" class="sidebar-tools" hidden>
-    <button id="addNodeBtn" data-icon="＋" type="button" onclick="openAddNode()" hidden>添加机器</button>
-    <button id="newNodeGroupBtn" data-icon="＋" type="button" onclick="openNodeGroupEditor('create')" hidden>新建分组</button>
+    <button id="addNodeBtn" data-icon="＋" data-role-action="machine.add" type="button" onclick="openAddNode()" hidden>添加机器</button>
+    <button id="newNodeGroupBtn" data-icon="＋" data-role-action="machine.group" type="button" onclick="openNodeGroupEditor('create')" hidden>新建分组</button>
     <button id="resetNodeGroupOrderBtn" data-icon="↺" type="button" onclick="submitNodeGroupOrder([])" hidden>恢复组序</button>
   </div>
   <div id="nodeGroupError" class="node-group-note" role="status" hidden></div>
@@ -543,7 +583,7 @@
     <strong id="nodeGroupEditorTitle"></strong>
     <div id="nodeGroupNameField"><label for="nodeGroupNameInput">分组名称</label><input id="nodeGroupNameInput" autocomplete="off"></div>
     <div id="nodeMoveGroupField" hidden><label for="nodeMoveGroupSelect">目标分组</label><select id="nodeMoveGroupSelect"></select></div>
-    <div style="display:flex;flex-wrap:wrap;gap:4px"><button id="nodeGroupSaveBtn" type="submit" class="primary">保存</button><button id="nodeGroupCancelBtn" type="button" onclick="closeNodeGroupEditor()">取消</button></div>
+    <div style="display:flex;flex-wrap:wrap;gap:4px"><button id="nodeGroupSaveBtn" data-role-action="machine.group" type="submit" class="primary">保存</button><button id="nodeGroupCancelBtn" type="button" onclick="closeNodeGroupEditor()">取消</button></div>
     <div id="nodeGroupMessage" class="node-group-note" role="status" style="color:var(--bad)"></div>
   </form>
   <div id="nodeOrderHint" class="node-group-note" role="status" hidden></div>
@@ -554,7 +594,7 @@
 
 <div class="drawer-bg" id="drawerBg" onclick="closeDrawers()"></div>
 
-<div class="drawer" id="serviceDrawer" role="dialog" aria-modal="true" aria-labelledby="serviceDrawerTitle">
+<div class="drawer" id="serviceDrawer" data-role-menu="services" role="dialog" aria-modal="true" aria-labelledby="serviceDrawerTitle">
   <div class="d-resize" onmousedown="startResize(event, 'serviceDrawer')"></div>
   <div class="d-head"><strong id="serviceDrawerTitle">添加服务</strong>
     <span><button onclick="closeDrawers()">关闭</button></span>
@@ -626,11 +666,11 @@
       <button onclick="closeDrawers()">关闭</button>
     </span>
   </div>
-  <input id="u_jar" type="file" accept=".jar" style="position:absolute;width:1px;height:1px;opacity:0;clip-path:inset(50%)" onchange="updateJarFileChanged()">
+  <input id="u_jar" type="file" accept=".jar" multiple style="position:absolute;width:1px;height:1px;opacity:0;clip-path:inset(50%)" onchange="updateJarFileChanged()">
   <div class="d-body" id="updBody"></div>
 </div>
 
-<div class="drawer" id="jdkDrawer">
+<div class="drawer" id="jdkDrawer" data-role-menu="jdk">
   <div class="d-resize" onmousedown="startResize(event, 'jdkDrawer')"></div>
   <div class="d-head"><strong id="jdkTitle">JDK 管理</strong>
     <span><button onclick="loadJdks(true)">刷新</button><button onclick="closeDrawers()">关闭</button></span>
@@ -638,7 +678,7 @@
   <div class="d-body" id="jdkBody"></div>
 </div>
 
-<div class="drawer" id="dbDrawer">
+<div class="drawer" id="dbDrawer" data-role-menu="database">
   <div class="d-resize" onmousedown="startResize(event, 'dbDrawer')"></div>
   <div class="d-head"><strong id="dbTitle">数据库查询</strong>
     <span><button onclick="closeDrawers()">关闭</button></span>
@@ -654,7 +694,7 @@
   <div class="d-body" id="nacosManageBody"></div>
 </div>
 
-<div class="drawer" id="ngDrawer">
+<div class="drawer" id="ngDrawer" data-role-menu="proxy">
   <div class="d-resize" onmousedown="startResize(event, 'ngDrawer')"></div>
   <div class="d-head"><strong id="ngTitle">Nginx 管理</strong>
     <span><button onclick="ngRender('setup')">设置</button><button onclick="closeDrawers()">关闭</button></span>
@@ -666,26 +706,19 @@
   <div class="d-resize" onmousedown="startResize(event, 'accountDrawer')"></div>
   <div class="d-head"><strong id="accountTitle">账号设置</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
   <div class="d-body">
-    <div class="card"><strong id="currentAccount">当前账号</strong>
-      <form id="changePasswordForm" onsubmit="event.preventDefault();changeOwnPassword()" style="margin-top:14px">
-        <label>原密码<input id="ownOldPassword" type="password" autocomplete="current-password" required></label>
-        <label>新密码（至少 8 个字符）<input id="ownNewPassword" type="password" autocomplete="new-password" minlength="8" required></label>
-        <label>确认新密码<input id="ownConfirmPassword" type="password" autocomplete="new-password" required></label>
-        <button class="primary" type="submit">修改我的密码</button>
-      </form>
-    </div>
+    <div class="card account-summary"><strong id="currentAccount">当前账号</strong><button type="button" onclick="openOwnPasswordDialog()">修改我的密码</button></div>
     <div id="accountAdminArea" hidden>
-      <div class="card"><h3>添加账号</h3>
-        <form id="createAccountForm" onsubmit="event.preventDefault();createAccount()">
-          <label>用户名（3–32 位字母、数字、点、下划线或横线）<input id="newAccountName" autocomplete="off" required></label>
-          <label>权限<select id="newAccountRole" onchange="updateAccountRoleHint()"><option value="developer">开发</option><option value="operator">运维</option><option value="manager">管理员</option><option value="admin">超级管理员 admin</option></select></label>
-          <div id="accountRoleHint" class="d-note">开发：新增机器和服务、新增及编辑数据库连接，管理文件与备份、清空服务日志、操作反向代理，并可修改数据库数据及执行 MySQL/Oracle SQL。</div>
-          <label>初始密码（默认 123456789，可修改）<input id="newAccountPassword" type="password" autocomplete="new-password" minlength="8" value="123456789" required></label>
-          <button class="primary" type="submit">添加账号</button>
-          <p class="d-note">新建的非超级管理员账号默认不显示机器；创建后在账号列表分配机器查看权限。</p>
-        </form>
+      <div class="card"><div class="account-list-head"><h3>账号列表</h3><button id="openCreateAccountBtn" class="primary" data-role-action="accounts.manage" type="button" onclick="openCreateAccountDialog()">添加账号</button></div><div id="accountList" style="margin-top:10px"></div></div>
+      <div class="card" id="roleAdminCard" hidden><h3>角色管理</h3>
+        <p class="d-note">开发、运维是基础角色；新角色直接选择菜单和操作按钮。超级管理员固定全权，不在这里配置。</p>
+        <label>编辑已有角色 / 新建角色<select id="roleEditorSelect" onchange="renderRoleEditor()"></select></label>
+        <div id="roleEditorMode" class="d-note"></div>
+        <label>角色标识（新建时可留空自动生成）<input id="roleEditorID" maxlength="32" placeholder="如 release_operator；留空自动生成"></label>
+        <label>角色名称（必填）<input id="roleEditorName" maxlength="40" placeholder="如 发布运维"></label>
+        <h4>可见菜单</h4><div id="roleMenuChoices" class="role-grid"></div>
+        <h4>操作按钮</h4><div id="roleActionChoices" class="role-grid"></div>
+        <div class="responsive-toolbar"><button class="primary" type="button" onclick="saveRoleEditor()">保存角色</button><button id="deleteRoleButton" class="danger" type="button" onclick="deleteRoleEditor()">删除角色</button></div>
       </div>
-      <div class="card"><h3>账号列表</h3><div id="accountList" style="margin-top:10px"></div></div>
       <div class="card" id="accountNodeAccess" hidden>
         <div class="node-access-head"><div><h3 id="accountNodeAccessTitle">机器查看权限</h3><p class="d-note">未授权的机器不会出现在此账号的节点列表中，也不能直接调用对应接口。</p></div><span class="node-access-count" id="accountNodeSelectedCount">已选 0 台</span></div>
         <label class="node-access-all"><input id="accountAllNodes" type="checkbox" onchange="accountAllNodesChanged()"><span class="node-access-all-copy"><strong>查看全部机器</strong><small>自动包含今后新增的机器；开启后无需逐台选择</small></span></label>
@@ -693,16 +726,30 @@
         <div id="accountNodeChoices" role="group" aria-label="可查看的机器"></div>
         <div class="node-access-actions"><button class="primary" type="button" onclick="saveAccountNodeAccess()">保存机器权限</button><button type="button" onclick="document.getElementById('accountNodeAccess').hidden=true">取消</button></div>
       </div>
-      <div class="card"><h3>重置账号密码</h3>
-        <form onsubmit="event.preventDefault();resetAccountPassword()">
-          <label>目标账号<select id="resetAccountName"></select></label>
-          <label>新密码（至少 8 个字符）<input id="resetAccountPassword" type="password" autocomplete="new-password" minlength="8" required></label>
-          <button type="submit">重置密码</button>
-        </form>
-      </div>
     </div>
   </div>
 </div>
+
+<dialog id="ownPasswordDialog" class="account-dialog" aria-labelledby="ownPasswordDialogTitle">
+  <div class="account-dialog-head"><h3 id="ownPasswordDialogTitle">修改我的密码</h3><button type="button" onclick="closeAccountDialog('ownPasswordDialog')">关闭</button></div>
+  <form id="changePasswordForm" class="account-dialog-body" onsubmit="event.preventDefault();changeOwnPassword()">
+    <label>原密码<input id="ownOldPassword" type="password" autocomplete="current-password" required></label>
+    <label>新密码（至少 8 个字符）<input id="ownNewPassword" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>确认新密码<input id="ownConfirmPassword" type="password" autocomplete="new-password" required></label>
+    <div class="account-dialog-actions"><button type="button" onclick="closeAccountDialog('ownPasswordDialog')">取消</button><button class="primary" type="submit">保存新密码</button></div>
+  </form>
+</dialog>
+<dialog id="createAccountDialog" class="account-dialog" aria-labelledby="createAccountDialogTitle">
+  <div class="account-dialog-head"><h3 id="createAccountDialogTitle">添加账号</h3><button type="button" onclick="closeAccountDialog('createAccountDialog')">关闭</button></div>
+  <form id="createAccountForm" class="account-dialog-body" onsubmit="event.preventDefault();createAccount()">
+    <label>用户名（3–32 位字母、数字、点、下划线或横线）<input id="newAccountName" autocomplete="off" required></label>
+    <label>角色<select id="newAccountRole" onchange="updateAccountRoleHint()"><option value="developer">开发</option><option value="operator">运维</option></select></label>
+    <div id="accountRoleHint" class="d-note">开发：新增机器和服务、新增及编辑数据库连接，管理文件与备份、清空服务日志、操作反向代理，并可修改数据库数据及执行 MySQL/Oracle SQL。</div>
+    <label>初始密码（默认 123456789，可修改）<input id="newAccountPassword" type="password" autocomplete="new-password" minlength="8" value="123456789" required></label>
+    <p class="d-note">新账号默认不显示机器；创建后在账号列表分配机器查看权限。</p>
+    <div class="account-dialog-actions"><button type="button" onclick="closeAccountDialog('createAccountDialog')">取消</button><button class="primary" data-role-action="accounts.manage" type="submit">创建账号</button></div>
+  </form>
+</dialog>
 
 <div class="drawer" id="machineEnvDrawer" role="dialog" aria-modal="true" aria-labelledby="machineEnvTitle">
   <div class="d-resize" onmousedown="startResize(event, 'machineEnvDrawer')"></div>
@@ -895,16 +942,18 @@ const nodeGroupsCollapsed = (() => {
   catch (e) { return new Set(); }
 })();
 
-function canManage() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager'); }
-function canServiceOperate() { return canOperate() || (svUpgradeRoleReady && myRole === 'developer'); }
-function canAddService() { return canServiceOperate(); }
-function canAddMachine() { return canOperate() || (svUpgradeRoleReady && myRole === 'developer'); }
-function canProxyOperate() { return canManage() || (svUpgradeRoleReady && myRole === 'developer'); }
-function canManageFilesAndBackups() { return canServiceOperate(); }
-function canRebootMachine() { return canManage(); }
-function canManageAccounts() { return canManage(); }
-function nodeGroupsAdmin() { return canManage() && (myRole === 'admin' || myAllNodes); }
-function canOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator'); }
+function assignedRoleAction(id, fallback = false) { return svUpgradeRoleReady && (myRoleActions === null ? fallback : myRoleActions.has(id)); }
+function assignedAnyRoleAction(ids) { return svUpgradeRoleReady && (myRoleActions === null ? false : ids.some(id => myRoleActions.has(id))); }
+function canManage() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || assignedAnyRoleAction(['accounts.manage','machine.reboot','machine.terminal','agent.upgrade','machine.group','jdk.manage','operations.cancel'])); }
+function canServiceOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator' || myRole === 'developer' || assignedAnyRoleAction(['service.add','service.edit','service.control','service.jar','service.file','service.backup','service.logs','service.console'])); }
+function canAddService() { return assignedRoleAction('service.add', canServiceOperate()); }
+function canAddMachine() { return assignedRoleAction('machine.add', canOperate() || myRole === 'developer'); }
+function canProxyOperate() { return roleMenuAllowed('proxy') && assignedRoleAction('proxy.manage', canManage() || myRole === 'developer'); }
+function canManageFilesAndBackups() { return assignedRoleAction('service.file', canServiceOperate()) || assignedRoleAction('service.backup', canServiceOperate()); }
+function canRebootMachine() { return assignedRoleAction('machine.reboot', canManage()); }
+function canManageAccounts() { return roleMenuAllowed('accounts') && assignedRoleAction('accounts.manage', canManage()); }
+function nodeGroupsAdmin() { return assignedRoleAction('machine.group', canManage()) && (myRole === 'admin' || myAllNodes); }
+function canOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator' || assignedAnyRoleAction(['machine.add','machine.remove','service.add','service.edit','service.control','service.jar','service.file','service.backup'])); }
 
 async function refreshNodeGroups(force = false) {
   if ((nodeGroupsLoading || nodeGroupOrderSyncing) && !force) return false;
@@ -1429,7 +1478,7 @@ function renderMain() {
     if (builtFor !== '__home__') {
       builtFor = '__home__';
       el.innerHTML = `
-      <div class="card home-server-card">
+      <div class="card home-server-card" data-role-menu="dashboard">
         <h2>控制端信息 ${myAllNodes ? `<button data-icon="≡" onclick="openLogs('@server')">控制端日志</button>` : ''} <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" data-icon="⇧" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span></h2>
         <div class="sibar">
           <span id="svData" style="display:flex;flex-wrap:wrap;gap:6px 18px">采集中…</span>
@@ -1447,11 +1496,11 @@ function renderMain() {
         <div id="svMeta"></div>
         <div id="svUpgradeWrap"></div>
       </div>
-      <div id="batchUpWrap"></div>
-      <div id="dialWrap"></div>
-      ${canManage() ? `<div class="card home-operation-card"><h2>操作任务 <span id="operationCount" style="font-size:12px;font-weight:400;color:var(--muted)">读取中…</span> <button data-icon="↻" type="button" onclick="loadOperations(true)">刷新</button></h2><div id="operationWrap" class="d-note">正在读取任务…</div></div>` : ''}
+      <div id="batchUpWrap" data-role-menu="machines"></div>
+      <div id="dialWrap" data-role-menu="machines"></div>
+      ${canManage() ? `<div class="card home-operation-card" data-role-menu="operations"><h2>操作任务 <span id="operationCount" style="font-size:12px;font-weight:400;color:var(--muted)">读取中…</span> <button data-icon="↻" type="button" onclick="loadOperations(true)">刷新</button></h2><div id="operationWrap" class="d-note">正在读取任务…</div></div>` : ''}
       ${canManage() ? `
-      <div class="card home-section-card">
+      <div class="card home-section-card" data-role-menu="operations">
         <h2 style="cursor:pointer" onclick="auditOpen=!auditOpen;renderAudit()">操作记录 <span id="auditArrow">▸</span></h2>
         <div id="auditWrap"></div>
       </div>` : ''}
@@ -1471,11 +1520,11 @@ function renderMain() {
     <div class="card node-info-island">
       <h2 id="nodeHead"></h2>
       <div class="sibar">
-        <span id="siData" style="display:flex;flex-wrap:wrap;gap:6px 18px">机器信息采集中…</span>
+        <span id="siData" data-role-menu="monitoring" style="display:flex;flex-wrap:wrap;gap:6px 18px">机器信息采集中…</span>
         <span class="machine-control-actions">
           <button id="nodeExportConfig" class="node-config-action" data-icon="⇩" type="button" onclick="exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
-          ${canOperate() ? '<button id="nodeImportConfig" class="node-config-action" data-icon="⇧" type="button" onclick="pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>' : ''}
-          <span class="machine-sample-controls">
+          ${canOperate() ? '<button id="nodeImportConfig" class="node-config-action" data-role-action="service.edit" data-icon="⇧" type="button" onclick="pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>' : ''}
+          <span class="machine-sample-controls" data-role-menu="monitoring">
           <span class="lbl">采集频率</span>
           <select id="siSel" onchange="siChanged()">
             <option value="1000">1秒</option>
@@ -1489,7 +1538,7 @@ function renderMain() {
         </span>
       </div>
     </div>
-    <div class="card service-list-island">
+    <div class="card service-list-island" data-role-menu="services">
       <div class="service-list-controls"><div class="service-selection-toolbar">
         <span id="svcSelectedCount" role="status" aria-live="polite">已选 0 项</span>
         <input id="svcSearch" placeholder="过滤服务…" aria-label="过滤服务" oninput="renderMain()"
@@ -1580,7 +1629,7 @@ FAIL = 健康检查不通过
           ? `<button class="svc-action-stop" data-icon="■" onclick="act('${esc(s.name)}','stop')">停止</button><button class="svc-action-restart" data-icon="↻" onclick="act('${esc(s.name)}','restart')">重启</button>`
           : `<button class="svc-action-start" data-icon="▶" onclick="act('${esc(s.name)}','start')">启动</button>`) : ''}
         <button class="svc-action-log" data-icon="≡" onclick="openLogs('${esc(s.name)}')">日志</button>
-        ${canServiceOperate() && ['nacos','minio','rustfs'].includes(s.kind) ? `<button class="svc-action-open" data-icon="↗" data-console-service="${esc(s.name)}" onclick="openServiceConsole(this.dataset.consoleService)" ${!n.online ? 'disabled title="Agent 离线"' : s.state !== 'running' ? `disabled title="服务状态为 ${esc(s.state)}，运行后可打开"` : ''}>打开页面</button>` : ''}
+        ${canServiceOperate() && ['nacos','minio','rustfs'].includes(s.kind) ? `<button class="svc-action-open" data-icon="↗" data-console-service="${esc(s.name)}" onclick="openServiceConsole(this.dataset.consoleService)" ${!n.online ? 'disabled title="Agent 离线"' : s.state !== 'running' ? `disabled title="服务状态为 ${esc(s.state)}，运行后可打开"` : ''}>页面</button>` : ''}
         ${canServiceOperate() ? `<button class="svc-action-edit" data-icon="✎" onclick="openUpdate('${esc(s.name)}')">修改</button>
         ${canOperate() ? `<button class="svc-action-delete danger" data-icon="×" onclick="removeSvc('${esc(s.name)}')">删除</button>` : ''}` : ''}
       </td>
@@ -1633,10 +1682,10 @@ FAIL = 健康检查不通过
         <button class="svc-action-start" data-icon="▶" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('start')">启动</button>
         <button class="svc-action-stop" data-icon="■" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('stop')">停止</button>
         <button class="svc-action-log" data-icon="≡" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="openNginxLogs()">日志</button>
-        ${ngType === 'crest' && canProxyOperate() ? `<button ${ngRowData.running && n.crest_console && ngRowData.console_configured ? '' : `disabled title="${!n.crest_console ? '请先升级目标 Agent' : !ngRowData.running ? '请先启动 Crest' : '请在反向代理设置中填写完整管理页面 URL'}"`} onclick="openCrestConsole()">打开页面</button>` : ''}
+        ${ngType === 'crest' && canProxyOperate() ? `<button class="svc-action-open" data-icon="↗" ${ngRowData.running && n.crest_console && ngRowData.console_configured ? '' : `disabled title="${!n.crest_console ? '请先升级目标 Agent' : !ngRowData.running ? '请先启动 Crest' : '请在反向代理设置中填写完整管理页面 URL'}"`} onclick="openCrestConsole()">页面</button>` : ''}
         <button class="svc-action-edit" data-icon="⚙" onclick="openNginx()">管理</button>
-        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuick('test')">检测</button>
-        <button ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickReload()">重载</button>
+        <button class="svc-action-check" data-icon="✓" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuick('test')">检测</button>
+        <button class="svc-action-reload" data-icon="↻" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickReload()">重载</button>
       </td></tr>`;
   }
   document.getElementById('svcTbody').innerHTML =
@@ -3759,6 +3808,10 @@ async function executeTerminal() {
   }
 }
 function browserTimeZone() { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Etc/UTC'; }
+function formatSystemLocalTime(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(String(value || ''));
+  return match ? `${match[1]}/${Number(match[2])}/${Number(match[3])} ${match[4]}` : String(value || '—');
+}
 function renderClientSystemTime() {
   document.getElementById('systemTimeClient').textContent = new Date().toLocaleString() + ' · ' + browserTimeZone();
 }
@@ -3782,7 +3835,7 @@ async function refreshSystemTime() {
     const result = await api('GET', '/api/nodes/' + encodeURIComponent(state.node) + '/system-time');
     if (systemTimeState !== state) return;
     state.delay = Math.max(0, Math.min(5000, Math.round((performance.now() - started) / 2)));
-    document.getElementById('systemTimeAgent').textContent = result.local_time + ' · ' + result.time_zone;
+    document.getElementById('systemTimeAgent').textContent = formatSystemLocalTime(result.local_time) + ' · ' + result.time_zone;
     document.getElementById('systemTimeDelay').textContent = '估计单程连接延迟：' + state.delay + 'ms';
     document.getElementById('systemTimeMessage').textContent = '';
   } catch (e) {
@@ -3800,7 +3853,7 @@ async function submitSystemTime() {
   try {
     const result = await api('POST', '/api/nodes/' + encodeURIComponent(state.node) + '/system-time', { client_utc_ms: Date.now(), time_zone: zone, estimated_one_way_ms: state.delay });
     if (systemTimeState !== state) return;
-    document.getElementById('systemTimeAgent').textContent = result.local_time + ' · ' + result.time_zone;
+    document.getElementById('systemTimeAgent').textContent = formatSystemLocalTime(result.local_time) + ' · ' + result.time_zone;
     document.getElementById('systemTimeMessage').textContent = '同步完成。';
     renderClientSystemTime();
   } catch (e) {
@@ -3874,6 +3927,7 @@ async function saveMachineEnv() {
 
 function openDrawer(id) {
   toggleSidebar(false);
+  if (id !== 'accountDrawer') closeAccountDialogs();
   if (id !== 'machineEnvDrawer') { machineEnvState = null; document.getElementById('machineEnvText').value = ''; }
   if (id !== 'systemTimeDrawer') systemTimeState = null;
   if (id !== 'terminalDrawer') { terminalState = null; document.getElementById('terminalCommand').value = ''; document.getElementById('terminalOutput').textContent = ''; }
@@ -3916,6 +3970,7 @@ function startResize(e, id) {
 }
 
 function closeDrawers() {
+  closeAccountDialogs();
   closeServiceDrawer();
   machineEnvState = null;
   systemTimeState = null;
@@ -4162,6 +4217,7 @@ async function downloadTreeFile(url, filename) {
 // ---- 更新抽屉：jar 更新/回滚 + 配置文件上传/在线编辑 ----
 let updSvc = null, updFiles = [], updBaks = [], editPath = null, updFileErr = null, updBakErr = null;
 let updNodeId = null, updLoadTicket = 0;
+let jarBatchMappings = [], jarUploadBusy = false;
 let editingSpec = false, specCache = null;
 let updWebIdx = 0, updWebFiles = [], updWebErr = null, editScope = '', webListOpen = false;
 let remoteWebLinks = [], remoteWebEditorOpen = false, remoteWebDraft = { node: '', service: '', scope: 'web:0', path: '' };
@@ -4181,6 +4237,7 @@ let updTimer = null;
 async function openUpdate(name) {
   document.getElementById('u_jar').value = '';
   jarPickerTarget = null;
+  jarBatchMappings = [];
   cfgReadTicket++; cfgEditTarget = null;
   updNodeId = selId;
   updSvc = name;
@@ -4207,16 +4264,90 @@ async function openUpdate(name) {
 
 let jarPickerTarget = null;
 function pickUpdateJar() {
-  if (!updNodeId || !updSvc || !document.getElementById('updDrawer').classList.contains('open')) return;
+  if (jarUploadBusy || !updNodeId || !updSvc || !document.getElementById('updDrawer').classList.contains('open')) return;
   jarPickerTarget = { node: updNodeId, service: updSvc };
   document.getElementById('u_jar').click();
+}
+function jarBatchServices(nodeId) {
+  const node = nodes.find(item => item.id === nodeId);
+  return (node?.services || []).filter(service => service.jar && /\.jar$/i.test(service.jar) &&
+    !service.frontend_only && !['nacos', 'redis', 'minio', 'rustfs'].includes(service.kind));
+}
+function jarMatchName(value) {
+  return baseName(value).toLowerCase().replace(/\.jar$/, '')
+    .replace(/[-_.]v?\d+(?:[._-]\d+)*(?:[-_.](?:snapshot|release|final))?$/, '');
+}
+function autoJarBatchMappings(files, services) {
+  const mappings = files.map(file => {
+    const raw = file.name.toLowerCase().replace(/\.jar$/, '');
+    const stem = jarMatchName(file.name);
+    const matches = services.map(service => {
+      const names = [service.name, baseName(service.jar), service.label].filter(Boolean);
+      const score = Math.max(0, ...names.map(name => {
+        const candidate = String(name).toLowerCase().replace(/\.jar$/, '');
+        return candidate === raw ? 3 : jarMatchName(candidate) === stem ? 2 : 0;
+      }));
+      return { name: service.name, score };
+    });
+    const best = Math.max(0, ...matches.map(match => match.score));
+    const winners = matches.filter(match => best > 0 && match.score === best);
+    return { service: winners.length === 1 ? winners[0].name : '', auto: winners.length === 1, targets: [], targetsOpen: false };
+  });
+  const counts = new Map();
+  mappings.forEach(item => { if (item.service) counts.set(item.service, (counts.get(item.service) || 0) + 1); });
+  mappings.forEach(item => { if (counts.get(item.service) > 1) { item.service = ''; item.auto = false; } });
+  return mappings;
+}
+function setJarBatchMapping(index, service) {
+  if (jarUploadBusy || !jarBatchMappings[index]) return;
+  jarBatchMappings[index] = { service, auto: false, targets: [], targetsOpen: false };
+  renderUpd();
+}
+function setJarBatchTargetsOpen(index, open) {
+  if (jarBatchMappings[index]) jarBatchMappings[index].targetsOpen = open;
+}
+function setJarBatchTarget(index, nodeId, checked) {
+  const mapping = jarBatchMappings[index];
+  if (jarUploadBusy || !mapping) return;
+  const targets = new Set(mapping.targets || []);
+  if (checked) targets.add(nodeId);
+  else targets.delete(nodeId);
+  mapping.targets = [...targets];
+  const summary = document.getElementById('jar_batch_targets_' + index);
+  if (summary) summary.textContent = `同步部署到其它机器（已选 ${mapping.targets.length} 台）`;
+}
+function clearJarUploadFiles() {
+  if (jarUploadBusy) return;
+  jarBatchMappings = [];
+  clearFile('u_jar', '选择一个或多个新版本 JAR');
+  if (updSvc && document.getElementById('updDrawer').classList.contains('open')) renderUpd();
+}
+function jarBatchMappingHtml() {
+  const files = Array.from(document.getElementById('u_jar').files);
+  if (files.length < 2) return '';
+  const services = jarBatchServices(updNodeId);
+  return `<div class="jar-batch-map"><table><thead><tr><th>已选 JAR</th><th>对应服务</th></tr></thead><tbody>${files.map((file, index) => {
+    const mapping = jarBatchMappings[index] || { service: '' };
+    const others = nodes.filter(node => node.id !== updNodeId && node.online &&
+      (node.services || []).some(service => service.name === mapping.service));
+    return `<tr><td><strong>${esc(file.name)}</strong><div class="d-note" style="padding:0;border:0">${fmtSize(file.size)}${mapping.auto ? ' · 已自动匹配' : ''}</div></td>
+      <td><select class="jar-map-select" aria-label="${esc(file.name)} 对应服务" onchange="setJarBatchMapping(${index}, this.value)" ${jarUploadBusy ? 'disabled' : ''}>
+        <option value="">请选择服务</option>${services.map(service => `<option value="${esc(service.name)}" ${mapping.service === service.name ? 'selected' : ''}>${esc(service.label || service.name)}${service.label ? ' · ' + esc(service.name) : ''}</option>`).join('')}</select></td></tr>
+      ${mapping.service && others.length ? `<tr class="jar-batch-target-row"><td colspan="2"><details ${mapping.targetsOpen ? 'open' : ''} ontoggle="setJarBatchTargetsOpen(${index}, this.open)">
+        <summary id="jar_batch_targets_${index}">同步部署到其它机器（已选 ${(mapping.targets || []).length} 台）</summary>
+        <div class="jar-batch-target-list">${others.map(node => `<label><input type="checkbox" value="${esc(node.id)}" onchange="setJarBatchTarget(${index}, this.value, this.checked)" ${(mapping.targets || []).includes(node.id) ? 'checked' : ''} ${jarUploadBusy ? 'disabled' : ''}>${esc(node.label || node.name || node.id)}</label>`).join('')}</div>
+      </details></td></tr>` : ''}`;
+  }).join('')}</tbody></table><div class="d-note">每个 JAR 对应一个不同服务；无法确定的文件请手动选择。按列表顺序逐项更新，前一项失败则停止。</div></div>`;
 }
 function updateJarFileChanged() {
   if (!jarPickerTarget || jarPickerTarget.node !== updNodeId || jarPickerTarget.service !== updSvc || !document.getElementById('updDrawer').classList.contains('open')) {
     document.getElementById('u_jar').value = '';
     return;
   }
-  fileChanged('u_jar', '选择新版本 jar');
+  const files = Array.from(document.getElementById('u_jar').files);
+  jarBatchMappings = files.length > 1 ? autoJarBatchMappings(files, jarBatchServices(updNodeId)) : [];
+  fileChanged('u_jar', '选择一个或多个新版本 JAR');
+  renderUpd();
 }
 
 async function loadRemoteWebLinks() {
@@ -4682,11 +4813,12 @@ function renderUpd() {
     ${svc.kind === 'nacos' || managedBinary ? `<h3 class="d-sec">${svc.kind === 'nacos' ? 'Nacos 安装目录' : '程序目录'}</h3>
       <div class="d-note">${svc.kind === 'nacos' ? esc(svc.jar || '') + '<br>由 Agent 直接监管 Nacos 的 Java 进程。在下方文件树编辑 conf/application.properties；修改后重启生效。完整发行包升级请部署新的独立实例并迁移配置。' : '由 Agent 直接监管前台进程。可在下方文件树查看程序配置；数据存放在独立目录。更新程序二进制请部署新的独立实例并迁移数据。'}</div>` : `<h3 class="d-sec">jar 包</h3>
       <div class="d-note">${esc(svc.jar || '未配置 jar 路径')}</div>
-      <div class="filebox" onclick="pickUpdateJar()"><span class="fb-btn">选择文件</span>
-        <span class="fb-text" id="u_jar_text">选择新版本 jar</span>
-        <span class="fb-clear" id="u_jar_clear" style="display:none" onclick="event.stopPropagation();clearFile('u_jar','选择新版本 jar')" title="清除">✕</span></div>
+      <div class="filebox" onclick="pickUpdateJar()"><span class="fb-btn">选择 JAR</span>
+        <span class="fb-text" id="u_jar_text">选择一个或多个新版本 JAR</span>
+        <span class="fb-clear" id="u_jar_clear" style="display:none" onclick="event.stopPropagation();clearJarUploadFiles()" title="清除">✕</span></div>
+      ${jarBatchMappingHtml()}
       ${jarTargetsHtml()}
-      <div style="margin-top:8px"><button class="primary" onclick="deployJar()">上传并重启</button></div>
+      <div style="margin-top:8px"><button class="primary" onclick="deployJar()" ${jarUploadBusy ? 'disabled' : ''}>${document.getElementById('u_jar').files.length > 1 ? '按对应关系批量更新' : '上传并重启'}</button></div>
       <h3 class="d-sec">历史版本</h3>
       ${backupDeleteSupportHtml()}
       ${updBakErr ? agentTooOld(updBakErr) : (bakRows
@@ -4702,7 +4834,7 @@ function renderUpd() {
     <div class="d-note">使用 Nacos 自身账号鉴权后，管理命名空间与配置内容；发布配置后由 Nacos 通知订阅者。</div>
     <button type="button" onclick="openNacosManager(updSvc)" ${selectedNode.nacos_manage ? '' : 'disabled title="请先升级目标 Agent"'}>打开命名空间与配置管理</button>`;
   document.getElementById('updBody').innerHTML = serviceDetails + (svc.kind === 'nacos' ? nacosSection : webSectionHtml(svc)) + proxySectionHtml();
-  if (document.getElementById('u_jar').files.length && document.getElementById('u_jar_text')) fileChanged('u_jar', '选择新版本 jar');
+  if (document.getElementById('u_jar').files.length && document.getElementById('u_jar_text')) fileChanged('u_jar', '选择一个或多个新版本 JAR');
   for (const id of savedTargets) {
     const cb = document.querySelector(`.jt[value="${id}"]`);
     if (cb) cb.checked = true;
@@ -4712,6 +4844,7 @@ function renderUpd() {
 
 // 其它在线机器上有同名服务的，可勾选一起部署
 function jarTargetsHtml() {
+  if (document.getElementById('u_jar').files.length > 1) return '';
   const others = nodes.filter(n => n.id !== selId && n.online &&
     (n.services || []).some(s => s.name === updSvc));
   if (!others.length) return '';
@@ -5354,32 +5487,89 @@ async function saveSpec() {
 
 async function deployJar() {
   const el = document.getElementById('u_jar');
-  const file = el && el.files.length ? el.files[0] : null;
-  if (!file) { toast('先选择新版本 jar 文件', true); return; }
+  const files = el ? Array.from(el.files) : [];
+  if (!files.length) { toast('先选择新版本 JAR 文件', true); return; }
+  if (jarUploadBusy) return;
+  if (files.some(file => !/\.jar$/i.test(file.name))) { toast('只能选择 .jar 文件', true); return; }
+  const nodeId = updNodeId, currentService = updSvc;
+  if (!nodeId || nodeId !== selId || !document.getElementById('updDrawer').classList.contains('open')) { toast('目标机器已变化，请重新选择', true); return; }
+  if (files.length > 1) {
+    const services = new Set(jarBatchServices(nodeId).map(service => service.name));
+    const plan = files.map((file, index) => ({ file, service: jarBatchMappings[index]?.service || '', targets: [...(jarBatchMappings[index]?.targets || [])] }));
+    if (plan.some(item => !services.has(item.service))) { toast('请为每个 JAR 选择有效的对应服务', true); return; }
+    if (new Set(plan.map(item => item.service)).size !== plan.length) { toast('每个服务只能对应一个 JAR，请调整重复的对应关系', true); return; }
+    const invalidTargets = plan.flatMap(item => item.targets.filter(id => !nodes.some(node => node.id === id && node.online &&
+      (node.services || []).some(service => service.name === item.service))));
+    if (invalidTargets.length) { toast('目标机器或同名服务已变化，请重新选择', true); return; }
+    const unavailable = [...new Set([nodeId, ...plan.flatMap(item => item.targets)])].filter(id => !(nodes.find(node => node.id === id) || {}).safe_deploy);
+    if (unavailable.length) { toast('以下机器需要先升级 Agent 才能安全发布：' + unavailable.map(nodeNameOf).join('、'), true); return; }
+    if (!confirm(`将 ${plan.length} 个 JAR 按顺序更新并重启对应服务？\n\n` +
+      plan.map(item => `${item.file.name} → ${item.service}：${[nodeId, ...item.targets].map(nodeNameOf).join('、')}`).join('\n') +
+      '\n\n每台机器单独备份和验收；前一项失败时停止后续更新。')) return;
+    jarUploadBusy = true;
+    renderUpd();
+    const completed = [];
+    try {
+      for (const [index, item] of plan.entries()) {
+        const url = `/api/nodes/${encodeURIComponent(nodeId)}/services/${encodeURIComponent(item.service)}/jar?restart=1`;
+        let result;
+        try {
+          result = await uploadWithProgress(url, jarForm(item.file, { targets: item.targets.join(',') }), `(${index + 1}/${plan.length}) 部署 ${item.service}`);
+        } catch (e) {
+          completed.push({ ...item, error: e.message + '；结果可能尚未确认，请先检查操作任务和服务状态' });
+          break;
+        }
+        const failure = (result?.results || []).find(entry => !entry.ok);
+        completed.push({ ...item, error: failure ? `${failure.node_name || failure.node || '目标机器'}：${failure.error}` : (!result?.results?.length ? '未收到发布结果，请检查服务状态' : '') });
+        if (completed[completed.length - 1].error) break;
+      }
+      const failures = completed.filter(item => item.error);
+      if (failures.length) {
+        alert(`批量更新：成功 ${completed.length - failures.length} 项，失败 ${failures.length} 项，未开始 ${plan.length - completed.length} 项。\n\n` +
+          failures.map(item => `${item.file.name} → ${item.service}：${item.error}`).join('\n'));
+      } else {
+        toast(`${plan.length} 个 JAR 已更新并完成服务验收`);
+      }
+      refresh();
+      if (updNodeId === nodeId && updSvc === currentService) loadUpdData();
+    } finally {
+      jarUploadBusy = false;
+      progHide();
+      if (updNodeId === nodeId && updSvc === currentService && document.getElementById('updDrawer').classList.contains('open')) renderUpd();
+    }
+    return;
+  }
+  const file = files[0];
   const targets = [...document.querySelectorAll('.jt:checked')].map(x => x.value);
-  const unavailable = [updNodeId, ...targets].filter(id => !(nodes.find(n => n.id === id) || {}).safe_deploy);
+  const unavailable = [nodeId, ...targets].filter(id => !(nodes.find(n => n.id === id) || {}).safe_deploy);
   if (unavailable.length) { toast('以下机器需要先升级 Agent 才能安全发布：' + unavailable.map(nodeNameOf).join('、'), true); return; }
   const targetNames = targets.map(nodeNameOf);
   const mb = (file.size / 1048576).toFixed(1);
   const scope = targets.length
     ? `本机 + ${targetNames.join('、')}（共 ${targets.length + 1} 台）`
     : '本机';
-  if (!confirm(`上传 ${file.name}（${mb} MB）替换服务 ${updSvc} 的 jar 并重启？\n部署范围：${scope}\n各机器旧版本自动备份，可分别回滚。`)) return;
+  if (!confirm(`上传 ${file.name}（${mb} MB）替换服务 ${currentService} 的 jar 并重启？\n部署范围：${scope}\n各机器旧版本自动备份，可分别回滚。`)) return;
+  jarUploadBusy = true;
+  renderUpd();
   try {
     const fd = jarForm(file, { targets: targets.join(',') });
-    const d = await uploadWithProgress(`${svcBase(updSvc)}/jar?restart=1`, fd, `部署 ${updSvc}`);
+    const d = await uploadWithProgress(`/api/nodes/${encodeURIComponent(nodeId)}/services/${encodeURIComponent(currentService)}/jar?restart=1`, fd, `部署 ${currentService}`);
     const rs = (d && d.results) || [];
     const fails = rs.filter(x => !x.ok), skipped = fails.filter(x => x.skipped);
     if (!fails.length) {
-      toast(`${updSvc} 部署完成（${rs.length} 台全部成功）`);
+      toast(`${currentService} 部署完成（${rs.length} 台全部成功）`);
     } else {
       alert(`部署结果：成功 ${rs.length - fails.length} 台，失败 ${fails.length - skipped.length} 台，跳过 ${skipped.length} 台\n\n` +
         fails.map(x => `✗ ${x.node_name}: ${x.error}`).join('\n'));
     }
     refresh();
-    loadUpdData();
+    if (updNodeId === nodeId && updSvc === currentService) loadUpdData();
   } catch (e) { toast('部署失败: ' + e.message, true); }
-  finally { progHide(); }
+  finally {
+    jarUploadBusy = false;
+    progHide();
+    if (updNodeId === nodeId && updSvc === currentService && document.getElementById('updDrawer').classList.contains('open')) renderUpd();
+  }
 }
 
 async function doRollback(file) {
@@ -5590,9 +5780,11 @@ function memoryMiniView(info) {
 function physicalDisksInline(info) {
   const disks = Array.isArray(info.physical_disks) ? info.physical_disks.filter(item => item && item.size > 0) : [];
   if (!disks.length) return '<span class="cpu-core-note">物理磁盘数据不可用</span>';
-  const maxSize = Math.max(...disks.map(item => item.size));
-  return `<div class="physical-disks-inline" title="横条比较物理磁盘容量，不表示空间使用率"><div class="physical-disk-items">${disks.map(item =>
-    `<div class="physical-disk-row"><div class="physical-disk-row-head"><strong title="${esc(item.name)}">${esc(item.name)}</strong><span>${fmtGB(item.size)}</span></div><div class="physical-disk-track"><span style="width:${(item.size/maxSize*100).toFixed(1)}%"></span></div></div>`).join('')}</div></div>`;
+  return `<div class="physical-disks-inline" title="蓝色表示已用空间占物理盘总容量的比例；仅统计能明确归属到此盘的文件系统"><div class="physical-disk-items">${disks.map(item => {
+    const known = typeof item.used === 'number' && Number.isFinite(item.used) && item.used >= 0;
+    const used = known ? Math.min(item.used, item.size) : 0;
+    return `<div class="physical-disk-row"><div class="physical-disk-row-head"><strong title="${esc(item.name)}">${esc(item.name)}</strong><span title="已用 / 总容量">${known ? item.used === 0 ? '0 B' : fmtGB(item.used) : '已用不可用'} / ${fmtGB(item.size)}</span></div><div class="physical-disk-track"><span style="width:${(used/item.size*100).toFixed(1)}%"></span></div></div>`;
+  }).join('')}</div></div>`;
 }
 
 function systemInfoTile(info) {
@@ -5699,7 +5891,7 @@ function machineIOTiles(info, nodeID) {
 
 async function pollSysInfo() {
   const box = document.getElementById('siData');
-  if (!box || !selId || siBusyNode === selId) return;
+  if (!box || !selId || !roleMenuAllowed('monitoring') || siBusyNode === selId) return;
   const n = nodes.find(x => x.id === selId);
   if (!n) return;
   if (!n.online) { box.innerHTML = '<span class="lbl">节点离线，无法采集机器信息</span>'; return; }
@@ -5729,7 +5921,7 @@ async function pollSysInfo() {
 // ---- 主页控制端信息（同款统计块，采集频率可调默认 3 秒）----
 let svTimer = null, svBusy = false, svVersion = '';
 let svUpgradeInfo = null, svPlatform = '', svUpgradeRoleReady = false;
-let svUpgrade = { busy: false, phase: 'idle', message: '', id: '', deadline: 0, run: 0 };
+let svUpgrade = { busy: false, starting: false, phase: 'idle', message: '', id: '', deadline: 0, run: 0 };
 
 function renderServerUpgrade() {
   const wrap = document.getElementById('svUpgradeWrap'), slot = document.getElementById('serverUpgradeButtonSlot');
@@ -5738,7 +5930,7 @@ function renderServerUpgrade() {
   if (!svUpgradeRoleReady || myRole !== 'admin') { wrap.innerHTML = ''; slot.hidden = true; input.disabled = true; return; }
   slot.hidden = false;
   const available = svUpgradeInfo && svUpgradeInfo.supported;
-  const busy = svUpgrade.busy || (svUpgradeInfo && svUpgradeInfo.busy);
+  const busy = svUpgrade.busy || svUpgrade.starting || (svUpgradeInfo && svUpgradeInfo.busy);
   const running = activeOperationCount();
   const reason = !svUpgradeInfo ? '正在检查升级支持…' : (!available ? (svUpgradeInfo.reason || '当前运行环境不支持线上升级') :
     running ? `当前有 ${running} 项操作进行中，请先在下方“操作任务”查看` : '选择对应 ' + (svPlatform || '当前平台') + ' 的 jarpilot-server 二进制文件');
@@ -5806,19 +5998,21 @@ function serverUpgradeUpload(file) {
 }
 
 async function uploadServerUpgrade(file) {
-  if (!file || !svUpgradeRoleReady || myRole !== 'admin' || !svUpgradeInfo || !svUpgradeInfo.supported || svUpgradeInfo.busy || svUpgrade.busy) return;
+  if (!file || !svUpgradeRoleReady || myRole !== 'admin' || !svUpgradeInfo || !svUpgradeInfo.supported || svUpgradeInfo.busy || svUpgrade.busy || svUpgrade.starting) return;
+  svUpgrade.starting = true;
+  renderServerUpgrade();
   try {
     operationState = await api('GET', '/api/operations');
     renderOperationTasks();
     if (activeOperationCount()) { toast('仍有操作任务在执行，请等待完成后升级控制端', true); return; }
+    if (!confirm('升级控制端？\n\n目标平台：' + (svPlatform || '未知') + '，当前版本：' + (svVersion || '未知') +
+      '\n请确认选择对应平台的 jarpilot-server 二进制文件：\n' + file.name + '（' + fmtSize(file.size) + '）\n\n' +
+      '控制端将重启，管理页面和连接会短暂中断。Agent 及其业务服务不会因此重启。')) return;
+    svUpgrade.busy = true;
+    svUpgrade.phase = 'uploading';
+    svUpgrade.message = '正在上传控制端文件…';
   } catch (e) { toast('无法确认当前操作任务：' + e.message, true); return; }
-  if (!confirm('升级控制端？\n\n目标平台：' + (svPlatform || '未知') + '，当前版本：' + (svVersion || '未知') +
-    '\n请确认选择对应平台的 jarpilot-server 二进制文件：\n' + file.name + '（' + fmtSize(file.size) + '）\n\n' +
-    '控制端将重启，管理页面和连接会短暂中断。Agent 及其业务服务不会因此重启。')) return;
-  svUpgrade.busy = true;
-  svUpgrade.phase = 'uploading';
-  svUpgrade.message = '正在上传控制端文件…';
-  renderServerUpgrade();
+  finally { svUpgrade.starting = false; renderServerUpgrade(); }
   try {
     const data = await serverUpgradeUpload(file);
     svUpgrade.message = '升级已受理，新版本 ' + (data.new_version || '待确认') + '；正在准备重启，尚未确认升级成功。';
@@ -6345,15 +6539,17 @@ document.getElementById('agentUpFile').addEventListener('change', async e => {
 
 // ---- 数据库连接（redis/mysql/oracle/dm，配了才显示；每类可多条）----
 let dbList = [], dbFor = null, dbStatus = {}, dbAddOpen = false, dbEditName = null;
+let dbProxyPanelOpen = false, dbProxyList = [];
 let dbLoadTicket = 0, dbOpenTicket = 0, dbEditor = null, dbConsoleName = null, dbConsoleType = null, dbContext = null, dbSession = 0;
 const dbPingBusy = new Set(), dbWriteBusy = new Set();
 const DB_PORTS = { redis: 6379, mysql: 3306, oracle: 1521, dm: 5236 };
 
 function dbAdmin() { return canManage(); }
-function dbCanAddConnection() { return dbAdmin() || (svUpgradeRoleReady && myRole === 'developer'); }
+function dbCanAddConnection() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
 function dbCanEditConnection() { return dbCanAddConnection(); }
-function dbCanWriteData() { return dbAdmin() || (svUpgradeRoleReady && myRole === 'developer'); }
-function dbCanRunConsole(type) { return dbAdmin() || (svUpgradeRoleReady && myRole === 'developer' && (type === 'mysql' || type === 'oracle' || type === 'dm')); }
+function dbCanWriteData() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
+function dbCanRunConsole(type) { return assignedRoleAction('database.query', dbAdmin() || myRole === 'developer' && (type === 'mysql' || type === 'oracle' || type === 'dm')); }
+function dbCanProxy() { return roleMenuAllowed('database') && assignedRoleAction('database.proxy', myRole === 'admin'); }
 function dbIdentity(conn) { return JSON.stringify([conn.name, conn.type, conn.host || '', conn.port || 0, conn.user || '', conn.db_name || '', conn.revision || '']); }
 function dbTarget(nodeId, conn) {
   const node = nodes.find(item => item.id === nodeId);
@@ -6377,7 +6573,7 @@ function dbWriteAllowed(target, notify = true) {
 
 async function loadDBs() {
   const id = selId, ticket = ++dbLoadTicket, n = nodes.find(x => x.id === id);
-  if (dbFor !== id) { dbList = []; dbFor = id; dbEditor = null; dbAddOpen = false; dbEditName = null; }
+  if (dbFor !== id) { dbList = []; dbFor = id; dbEditor = null; dbAddOpen = false; dbEditName = null; dbProxyPanelOpen = false; }
   if (!n || !n.online) { dbList = []; renderDBs(); return false; }
   let success = true;
   try {
@@ -6386,6 +6582,7 @@ async function loadDBs() {
     dbList = d.conns || [];
   } catch (e) { if (id !== selId || ticket !== dbLoadTicket) return false; success = false; toast('读取数据库连接失败：' + e.message, true); }
   renderDBs();
+  if (dbProxyPanelOpen) renderDBProxyPanel();
   dbUpdateContextStatus();
   if (success && dbAdmin()) dbList.forEach(c => pingDB(c.name, id));
   return success;
@@ -6408,10 +6605,11 @@ function renderDBs() {
   if (!w || dbFor !== selId) return;
   if (w.dataset.node !== selId) {
     w.dataset.node = selId;
-    w.innerHTML = '<div class="card"><h2>数据库连接 <span id="dbConnectionCount" style="font-weight:400;font-size:12px;color:var(--muted)"></span> <button id="dbAddConnectionBtn" onclick="toggleDBAdd()">＋ 添加</button><button onclick="loadDBs()">刷新连接</button></h2><div id="dbConnectionForm"></div><div id="dbConnectionRows"></div></div>';
+    w.innerHTML = '<div class="card"><h2>数据库连接 <span id="dbConnectionCount" style="font-weight:400;font-size:12px;color:var(--muted)"></span> <button id="dbAddConnectionBtn" onclick="toggleDBAdd()">＋ 添加</button><button id="dbProxyToggle" data-role-action="database.proxy" onclick="toggleDBProxyPanel()">端口代理</button><button onclick="loadDBs()">刷新连接</button></h2><div id="dbProxyPanel" hidden></div><div id="dbConnectionForm"></div><div id="dbConnectionRows"></div></div>';
   }
   document.getElementById('dbConnectionCount').textContent = dbList.length ? dbList.length + ' 个' : '（未配置）';
   document.getElementById('dbAddConnectionBtn').hidden = !dbCanAddConnection();
+  document.getElementById('dbProxyToggle').hidden = !dbCanProxy();
   const rows = dbList.map(c => {
     const target = dbTarget(selId, c), st = dbStatus[target.key];
     const tag = !st ? `<span class="tag stopped">${dbAdmin() ? '探测中…' : '未探测'}</span>`
@@ -6432,6 +6630,66 @@ function renderDBs() {
   }).join('');
   document.getElementById('dbConnectionRows').innerHTML = rows ? `<div class="table-scroll"><table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : '';
   document.getElementById('dbConnectionForm').hidden = !dbCanAddConnection() || !dbAddOpen;
+  const proxyPanel = document.getElementById('dbProxyPanel');
+  if (proxyPanel && proxyPanel.hidden !== !dbProxyPanelOpen) { proxyPanel.hidden = !dbProxyPanelOpen; if (dbProxyPanelOpen) renderDBProxyPanel(); }
+}
+
+function toggleDBProxyPanel() {
+  if (!dbCanProxy() || !selId) return;
+  dbProxyPanelOpen = !dbProxyPanelOpen;
+  const panel = document.getElementById('dbProxyPanel');
+  panel.hidden = !dbProxyPanelOpen;
+  if (dbProxyPanelOpen) { renderDBProxyPanel(); loadDBProxies(); }
+}
+
+function renderDBProxyPanel() {
+  const panel = document.getElementById('dbProxyPanel');
+  if (!panel || !dbProxyPanelOpen) return;
+  const previous = document.getElementById('dbProxyConnection')?.value;
+  const allowed = document.getElementById('dbProxyAllowed')?.value || '';
+  panel.innerHTML = `<div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0;background:var(--filebox)">
+    <strong>临时数据库端口代理</strong><p class="d-note">每条代理使用独立随机端口；10 分钟无数据或运行满 30 分钟自动关闭，重启控制端也会关闭。客户端仍需使用数据库账号认证。</p>
+    <div class="form-grid"><div><label>本次代理的已配置连接</label><select id="dbProxyConnection">${dbList.map(conn => `<option value="${esc(conn.name)}">${esc(conn.name)} · ${esc(conn.type)} · ${esc(conn.host)}:${conn.port}</option>`).join('')}</select></div>
+    <div><label>允许连接的客户端 IP / 网段（逗号分隔）</label><input id="dbProxyAllowed" placeholder="例如 192.168.2.30,192.168.3.0/24" value="${esc(allowed)}"></div></div>
+    <div class="responsive-toolbar"><button class="primary" type="button" onclick="startDBProxy()" ${dbList.length ? '' : 'disabled'}>开启代理</button><button type="button" onclick="loadDBProxies()">刷新代理</button></div>
+    <div id="dbProxyRows" style="margin-top:8px"></div></div>`;
+  if (previous && dbList.some(conn => conn.name === previous)) document.getElementById('dbProxyConnection').value = previous;
+  renderDBProxyRows();
+}
+
+function renderDBProxyRows() {
+  const box = document.getElementById('dbProxyRows');
+  if (!box) return;
+  const current = dbProxyList.filter(item => item.node_id === selId);
+  box.innerHTML = current.length ? `<div class="table-scroll"><table><thead><tr><th>连接</th><th>本次代理地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${current.map(item => {
+    const host = !location.hostname || ['localhost','127.0.0.1','::1'].includes(location.hostname) ? '控制端局域网IP' : location.hostname;
+    return `<tr><td>${esc(item.connection)}</td><td>${esc(host)}:${item.port}</td><td>${item.clients || 0} 个客户端 · 空闲剩余 ${Math.max(0,item.idle_seconds || 0)} 秒</td><td><button class="danger" type="button" data-proxy-id="${esc(item.id)}" onclick="stopDBProxy(this.dataset.proxyId)">关闭</button></td></tr>`;
+  }).join('')}</tbody></table></div>` : '<div class="d-note">当前机器没有运行中的代理</div>';
+}
+
+async function loadDBProxies() {
+  if (!dbCanProxy() || !dbProxyPanelOpen) return;
+  try { const result = await api('GET','/api/db-proxy'); dbProxyList = result.proxies || []; renderDBProxyRows(); }
+  catch (e) { toast('读取代理状态失败：' + e.message,true); }
+}
+setInterval(() => { if (dbProxyPanelOpen && selId && dbCanProxy()) loadDBProxies(); }, 10000);
+
+async function startDBProxy() {
+  if (!dbCanProxy() || !dbProxyPanelOpen || !selId) return;
+  const nodeID = selId, connection = document.getElementById('dbProxyConnection').value;
+  const allowed = document.getElementById('dbProxyAllowed').value.split(/[,;\n]+/).map(item => item.trim()).filter(Boolean);
+  if (!connection || !allowed.length) { toast('请选择数据库连接并填写允许访问的客户端 IP 或网段',true); return; }
+  try {
+    const item = await api('POST','/api/db-proxy',{node_id:nodeID,connection,allowed});
+    toast(`已开启 ${connection} 代理，控制端随机端口 ${item.port}`);
+    if (selId === nodeID) await loadDBProxies();
+  } catch (e) { toast('开启数据库代理失败：' + e.message,true); }
+}
+
+async function stopDBProxy(id) {
+  if (!dbCanProxy() || !id) return;
+  try { await api('DELETE','/api/db-proxy?id='+encodeURIComponent(id)); toast('数据库代理已关闭'); await loadDBProxies(); }
+  catch (e) { toast('关闭数据库代理失败：' + e.message,true); }
 }
 
 async function dbConnectionAction(button) {
@@ -7572,7 +7830,7 @@ function ngRender(view) {
       <button onclick="ngExec('test')" ${disabled}>检测配置 (-t)</button>
       <button class="primary" onclick="ngReload()" ${disabled}>重载 (reload)</button>
       ${isCrest ? `<button onclick="ngExec('status')" ${disabled}>运行状态</button>` : ''}
-      ${isCrest && canProxyOperate() ? `<button onclick="openCrestConsole()" ${ngInfo && ngInfo.running && ngInfo.console_configured && nodes.find(item => item.id === selId)?.crest_console ? '' : 'disabled title="请先在设置中填写 Crest 管理页面 URL 并启动 Crest"'}>打开页面</button>` : ''}
+      ${isCrest && canProxyOperate() ? `<button onclick="openCrestConsole()" ${ngInfo && ngInfo.running && ngInfo.console_configured && nodes.find(item => item.id === selId)?.crest_console ? '' : 'disabled title="请先在设置中填写 Crest 管理页面 URL 并启动 Crest"'}>页面</button>` : ''}
       <button onclick="ngExec('version')" ${disabled}>版本</button>
     </div>
     ${ngOut ? `<pre style="background:#0f172a;color:#d1e3f8;font-size:12px;padding:10px;border-radius:8px;white-space:pre-wrap;word-break:break-all;margin-bottom:12px">${esc(ngOut)}</pre>` : ''}
@@ -7954,6 +8212,8 @@ function pageRefreshChanged() {
 // ESC：编辑视图先返回列表，再按一次关闭抽屉
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
+  const accountDialog = document.querySelector('.account-dialog[open]');
+  if (accountDialog) { e.preventDefault(); closeAccountDialog(accountDialog.id); return; }
   const updOpen = document.getElementById('updDrawer').classList.contains('open');
   if (updOpen) {
     if (editPath !== null) { editPath = null; renderUpd(); return; }
@@ -7969,11 +8229,73 @@ document.addEventListener('keydown', e => {
 });
 
 // 身份与页面操作入口；真正的权限由服务端校验。
-let myRole = '', myAllNodes = true;
-function roleLabel(role) { return ({admin:'超级管理员 admin',manager:'管理员',operator:'运维',developer:'开发',viewer:'只读'})[role] || role; }
+let myRole = '', myRoleID = '', myAllNodes = true, myRoleMenus = null, myRoleActions = null;
+let accountRoles = [], roleMenuCatalog = [], roleActionCatalog = [];
+function roleLabel(role) { return accountRoles.find(item => item.id === role)?.name || ({admin:'超级管理员 admin',manager:'管理员',operator:'运维',developer:'开发',viewer:'只读'})[role] || role; }
+function roleMenuAllowed(id) { return myRoleMenus === null || myRoleMenus.has(id); }
+function roleActionAllowed(id) { return myRoleActions === null || myRoleActions.has(id); }
+function roleControlAction(button) {
+  if (button.dataset.roleAction) return button.dataset.roleAction;
+  const action = button.getAttribute('onclick') || '';
+  for (const [pattern, permission] of [
+    [/openAddNode|addDial|reconnectDial|setDialCertificate/, 'machine.add'],
+    [/removeDial|removeNode/, 'machine.remove'],
+    [/NodeGroup|NodeOrder|nodeOrder|moveNodeToGroup|submitNodeGroupOrder/, 'machine.group'],
+    [/rebootMachine|cancelMachineReboot/, 'machine.reboot'],
+    [/openMachineEnv|saveMachineEnv/, 'machine.env'],
+    [/openSystemTime|submitSystemTime/, 'machine.time'],
+    [/openTerminal|executeTerminal/, 'machine.terminal'],
+    [/pickAgentUp|pickBatchUp|upgradeBackupAgent|upgradeDBAgent|upgradeNgTreeAgent|upgradeServiceFileAgent|upgradeWebAgent/, 'agent.upgrade'],
+    [/addSvc|addTomcat|addNacos|addBinaryService|saveExistingService|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleExistingService/, 'service.add'],
+    [/batchAct|act\(['"](?:start|stop|restart)|restartFromDrawer/, 'service.control'],
+    [/deployJar|pickUpdateJar|doRollback/, 'service.jar'],
+    [/editSpec|saveSpec|removeSvc|openNacosManager|nacosSaveNamespace|nacosEdit|nacosDelete|nacosPublishConfig|nacosInitializeAdmin/, 'service.edit'],
+    [/pickFiles|pickWebUp|pushFile|uploadWeb|webUpload|serviceFileTree|createServiceFolder|confirmServiceFileMove|saveRemoteWebLink|removeWebDir|renameWebDir|editWebDirNote|saveCfg/, 'service.file'],
+    [/deleteBackup|editBackupNote|rollbackWebBackup/, 'service.backup'],
+    [/clearLog|clearCurrentLog/, 'service.logs'],
+    [/openServiceConsole/, 'service.console'],
+    [/toggleDBAdd|saveDB|dbConnectionAction|dbSave|dbDelete|dbExpire|dbNewRedisKey/, 'database.manage'],
+    [/runDBQuery|executeDBQuery|dbQuery/, 'database.query'],
+    [/ngUpload|ngSave|ngDelete|ngReload|ngQuickOp|ngQuickReload|ngExec|ngTreeAction|ngEditExec|ngUseDiscovered|editProxyCfg|saveProxyCfg|openCrestConsole/, 'proxy.manage'],
+    [/pickJdk|delJdk|uploadJdkCert|chooseJdkCert/, 'jdk.manage'],
+    [/createAccount|saveAccountRole|resetAccountPassword|deleteAccount|saveAccountNodeAccess/, 'accounts.manage'],
+    [/cancelOperation/, 'operations.cancel']
+  ]) if (pattern.test(action)) return permission;
+  return '';
+}
+function roleControlMenu(button) {
+  const action = button.getAttribute('onclick') || '';
+  for (const [pattern, menu] of [
+    [/openUpdate|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleExistingService/, 'services'],
+    [/openDB|dbOpen|loadDBs|dbSelectTab|dbSearchSQL|dbScanRedis/, 'database'],
+    [/openNginx|ngOpen|ngRefreshFiles|ngRender|ngDiscoverRunning/, 'proxy'],
+    [/openJdk|loadJdks/, 'jdk'],
+    [/openLogs|refreshLogs|downloadLogs/, 'logs'],
+    [/loadOperations/, 'operations']
+  ]) if (pattern.test(action)) return menu;
+  return '';
+}
+function applyRoleControlVisibility() {
+  document.querySelectorAll('[data-role-menu]').forEach(element => {
+    const menu = element.dataset.roleMenu;
+    const allowed = element.id === 'nodeSidebar' || element.id === 'sidebarToggle' ? ['machines','monitoring','services','files','database','proxy','jdk','logs'].some(roleMenuAllowed) : roleMenuAllowed(menu);
+    if (allowed) delete element.dataset.roleHidden;
+    else element.dataset.roleHidden = '1';
+  });
+  document.querySelectorAll('button[onclick], button[data-role-action]').forEach(button => {
+    const permission = roleControlAction(button);
+    const menu = roleControlMenu(button);
+    if ((!permission || roleActionAllowed(permission)) && (!menu || roleMenuAllowed(menu))) delete button.dataset.roleHidden;
+    else button.dataset.roleHidden = '1';
+  });
+}
+new MutationObserver(applyRoleControlVisibility).observe(document.body, {childList:true,subtree:true});
 api('GET', '/api/me').then(d => {
   svUpgradeRoleReady = !!(d && (d.role === 'admin' || d.role === 'manager' || d.role === 'operator' || d.role === 'developer' || d.role === 'viewer'));
   myRole = d.role || '';
+  myRoleID = d.role_id || myRole;
+  myRoleMenus = typeof d.menus === 'string' ? new Set(d.menus.split(',').filter(Boolean)) : null;
+  myRoleActions = typeof d.actions === 'string' ? new Set(d.actions.split(',').filter(Boolean)) : null;
   myAllNodes = d.all_nodes !== 'false';
   myUsername = d.username || '';
   csrfToken = d.csrf || '';
@@ -7981,7 +8303,7 @@ api('GET', '/api/me').then(d => {
   document.getElementById('logoutButton').disabled = !svUpgradeRoleReady;
   if (d && (d.role === 'operator' || d.role === 'developer' || d.role === 'viewer' || d.role === 'manager')) {
     const badge = document.getElementById('roleBadge');
-    badge.textContent = roleLabel(d.role) + '模式';
+    badge.textContent = (d.role_name || roleLabel(myRoleID)) + '模式';
     badge.style.display = '';
     if (selId === null) { builtFor = null; renderMain(); }
   }
@@ -7990,20 +8312,49 @@ api('GET', '/api/me').then(d => {
   updateLogClearButton();
   updateServiceSelectionUI();
   renderNodes();
+  applyRoleControlVisibility();
 }).catch(() => {});
 
 function openAccountDrawer() {
   if (!svUpgradeRoleReady) { toast('账号信息尚未加载，请稍后重试', true); return; }
-  const roleName = roleLabel(myRole);
+  const roleName = roleLabel(myRoleID);
   document.getElementById('currentAccount').textContent = `当前账号：${myUsername}（${roleName}）`;
-  document.getElementById('accountAdminArea').hidden = !canManageAccounts();
+  document.getElementById('accountAdminArea').hidden = !canManageAccounts() || !roleMenuAllowed('accounts') || !roleActionAllowed('accounts.manage');
   const adminOption = document.querySelector('#newAccountRole option[value="admin"]');
   if (adminOption) adminOption.hidden = myRole !== 'admin';
   if (myRole === 'manager' && document.getElementById('newAccountRole').value === 'admin') document.getElementById('newAccountRole').value = 'developer';
   updateAccountRoleHint();
   document.getElementById('accountNodeAccess').hidden = true;
   openDrawer('accountDrawer');
-  if (canManageAccounts()) loadAccountUsers();
+  if (canManageAccounts() && roleMenuAllowed('accounts') && roleActionAllowed('accounts.manage')) loadAccountUsers();
+}
+
+function closeAccountDialog(id) {
+  const dialog = document.getElementById(id);
+  if (!dialog) return;
+  if (dialog.open) dialog.close();
+  dialog.querySelector('form')?.reset();
+}
+function closeAccountDialogs() {
+  closeAccountDialog('ownPasswordDialog');
+  closeAccountDialog('createAccountDialog');
+}
+function openOwnPasswordDialog() {
+  if (!svUpgradeRoleReady || !document.getElementById('accountDrawer').classList.contains('open')) return;
+  const dialog = document.getElementById('ownPasswordDialog');
+  if (dialog.open) return;
+  dialog.querySelector('form').reset();
+  dialog.showModal();
+  document.getElementById('ownOldPassword').focus();
+}
+function openCreateAccountDialog() {
+  if (!canManageAccounts() || !document.getElementById('accountDrawer').classList.contains('open')) return;
+  const dialog = document.getElementById('createAccountDialog');
+  if (dialog.open) return;
+  dialog.querySelector('form').reset();
+  updateAccountRoleHint();
+  dialog.showModal();
+  document.getElementById('newAccountName').focus();
 }
 
 function updateAccountRoleHint() {
@@ -8015,7 +8366,8 @@ function updateAccountRoleHint() {
     operator: '运维：添加机器、添加与部署服务、管理文件和备份；不能重启机器或管理数据库、反向代理、账号。',
     developer: '开发：新增机器和服务、新增及编辑数据库连接，管理文件与备份、清空服务日志、操作反向代理，并可修改数据库数据及执行 MySQL/Oracle SQL。',
   };
-  hint.textContent = descriptions[select.value] || '';
+  const custom = accountRoles.find(item => item.id === select.value);
+  hint.textContent = descriptions[select.value] || (custom ? `自定义角色：${custom.name}；菜单和操作权限由超级管理员配置。` : '');
 }
 
 async function logout() {
@@ -8036,25 +8388,103 @@ async function changeOwnPassword() {
 let accountUsers = [], accountNodeCatalog = [], accountNodeGroups = [], accountNodeEditorUser = '';
 async function loadAccountUsers() {
   try {
-    const [data, nodeData, groupData] = await Promise.all([api('GET', '/api/users'), myRole === 'admin' ? api('GET', '/api/nodes') : Promise.resolve([]), myRole === 'admin' ? api('GET', '/api/node-groups').catch(() => ({groups:nodeGroups})) : Promise.resolve({groups:[]})]);
+    const [data, nodeData, groupData, roleData] = await Promise.all([api('GET', '/api/users'), myRole === 'admin' ? api('GET', '/api/nodes') : Promise.resolve([]), myRole === 'admin' ? api('GET', '/api/node-groups').catch(() => ({groups:nodeGroups})) : Promise.resolve({groups:[]}), api('GET', '/api/roles').catch(() => null)]);
     const users = data.users || [];
     accountUsers = users;
     accountNodeCatalog = nodeData || [];
     accountNodeGroups = groupData.groups || [];
-    const roles = myRole === 'admin' ? ['admin', 'manager', 'operator', 'developer', 'viewer'] : ['manager', 'operator', 'developer', 'viewer'];
-    document.getElementById('accountList').innerHTML = users.map(u => `<div class="account-row" data-username="${esc(u.username)}" data-role="${esc(u.role)}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--border)">
+    accountRoles = roleData?.roles || ['admin', 'manager', 'operator', 'developer', 'viewer'].map(id => ({id, name:roleLabel(id), base:id, menus:[], actions:[]}));
+    roleMenuCatalog = roleData?.menus || [];
+    roleActionCatalog = roleData?.actions || [];
+    const roles = accountRoles.filter(item => !['admin', 'manager', 'viewer'].includes(item.id)).map(item => item.id);
+    const createSelect = document.getElementById('newAccountRole'), previousRole = createSelect.value;
+    createSelect.innerHTML = roles.map(role => `<option value="${esc(role)}">${esc(roleLabel(role))}</option>`).join('');
+    if (roles.includes(previousRole)) createSelect.value = previousRole;
+    updateAccountRoleHint();
+    document.getElementById('accountList').innerHTML = users.filter(u => u.role !== 'admin').map(u => `<div class="account-row" data-username="${esc(u.username)}" data-role="${esc(u.role)}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--border)">
       <span>${esc(u.username)}${u.username === myUsername ? ' <small>（当前账号）</small>' : ''} <small style="color:var(--muted)">· ${u.all_nodes ? '全部机器' : `${(u.node_ids || []).length} 台机器`}</small></span>
-      <div class="responsive-toolbar">${myRole === 'manager' && u.role === 'admin' ? '<small>超级管理员账号仅可由超级管理员管理</small>' : `<select class="account-role-select" aria-label="${esc(u.username)} 的角色">${roles.map(role => `<option value="${role}" ${role === u.role ? 'selected' : ''}>${roleLabel(role)}</option>`).join('')}</select>
+      <div class="responsive-toolbar"><select class="account-role-select" aria-label="${esc(u.username)} 的角色">${!roles.includes(u.role) ? `<option value="${esc(u.role)}" selected disabled>${esc(roleLabel(u.role))}（旧角色，请改绑）</option>` : ''}${roles.map(role => `<option value="${esc(role)}" ${role === u.role ? 'selected' : ''}>${roleLabel(role)}</option>`).join('')}</select>
       <button type="button" onclick="saveAccountRole(this)">保存角色</button>
-      <button type="button" onclick="focusResetAccount(this)">重置密码</button>
-      ${myRole === 'admin' && u.role !== 'admin' ? `<button type="button" data-username="${esc(u.username)}" onclick="openAccountNodeAccess(this.dataset.username)">机器权限</button>` : ''}
-      ${u.username === myUsername ? '' : `<button type="button" class="danger" onclick="deleteAccount('${u.username}')">删除</button>`}`}</div></div>`).join('') || '<div class="empty">暂无账号</div>';
-    const reset = document.getElementById('resetAccountName');
-    const selected = reset.value;
-    const manageable = users.filter(u => myRole === 'admin' || u.role !== 'admin');
-    reset.innerHTML = manageable.map(u => `<option value="${esc(u.username)}">${esc(u.username)}</option>`).join('');
-    if (manageable.some(u => u.username === selected)) reset.value = selected;
+      <details class="account-more"><summary>更多</summary><div class="account-more-menu">
+        <button type="button" onclick="this.closest('details').open=false;focusResetAccount(this)">重置密码</button>
+        ${myRole === 'admin' ? `<button type="button" data-username="${esc(u.username)}" onclick="this.closest('details').open=false;openAccountNodeAccess(this.dataset.username)">机器权限</button>` : ''}
+        ${u.username === myUsername ? '' : `<button type="button" class="danger" onclick="this.closest('details').open=false;deleteAccount('${u.username}')">删除</button>`}
+      </div></details></div>
+      <div class="account-reset-inline" hidden><input type="password" minlength="8" autocomplete="new-password" placeholder="新密码（至少 8 个字符）" aria-label="${esc(u.username)} 的新密码"><button type="button" class="primary" onclick="resetAccountPassword(this)">确认重置</button><button type="button" onclick="this.parentElement.hidden=true">取消</button></div></div>`).join('') || '<div class="empty">暂无可配置账号；超级管理员在上方管理本人密码。</div>';
+    document.getElementById('roleAdminCard').hidden = myRoleID !== 'admin' || !roleData;
+    if (myRoleID === 'admin' && roleData) renderRoleEditorSelect();
   } catch (e) { toast(e.message, true); }
+}
+
+function renderRoleEditorSelect() {
+  const select = document.getElementById('roleEditorSelect');
+  const previous = select.value;
+  const editableRoles = accountRoles.filter(role => !['admin', 'manager', 'viewer'].includes(role.id));
+  select.innerHTML = editableRoles.map(role =>
+    `<option value="${esc(role.id)}">${esc(role.name)} · ${esc(role.id)}</option>`).join('');
+  select.insertAdjacentHTML('beforeend', '<option value="__new__">＋ 新建角色</option>');
+  if (previous === '__new__' || editableRoles.some(role => role.id === previous)) select.value = previous;
+  else select.value = editableRoles.some(role => role.id === 'developer') ? 'developer' : editableRoles[0]?.id || '__new__';
+  renderRoleEditor();
+}
+
+function renderRoleEditor() {
+  const id = document.getElementById('roleEditorSelect').value;
+  const role = accountRoles.find(item => item.id === id);
+  const locked = id === 'admin';
+  document.getElementById('roleEditorMode').textContent = role ? `正在编辑“${role.name}”的权限` : '正在新建角色：填写名称后再选择菜单和操作按钮';
+  const idField = document.getElementById('roleEditorID');
+  idField.value = role?.id || '';
+  idField.disabled = !!role;
+  document.getElementById('roleEditorName').value = role?.name || '';
+  document.getElementById('roleEditorName').disabled = locked;
+  document.getElementById('roleMenuChoices').innerHTML = roleMenuCatalog.map(item => `<label><input type="checkbox" value="${esc(item.id)}" ${(role?.menus || []).includes(item.id) ? 'checked' : ''} ${locked ? 'disabled' : ''}>${esc(item.label)}</label>`).join('');
+  renderRoleActionChoices(new Set(role?.actions || []));
+  const save = document.querySelector('#roleAdminCard button.primary');
+  save.disabled = locked;
+  save.textContent = role ? '保存角色权限' : '创建角色';
+  document.getElementById('deleteRoleButton').hidden = !role || !!role.builtin;
+}
+
+function renderRoleActionChoices(selected) {
+  if (!selected) selected = new Set([...document.querySelectorAll('#roleActionChoices input:checked')].map(input => input.value));
+  document.getElementById('roleActionChoices').innerHTML = roleActionCatalog.map(item => `<label><input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? 'checked' : ''}>${esc(item.label)}</label>`).join('');
+}
+
+async function saveRoleEditor() {
+  if (myRoleID !== 'admin') return;
+  const current = document.getElementById('roleEditorSelect').value;
+  const role = {
+    id: document.getElementById('roleEditorID').value.trim(),
+    name: document.getElementById('roleEditorName').value.trim(),
+    base: accountRoles.find(item => item.id === current)?.base || 'viewer',
+    menus: [...document.querySelectorAll('#roleMenuChoices input:checked')].map(input => input.value),
+    actions: [...document.querySelectorAll('#roleActionChoices input:checked')].map(input => input.value)
+  };
+  if (!role.name) { toast('请填写角色名称', true); document.getElementById('roleEditorName').focus(); return; }
+  if (current === '__new__' && !role.id) role.id = 'role_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  if (!/^[A-Za-z0-9_.-]{3,32}$/.test(role.id)) { toast('角色标识需为 3–32 位字母、数字、点、下划线或横线', true); document.getElementById('roleEditorID').focus(); return; }
+  try {
+    await api(current === '__new__' ? 'POST' : 'PUT', current === '__new__' ? '/api/roles' : `/api/roles/${encodeURIComponent(current)}`, role);
+    toast(`角色 ${role.name} 已保存；已绑定账号需重新登录`);
+    document.getElementById('roleEditorSelect').dataset.next = role.id;
+    await loadAccountUsers();
+    document.getElementById('roleEditorSelect').value = role.id;
+    renderRoleEditor();
+  } catch (e) { toast('保存角色失败：' + e.message, true); }
+}
+
+async function deleteRoleEditor() {
+  if (myRoleID !== 'admin') return;
+  const id = document.getElementById('roleEditorSelect').value;
+  const role = accountRoles.find(item => item.id === id);
+  if (!role || role.builtin || !confirm(`删除角色“${role.name}”？已绑定账号时不能删除。`)) return;
+  try {
+    await api('DELETE', `/api/roles/${encodeURIComponent(id)}`);
+    toast('角色已删除');
+    document.getElementById('roleEditorSelect').value = '__new__';
+    await loadAccountUsers();
+  } catch (e) { toast('删除角色失败：' + e.message, true); }
 }
 
 function openAccountNodeAccess(username) {
@@ -8135,15 +8565,6 @@ async function saveAccountRole(button) {
   finally { if (button.isConnected) button.disabled = false; }
 }
 
-function focusResetAccount(button) {
-  const row = button.closest('.account-row');
-  if (!row) return;
-  document.getElementById('resetAccountName').value = row.dataset.username;
-  const password = document.getElementById('resetAccountPassword');
-  password.scrollIntoView({block:'center'});
-  password.focus();
-}
-
 async function createAccount() {
   const username = document.getElementById('newAccountName').value.trim();
   const role = document.getElementById('newAccountRole').value;
@@ -8152,21 +8573,33 @@ async function createAccount() {
     await api('POST', '/api/users', {username, role, password});
     document.getElementById('createAccountForm').reset();
     updateAccountRoleHint();
+    closeAccountDialog('createAccountDialog');
     toast('账号已添加');
     await loadAccountUsers();
   } catch (e) { toast(e.message, true); }
 }
 
-async function resetAccountPassword() {
-  const username = document.getElementById('resetAccountName').value;
-  const password = document.getElementById('resetAccountPassword').value;
-  if (!username) return;
+function focusResetAccount(button) {
+  const editor = button.closest('.account-row')?.querySelector('.account-reset-inline');
+  if (!editor) return;
+  editor.hidden = false;
+  editor.querySelector('input').focus();
+}
+
+async function resetAccountPassword(button) {
+  const row = button.closest('.account-row'), input = row?.querySelector('.account-reset-inline input');
+  if (!row || !input) return;
+  const username = row.dataset.username, password = input.value;
+  if (password.length < 8) { toast('新密码至少 8 个字符', true); input.focus(); return; }
+  button.disabled = true;
   try {
     await api('POST', `/api/users/${encodeURIComponent(username)}/reset`, {password});
     if (username === myUsername) { location.replace(appURL('/login')); return; }
-    document.getElementById('resetAccountPassword').value = '';
-    toast('密码已重置，该账号需要重新登录');
-  } catch (e) { toast(e.message, true); }
+    input.value = '';
+    row.querySelector('.account-reset-inline').hidden = true;
+    toast(`${username} 的密码已重置，该账号需重新登录`);
+  } catch (e) { toast('重置密码失败：' + e.message, true); }
+  finally { if (button.isConnected) button.disabled = false; }
 }
 
 async function deleteAccount(username) {

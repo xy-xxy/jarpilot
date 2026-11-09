@@ -11,9 +11,10 @@ const setup = `<script>
 window.pathCalls=[];
 window.fetch=async url=>{pathCalls.push(url);const data=url.endsWith('/api/me')?${response}:url.endsWith('/api/nodes')?[]:{groups:[],endpoints:[],version:'test',sysinfo:{},upgrade:{supported:false}};
 return {ok:true,status:200,text:async()=>JSON.stringify(data)};};
+window.JarPilotCrypto={request:(method,url,options)=>fetch(options.base+url)};
 </script>`;
 const mainPage = index.replace('<script>', setup + '<script>').replace('</body>', `<script>setTimeout(()=>{document.documentElement.dataset.basePathTest=appBasePath==='/jarpilot'&&pathCalls.includes('/jarpilot/api/me')?'PASS':'FAIL';},300)</script></body>`);
-const loginPage = login.replace('<script>', `<script>window.pathCalls=[];window.fetch=async url=>{pathCalls.push(url);return {ok:false,status:400,json:async()=>({error:'test'})};};</script><script>`)
+const loginPage = login.replace('<script>', `<script>window.pathCalls=[];window.fetch=async url=>{pathCalls.push(url);return {ok:false,status:400,json:async()=>({error:'test'})};};window.JarPilotCrypto={request:(method,url,options)=>fetch(options.base+url)};</script><script>`)
   .replace('</body>', `<script>document.getElementById('username').value='test';document.getElementById('password').value='test';document.getElementById('loginForm').dispatchEvent(new Event('submit',{cancelable:true}));setTimeout(()=>{document.documentElement.dataset.basePathTest=pathCalls.includes('/jarpilot/api/login')?'PASS':'FAIL';},300)</script></body>`);
 const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8');res.end(req.url.startsWith('/jarpilot/login') ? loginPage : mainPage); });
 server.listen(0, '127.0.0.1', async () => {

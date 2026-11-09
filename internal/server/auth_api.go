@@ -51,7 +51,7 @@ func (a *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	p := principal{}
 	if a.accounts != nil {
 		if u, ok := a.accounts.authenticate(in.Username, in.Password); ok {
-			p = principal{Username: u.Username, Role: u.Role, Hash: u.Hash}
+			p = principal{Username: u.Username, Role: a.accounts.baseRole(u.Role), RoleID: u.Role, Hash: u.Hash}
 		}
 	} else {
 		if in.Username == "admin" && in.Password != "" && in.Password == a.cfg.UIPassword {
@@ -162,13 +162,14 @@ func (a *apiServer) handleUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"result": "changed"})
 		return
 	}
-	if !canManageAccounts(p.Role) {
+	actorRole := a.roleOf(r)
+	if !canManageAccounts(actorRole) {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅超级管理员或管理员可管理账号"))
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, "/api/users/")
 	parts := strings.Split(rest, "/")
-	if p.Role == "manager" && len(parts) > 0 {
+	if p.Role != "admin" && len(parts) > 0 {
 		if targetRole, found := a.accounts.roleOf(parts[0]); found && targetRole == "admin" {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("管理员不能管理超级管理员账号"))
 			return
@@ -214,11 +215,11 @@ func (a *apiServer) handleUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if p.Role == "manager" && in.Role == "admin" {
+		if p.Role != "admin" && in.Role == "admin" {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("只有超级管理员可授予超级管理员角色"))
 			return
 		}
-		if err := a.accounts.setRole(parts[0], in.Role, p.Role); err != nil {
+		if err := a.accounts.setRole(parts[0], in.Role, actorRole); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
@@ -237,7 +238,7 @@ func (a *apiServer) handleUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if err := a.accounts.setPassword(parts[0], in.Password, p.Role); err != nil {
+		if err := a.accounts.setPassword(parts[0], in.Password, actorRole); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
@@ -253,7 +254,7 @@ func (a *apiServer) handleUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("不能删除当前登录账号"))
 			return
 		}
-		if err := a.accounts.delete(parts[0], p.Role); err != nil {
+		if err := a.accounts.delete(parts[0], actorRole); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}

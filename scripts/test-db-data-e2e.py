@@ -127,6 +127,24 @@ CREATE TABLE `odd``table` (id INT PRIMARY KEY, note VARCHAR(80)) ENGINE=InnoDB;
             connections = {conn["name"]: conn for conn in request(endpoint)["conns"]}
             assert all(conn["revision"] and not conn.get("password") for conn in connections.values())
 
+            # Temporary TCP proxies use the saved target and independent random
+            # ports; stopping one must leave the other usable.
+            proxy_path = "/api/db-proxy"
+            cache_proxy = request(proxy_path, {"node_id": node, "connection": "cache", "allowed": ["127.0.0.1"]})
+            sql_proxy = request(proxy_path, {"node_id": node, "connection": "sql", "allowed": ["127.0.0.1"]})
+            assert cache_proxy["port"] != sql_proxy["port"]
+            assert len(request(proxy_path)["proxies"]) == 2
+            proxied_redis = subprocess.run([redis_cli, "--no-auth-warning", "--user", "jarpilot", "--pass", "e2e-db",
+                                           "-h", "127.0.0.1", "-p", str(cache_proxy["port"]), "PING"],
+                                          text=True, capture_output=True, timeout=20)
+            assert proxied_redis.returncode == 0 and "PONG" in proxied_redis.stdout, proxied_redis.stderr
+            request(proxy_path + "?id=" + cache_proxy["id"], method="DELETE")
+            assert len(request(proxy_path)["proxies"]) == 1
+            reopened = request(proxy_path, {"node_id": node, "connection": "cache", "allowed": ["127.0.0.1"]})
+            assert reopened["port"] != cache_proxy["port"]
+            request(proxy_path + "?id=" + reopened["id"], method="DELETE")
+            request(proxy_path + "?id=" + sql_proxy["id"], method="DELETE")
+
             def read(name, op, failure=False, **fields):
                 params = {"op": op, "expected": connections[name]["revision"], **fields}
                 return request(endpoint + "/" + name + "/data?" + urllib.parse.urlencode(params), failure=failure)

@@ -1,21 +1,21 @@
-# JarPilot v0.60.1 Release Notes
+# JarPilot v0.62.0 Release Notes
 
-This release includes the console, transport security, monitoring, and upgrade changes developed since v0.56.0.
+This release includes multi-JAR deployment, configurable roles, machine monitoring improvements, and temporary database port forwarding developed since v0.60.1.
 
 ## Highlights
 
-- JarPilot-owned API request and response bodies, Agent control data, and file streams use application-layer encryption. Native Nacos, MinIO, and Crest pages are outside this scope. Use HTTPS on untrusted networks to protect browser code from active modification.
-- The forward control listener temporarily bans a source IP for 10 minutes after repeated authentication failures. Direct-dial nodes gain an immediate reconnect action and a compact More menu.
-- A compact island layout and consistent buttons and inputs improve node permissions, batch upgrades, service ordering, and drawers. Platform-specific Agent upgrade lists retain their scroll position across refreshes.
-- Machine cards show CPU, memory, physical disks, disk I/O, network, and managed-service metrics. Per-core CPU bars, a memory ring, physical-disk bars, and service trends are available. The system card shows the Windows version or Linux distribution, OS bitness, kernel, and uptime.
-- Slow-link Agent upgrades allow longer waits and retry selected file blocks. Server and Agent upgrades retain at most 10 recent old-binary backups.
-- Middleware edit forms show relevant fields. Native console pages open through a one-use authorization ticket, resolving cross-port browser restrictions. Deleting a file preserves expansion of other file-tree branches.
-- The MySQL, Oracle, and DM SQL console accepts up to 20 semicolon-separated statements in one transaction and rolls back when a statement fails. Batch mode rejects DDL, explicit transaction commands, and stored procedures. Nontransactional tables such as MyISAM cannot guarantee rollback.
+- **Multi-JAR deployment:** Select several JARs, match files to services automatically or manually, and select same-name services on other machines for each file. Deployments run in file and machine order with the existing preflight, backup, restart validation, and rollback behavior. Later steps stop after a failure. Transfer timeouts scale with each file's size.
+- **Roles and accounts:** The super administrator retains fixed full access. The built-in developer and operator roles can be edited, and custom roles can bind menus and operations to accounts. Machine-list and monitoring permissions are separate. The UI and Server both enforce grants. Account creation and personal password changes use dialogs; per-account reset, node access, and deletion appear under More.
+- **Temporary database TCP forwarding:** Manually expose a saved MySQL, Oracle, DM, or Redis connection through a random Server port. Multiple connections can be active at once; reopening the same connection allocates a new port. A client source IP/CIDR allowlist is required. A proxy closes after 10 minutes without transferred data, after 30 minutes total, or when the Server stops. The database-proxy permission is independently assignable and remains subject to node visibility.
+- **Monitoring and UI:** Physical-disk bars now show used space relative to total capacity. Usage that cannot be reliably attributed to one disk is shown as unavailable. Machine local time uses a consistent display format. Proxy action buttons share the current button style, and native console buttons use the shorter Page label.
+- **Documentation:** New illustrated system operations and Windows/Linux Agent installation guides.
 
 ## Upgrade notes
 
-Upgrade the Server first, then Agents that need new capabilities. Older Agents can still connect using their existing protocol, but the new monitoring, encrypted control-channel capability, and SQL batching require a corresponding Agent. Preserve the existing `--data-dir` and back up Server data and Agent configuration, service files, and backups before replacing binaries. Application-layer encryption does not replace HTTPS protection of browser code.
+Upgrade the Server first, then Agents that need the new features, preserving their existing `--data-dir`. Back up `users.json` and the new `roles.json` before upgrading. Accounts bound to an edited role must sign in again. Multi-JAR transfer improvements and physical-disk usage require both sides to be updated; database forwarding requires an encrypted Server–Agent control channel.
+
+The forwarding listener carries native database TCP. Database authentication is still required, and encryption between the client and Server depends on the database protocol and client configuration. Limit client source addresses and open only the assigned temporary Server port. Usage for multi-disk or unidentifiable filesystems is not estimated.
 
 ## Assets and validation
 
-Built with Go 1.20.14 and `CGO_ENABLED=0`. Assets include 12 Server/Agent binaries for Windows, Linux, and macOS, four offline Agent installation archives, and `SHA256SUMS`. Validation includes `go1.20.14 test ./...`, `go1.20.14 vet ./...`, frontend scripts, and end-to-end tests. Cross-compilation does not establish runtime validation on every target OS.
+Built with Go 1.20.14 and `CGO_ENABLED=0`. Assets include 12 Server/Agent binaries for Windows, Linux, and macOS, four offline Agent installation archives, and `SHA256SUMS`. Validation includes all Go tests, `go vet`, browser regression scripts, a database-proxy race test, a real Redis forwarding integration test, and the end-to-end suite. Cross-compilation does not establish runtime validation on every target OS.

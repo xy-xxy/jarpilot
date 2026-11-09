@@ -21,6 +21,7 @@ const (
 type principal struct {
 	Username string
 	Role     string
+	RoleID   string
 	CSRF     string
 	Session  bool
 	Hash     string
@@ -91,7 +92,11 @@ func (s *sessionStore) lookup(r *http.Request, accounts *accountStore) (principa
 	if !ok {
 		return principal{}, false
 	}
-	if accounts != nil && !accounts.current(item.Username, item.Hash, item.Role) {
+	roleID := item.RoleID
+	if roleID == "" {
+		roleID = item.Role
+	}
+	if accounts != nil && !accounts.current(item.Username, item.Hash, roleID) {
 		s.revoke(r)
 		return principal{}, false
 	}
