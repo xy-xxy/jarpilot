@@ -207,3 +207,115 @@ func TestMachineDownloadStopsWhenBrowserCancels(t *testing.T) {
 		t.Fatal("browser cancellation left download waiting on Agent")
 	}
 }
+
+// orderedWriter checks the chunks it receives without keeping them, and holds
+// the write with the given index until release is closed.
+type orderedWriter struct {
+	header  http.Header
+	status  int
+	chunk   func(offset int64) []byte
+	blockAt int
+	release chan struct{}
+	writes  int
+	size    int64
+	wrong   int
+}
+
+func (w *orderedWriter) Header() http.Header    { return w.header }
+func (w *orderedWriter) WriteHeader(status int) { w.status = status }
+func (w *orderedWriter) Write(data []byte) (int, error) {
+	if w.writes == w.blockAt {
+		<-w.release
+	}
+	if !bytes.Equal(data, w.chunk(w.size)) {
+		w.wrong++
+	}
+	w.writes++
+	w.size += int64(len(data))
+	return len(data), nil
+}
+
+// Whether one chunk is late or the browser reads slowly, a download must keep a
+// bounded number of chunks in memory, then finish with the original bytes.
+func TestDownloadBuffersBoundedChunks(t *testing.T) {
+	const chunks = downloadWindow + 72
+	const size = int64(chunks*proto.MaxFileDownloadChunk - 100)
+	chunkAt := func(offset int64) []byte {
+		length := size - offset
+		if length > proto.MaxFileDownloadChunk {
+			length = proto.MaxFileDownloadChunk
+		}
+		index := offset / proto.MaxFileDownloadChunk
+		return bytes.Repeat([]byte{byte(index), byte(index >> 8)}, int(length+1)/2)[:length]
+	}
+	for _, tc := range []struct {
+		name         string
+		stalledChunk int64
+		blockedWrite int
+	}{
+		{"late chunk", 1, -1},
+		{"slow browser", -1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := NewHub("token", NewPaths(t.TempDir()).NodesFile())
+			conn := &agentConn{pending: map[string]chan *proto.Message{}}
+			respond := func(message *proto.Message, offset int64) {
+				data, _ := json.Marshal(proto.FileChunkResult{Data: chunkAt(offset), Size: size, Revision: "revision-1"})
+				conn.pendingMu.Lock()
+				waiter := conn.pending[message.ID]
+				delete(conn.pending, message.ID)
+				conn.pendingMu.Unlock()
+				waiter <- &proto.Message{OK: true, Data: data}
+			}
+			var mu sync.Mutex
+			requested := 0
+			count := func() int { mu.Lock(); defer mu.Unlock(); return requested }
+			stalled := make(chan *proto.Message, 1)
+			conn.writeFn = func(message *proto.Message) error {
+				var request proto.FileChunkPayload
+				_ = json.Unmarshal(message.Payload, &request)
+				if request.Offset > 0 {
+					mu.Lock()
+					requested++
+					mu.Unlock()
+				}
+				if request.Offset == tc.stalledChunk*proto.MaxFileDownloadChunk {
+					stalled <- message
+				} else {
+					respond(message, request.Offset)
+				}
+				return nil
+			}
+			hub.nodes["n"] = &nodeEntry{info: proto.NodeInfo{ID: "n", FileDownload: true}, conn: conn}
+			a := &apiServer{hub: hub}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/nodes/n/machine-files/download?path=%2Ftmp%2Ftest.bin", nil).WithContext(ctx), principal{Role: "admin"})
+			w := &orderedWriter{header: http.Header{}, status: http.StatusOK, chunk: chunkAt, blockAt: tc.blockedWrite, release: make(chan struct{})}
+			finished := make(chan struct{})
+			go func() { a.streamAgentFile(w, r, "n", "", proto.ActionMachineFileChunk, ""); close(finished) }()
+			// Wait until the download stops asking for more chunks.
+			deadline := time.Now().Add(30 * time.Second)
+			got := -1
+			for got != count() && time.Now().Before(deadline) {
+				got = count()
+				time.Sleep(500 * time.Millisecond)
+			}
+			if got > downloadWindow || (tc.stalledChunk >= 0 && got != downloadWindow) {
+				t.Errorf("requested %d chunks while the writer waited, window %d", got, downloadWindow)
+			}
+			if tc.stalledChunk >= 0 {
+				respond(<-stalled, tc.stalledChunk*proto.MaxFileDownloadChunk)
+			}
+			close(w.release)
+			select {
+			case <-finished:
+			case <-time.After(30 * time.Second):
+				t.Fatal("download did not finish")
+			}
+			if w.status != http.StatusOK || w.wrong != 0 || w.size != size || w.writes != chunks || count() != chunks-1 {
+				t.Fatalf("download changed bytes: status=%d wrong=%d size=%d writes=%d requests=%d", w.status, w.wrong, w.size, w.writes, count())
+			}
+		})
+	}
+}

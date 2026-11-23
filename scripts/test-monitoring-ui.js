@@ -64,6 +64,9 @@ const run = `<script>(async () => {
   await ackEvents(['e1'], false); await sleep(10);
   assert(monTest.posts.some(p => p.url === '/api/events/ack' && p.body.ids[0] === 'e1') && el('alertBadge').hidden, 'ack did not post or clear badge');
   assert(el('serverBackupSlot').textContent.includes('下载备份'), 'admin backup entry missing');
+  const tools = document.querySelector('.home-server-card h2 .home-server-tools'), rate = el('svSel').getBoundingClientRect();
+  const download = [...el('serverBackupSlot').querySelectorAll('button')].find(b => b.textContent === '下载备份').getBoundingClientRect();
+  assert(tools.contains(el('svSel')) && tools.contains(el('serverBackupSlot')) && rate.right <= download.left + 1, 'sampling rate is not left of the backup button in the title row');
 
   selNode('n1'); await sleep(20);
   el('historyBox').open = true; historyToggled(true); await sleep(50);
@@ -90,7 +93,12 @@ const run = `<script>(async () => {
   await rollbackRelease('r1'); await sleep(20);
   assert(monTest.posts.some(p => p.url === '/api/releases/r1/rollback'), 'rollback not requested');
   assert(el('releaseBody').textContent.includes('回退') && !el('releaseBody').querySelector('button.danger'), 'rolled-back release still offers rollback');
-  closeDrawers();
+  el('releaseDrawer').querySelector('.d-head button:last-child').click();
+  assert(!el('releaseDrawer').classList.contains('open'), 'release drawer close button left it open');
+  for (const drawer of document.querySelectorAll('.drawer')) {
+    drawer.classList.add('open'); closeDrawers();
+    assert(!document.querySelector('.drawer.open'), drawer.id + ' stays open after closeDrawers');
+  }
 
   myRole = 'manager'; builtFor = null; selId = null; renderMain(); await sleep(10);
   assert(!el('serverBackupSlot').textContent.includes('下载备份'), 'manager sees controller backup');
@@ -116,6 +124,6 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-monitoring-ui-'));
       const failure = [...result.stdout.matchAll(/<pre id="monitoring-error">([\s\S]*?)<\/pre>/g)];
       throw new Error(failure.length ? failure[failure.length - 1][1] : result.stderr || 'UI test did not finish');
     }
-    console.log('PASS: alert badge/list/ack, history charts with gaps/hover/table/range, compare spec+file diff, release rollback, admin-only backup');
+    console.log('PASS: alert badge/list/ack, history charts with gaps/hover/table/range, compare spec+file diff, release rollback, every drawer closes, admin-only backup');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

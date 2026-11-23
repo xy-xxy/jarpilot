@@ -634,9 +634,35 @@
   .compare-table tr.diff td { background: var(--warn-bg); }
   .diff-view { font-size: 12px; max-height: 420px; overflow: auto; background: var(--filebox); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
   .diff-add { color: var(--ok); } .diff-del { color: var(--bad); } .diff-ctx { color: var(--muted); } .diff-gap { color: var(--muted); }
-  .server-backup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; font-size: 13px; }
-  .filebox-inline { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-size: 13px; background: var(--input); }
-  .filebox-inline input { display: none; }
+  /* One line per entry: the name takes the free space and is cut with an
+     ellipsis, the size/time shrinks next, the buttons never wrap. */
+  #machineFilesTree [role="treeitem"] { border-bottom: 1px solid var(--border); }
+  /* Rows nest inside their parent row, so each level adds one fixed step. */
+  #machineFilesTree [role="treeitem"] [role="treeitem"] { padding-left: 16px; }
+  #machineFilesTree .mf-row { display: flex; align-items: center; gap: 9px; padding: 6px 2px; }
+  #machineFilesTree .mf-name { display: inline-flex; align-items: baseline; gap: 4px; flex: 1 1 0; min-width: 4em; margin: 0; padding: 2px 0; border: 0; border-radius: 6px; background: none; box-shadow: none; color: var(--text); font: inherit; text-align: left; }
+  #machineFilesTree .mf-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #machineFilesTree .mf-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  #machineFilesTree .mf-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  #machineFilesTree .mf-actions > * { margin: 0; }
+  #machineFilesTree button.mf-name { cursor: pointer; }
+  #machineFilesTree button.mf-name:hover:not(:disabled) { color: var(--accent); box-shadow: none; }
+  #machineFilesTree .mf-caret { flex: 0 0 1em; width: 1em; text-align: center; color: var(--muted); }
+  #machineFilesTree button.mf-name:hover .mf-caret { color: var(--accent); }
+  @media (max-width: 640px) {
+    #machineFilesTree [role="treeitem"] [role="treeitem"] { padding-left: 10px; }
+    #machineFilesTree .mf-row { gap: 6px; }
+    #machineFilesTree .mf-meta { display: none; }
+    #machineFilesTree .mf-name { min-width: 6em; }
+    #machineFilesTree .mf-actions > :is(button, select) { padding: 4px 7px; }
+  }
+  /* Right end of the title row: [restore notice] sampling rate, backup buttons. */
+  .home-server-tools { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; max-width: 100%; margin-left: auto; font-size: 12px; font-weight: 400; }
+  .home-server-tools .machine-sample-controls { margin-left: 0; }
+  .server-backup-actions { display: contents; }
+  .home-server-tools #serverRestoreState { order: -1; }
+  #serverRestoreState { font-size: 12px; font-weight: 400; color: var(--muted); line-height: 1.4; }
+  #serverRestoreState:empty { display: none; }
 </style>
 </head>
 <body>

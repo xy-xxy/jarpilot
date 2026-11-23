@@ -294,10 +294,10 @@ async function rollbackRelease(id) {
 // ---- 控制端数据备份与恢复（仅超级管理员）----
 function serverBackupHtml() {
   if (myRole !== 'admin') return '';
-  return `<div class="server-backup-row"><span class="lbl">控制端数据</span>
-    <button type="button" data-icon="⇩" onclick="downloadServerBackup()" title="账号、角色、机器、分组、主动连接、发布记录与 server.yaml（含 Agent token）">下载备份</button>
-    <label class="filebox-inline" data-icon="⇧" title="上传备份后需重启控制端才会生效">从备份恢复<input type="file" accept=".zip" onchange="const file=this.files[0];this.value='';restoreServerBackup(file)"></label>
-    <span id="serverRestoreState" class="d-note"></span></div>`;
+  return `<span id="serverRestoreState"></span>
+    <button type="button" data-icon="⇩" onclick="downloadServerBackup()" title="下载控制端数据备份：账号、角色、机器、分组、主动连接、发布记录与 server.yaml（含 Agent token）">下载备份</button>
+    <label class="server-upgrade-picker" data-icon="⇧" title="从备份恢复控制端数据，上传后需重启控制端才会生效">从备份恢复<input type="file" accept=".zip" onchange="const file=this.files[0];this.value='';restoreServerBackup(file)"></label>
+`;
 }
 
 function downloadServerBackup() {

@@ -16,6 +16,14 @@ import (
 	"jarpilot/internal/proto"
 )
 
+const (
+	downloadWorkers = 64
+	// downloadWindow bounds the chunks of one download that were requested but
+	// not yet written to the browser (64 MiB). It is wider than the worker count
+	// so that a slow chunk does not idle the other workers on a fast link.
+	downloadWindow = 4 * downloadWorkers
+)
+
 // streamAgentFile keeps one authenticated Agent connection for the whole
 // download. Each bounded RPC returns raw bytes encoded by the shared protocol.
 func (a *apiServer) streamAgentFile(w http.ResponseWriter, r *http.Request, nodeID, service, action, scope string) {
@@ -100,10 +108,14 @@ func (a *apiServer) streamAgentFile(w http.ResponseWriter, r *http.Request, node
 	}
 	remaining := first.Size - int64(len(first.Data))
 	workers := int((remaining + proto.MaxFileDownloadChunk - 1) / proto.MaxFileDownloadChunk)
-	if workers > 64 {
-		workers = 64
+	if workers > downloadWorkers {
+		workers = downloadWorkers
 	}
 	jobs := make(chan int64)
+	// A slot is taken before a chunk is requested and freed once it is written.
+	// Offsets are requested in order, so the chunk the writer waits for always
+	// holds a slot and the window cannot deadlock.
+	window := make(chan struct{}, downloadWindow)
 	parts := make(chan downloadPart, workers)
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
@@ -133,6 +145,11 @@ func (a *apiServer) streamAgentFile(w http.ResponseWriter, r *http.Request, node
 	go func() {
 		defer close(jobs)
 		for offset := int64(len(first.Data)); offset < first.Size; offset += proto.MaxFileDownloadChunk {
+			select {
+			case <-ctx.Done():
+				return
+			case window <- struct{}{}:
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -169,6 +186,7 @@ func (a *apiServer) streamAgentFile(w http.ResponseWriter, r *http.Request, node
 			}
 			delete(pending, next)
 			next += int64(len(chunk.Data))
+			<-window
 		}
 	}
 }

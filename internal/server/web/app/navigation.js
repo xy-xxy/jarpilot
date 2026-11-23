@@ -108,7 +108,7 @@ async function openMachineFiles() {
   const node = nodes.find(item => item.id === selId);
   if (!canMachineFiles() || !node || !node.online || !node.machine_files) { toast('请先升级并连接目标 Agent。', true); return; }
   const root = node.data_dir || (node.os === 'windows' ? 'C:\\' : '/');
-  machineFilesState = { node:node.id, win:node.os === 'windows', advanced:!!node.machine_file_advanced, root, dirs:new Map(), expanded:new Set([root]), editing:null, uploadTarget:root };
+  machineFilesState = { node:node.id, win:node.os === 'windows', advanced:!!node.machine_file_advanced, root, dirs:new Map(), expanded:new Set([root]), editing:null, uploadTarget:root, current:root };
   document.getElementById('machineFilesTitle').textContent = '机器文件 · ' + (node.label || node.name);
   document.getElementById('machineFilesPath').value = root;
   document.getElementById('machineFilesEditor').hidden = true;
@@ -148,17 +148,25 @@ function machineFilesRows(path, depth = 0) {
   const rows = listing.entries.map(file => {
     const absolute = machineFilesJoin(path, file.name, state.win), directory = file.is_dir && !file.is_link, expanded = state.expanded.has(absolute);
     const common = `data-machine-path="${esc(absolute)}"`;
-    const indent = Math.min(160, depth * 16);
     const label = directory ? '📁' : file.is_link ? '🔗' : '📄';
+    // Folders expand from the arrow (or the name) left of the icon; viewable
+    // text files open on a name click. Other entries keep an empty arrow
+    // column so names line up.
+    const caret = `<span class="mf-caret" aria-hidden="true">${directory ? (expanded ? '▾' : '▸') : ''}</span>`, text = `<span class="mf-label" title="${esc(file.name)}">${label} ${esc(file.name)}</span>`;
+    const name = directory
+      ? `<button type="button" class="mf-name" ${common} data-machine-parent="${esc(path)}" aria-expanded="${expanded}" title="${expanded ? '收起' : '展开'}" onclick="machineFilesToggle(this.dataset.machinePath,this.dataset.machineParent)">${caret}${text}</button>`
+      : file.is_regular && file.editable
+        ? `<button type="button" class="mf-name" ${common} title="查看文件" onclick="machineFilesView(this.dataset.machinePath)">${caret}${text}</button>`
+        : `<span class="mf-name" ${file.is_regular ? 'title="仅支持查看 1 MB 以内的文本文件"' : ''}>${caret}${text}</span>`;
     const more = (kind, options, disabled = false) => `<select ${common} data-machine-kind="${kind}" aria-label="${esc(file.name)} 更多操作" onchange="machineFilesMoreChanged(this)" ${disabled ? 'disabled title="请先升级目标 Agent"' : ''}><option value="">更多</option>${options.map(([value, text, off]) => `<option value="${value}" ${off ? 'disabled' : ''}>${text}</option>`).join('')}</select>`;
     const actions = directory
-      ? `<button ${common} onclick="machineFilesToggle(this.dataset.machinePath)">${expanded ? '收起' : '展开'}</button><button ${common} onclick="machineFilesEnter(this.dataset.machinePath)">进入</button><button ${common} onclick="machineFilesCopyPath(this.dataset.machinePath)">复制路径</button>${more('dir', [['upload','上传'],['download','下载'],['rename','重命名'],['delete','删除']], !state.advanced)}`
+      ? `<button ${common} onclick="machineFilesEnter(this.dataset.machinePath)">进入</button>${more('dir', [['upload','上传'],['download','下载'],['rename','重命名'],['delete','删除']], !state.advanced)}`
       : file.is_regular ? `<button ${common} onclick="machineFilesView(this.dataset.machinePath)" ${file.editable ? '' : 'disabled title="仅支持 1 MB 以内的文本文件"'}>查看</button><button ${common} onclick="machineFilesDownload(this.dataset.machinePath)">下载</button><button ${common} onclick="machineFilesCopyPath(this.dataset.machinePath)">复制路径</button>${more('file', [['edit','编辑',!file.editable],['move','移动',!state.advanced],['rename','重命名'],['delete','删除']])}` : `<button ${common} onclick="machineFilesCopyPath(this.dataset.machinePath)">复制路径</button>`;
-    return `<div role="treeitem" aria-expanded="${directory ? expanded : 'false'}" style="padding-left:${indent}px;border-bottom:1px solid var(--border)">
-      <div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px;padding:6px 2px">
-        <span style="min-width:130px;flex:1;overflow-wrap:anywhere">${label} ${esc(file.name)}</span>
-        <small style="color:var(--muted)">${directory ? '' : fmtSize(file.size || 0)} ${esc(file.mod_time || '')}</small>
-        ${actions}
+    return `<div role="treeitem" aria-expanded="${directory ? expanded : 'false'}">
+      <div class="mf-row">
+        ${name}
+        <small class="mf-meta">${directory ? '' : fmtSize(file.size || 0)} ${esc(file.mod_time || '')}</small>
+        <span class="mf-actions">${actions}</span>
       </div>${directory && expanded ? machineFilesRows(absolute, depth + 1) : ''}</div>`;
   }).join('');
   return rows + failed + (listing.limited && !listing.error ? `<button data-machine-path="${esc(path)}" onclick="machineFilesLoad(this.dataset.machinePath,true)" ${listing.busy ? 'disabled' : ''}>加载更多</button>` : '');
@@ -182,7 +190,7 @@ function machineFilesMoreChanged(select) {
 function machineFilesChooseUpload(path) {
   const state = machineFilesState;
   if (!state) return;
-  state.uploadTarget = path || state.root;
+  state.uploadTarget = path || state.current || state.root;
   document.getElementById('machineFilesUploadInput').click();
 }
 function machineFilesRender() {
@@ -192,11 +200,24 @@ function machineFilesRender() {
   tree.innerHTML = `<div style="font-weight:600;padding:8px 2px;overflow-wrap:anywhere">${esc(state.root)}</div>` + machineFilesRows(state.root);
   tree.scrollTop = scroll;
 }
-async function machineFilesToggle(path) {
+// The path box shows the current folder: the tree root, the folder last
+// expanded, or after collapsing, the folder that contains it. The toolbar's
+// upload and "上一级" act on it.
+function machineFilesSetCurrent(path) {
+  if (!machineFilesState) return;
+  machineFilesState.current = path;
+  document.getElementById('machineFilesPath').value = path;
+}
+async function machineFilesToggle(path, parent) {
   const state = machineFilesState;
   if (!state) return;
-  if (state.expanded.has(path)) { state.expanded.delete(path); machineFilesRender(); return; }
+  if (state.expanded.has(path)) {
+    state.expanded.delete(path);
+    machineFilesSetCurrent(parent || machineFilesParent(path, state.win));
+    machineFilesRender(); return;
+  }
   state.expanded.add(path);
+  machineFilesSetCurrent(path);
   machineFilesRender();
   if (!state.dirs.get(path)?.loaded) await machineFilesLoad(path);
 }
@@ -204,7 +225,7 @@ async function machineFilesEnter(path) {
   const state = machineFilesState;
   if (!state) return;
   state.root = path; state.expanded.add(path);
-  document.getElementById('machineFilesPath').value = path;
+  machineFilesSetCurrent(path);
   machineFilesRender();
   if (!state.dirs.get(path)?.loaded) await machineFilesLoad(path);
 }
@@ -212,11 +233,12 @@ async function machineFilesGo() {
   const path = document.getElementById('machineFilesPath').value.trim(), state = machineFilesState;
   if (!state || !path) return;
   state.root = path; state.expanded.add(path);
+  machineFilesSetCurrent(path);
   await machineFilesLoad(path);
 }
 async function machineFilesUp() {
   const state = machineFilesState;
-  if (state) await machineFilesEnter(machineFilesParent(state.root, state.win));
+  if (state) await machineFilesEnter(machineFilesParent(state.current || state.root, state.win));
 }
 async function machineFilesRefresh() {
   const state = machineFilesState;
@@ -292,6 +314,7 @@ function machineFilesForgetBranch(path) {
   const prefix = path + (state.win ? '\\' : '/');
   for (const key of state.dirs.keys()) if (key === path || key.startsWith(prefix)) state.dirs.delete(key);
   for (const key of state.expanded) if (key === path || key.startsWith(prefix)) state.expanded.delete(key);
+  if (state.current === path || state.current?.startsWith(prefix)) machineFilesSetCurrent(machineFilesParent(path, state.win));
 }
 async function machineFilesRenameFolder(path) {
   const state = machineFilesState;
@@ -602,19 +625,8 @@ function closeDrawers() {
   document.getElementById('machineEnvText').value = '';
   nacosManageState = null;
   document.getElementById('drawerBg').style.display = 'none';
-  document.getElementById('logDrawer').classList.remove('open');
-  document.getElementById('updDrawer').classList.remove('open');
-  document.getElementById('ngDrawer').classList.remove('open');
-  document.getElementById('jdkDrawer').classList.remove('open');
-  document.getElementById('dbDrawer').classList.remove('open');
-  document.getElementById('nacosManageDrawer').classList.remove('open');
-  document.getElementById('accountDrawer').classList.remove('open');
-  document.getElementById('machineEnvDrawer').classList.remove('open');
-  document.getElementById('systemTimeDrawer').classList.remove('open');
-  document.getElementById('terminalDrawer').classList.remove('open');
-  document.getElementById('machineFilesDrawer').classList.remove('open');
-  document.getElementById('machineWebDrawer').classList.remove('open');
-  document.getElementById('serviceMetricsDrawer').classList.remove('open');
+  // Close every drawer, so a newly added drawer cannot be left open.
+  document.querySelectorAll('.drawer.open').forEach(drawer => drawer.classList.remove('open'));
   logSvc = null;
   logReadTicket++;
   logBusy = false;

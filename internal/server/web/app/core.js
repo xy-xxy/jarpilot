@@ -680,23 +680,12 @@ function renderMain() {
       builtFor = '__home__';
       el.innerHTML = `
       <div class="card home-server-card" data-role-menu="dashboard">
-        <h2>控制端信息 ${myAllNodes ? `<button data-icon="≡" onclick="openLogs('@server')">控制端日志</button>` : ''} <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" data-icon="⇧" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span></h2>
+        <h2>控制端信息 ${myAllNodes ? `<button data-icon="≡" onclick="openLogs('@server')">控制端日志</button>` : ''} <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" data-icon="⇧" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span><span class="home-server-tools"><span class="machine-sample-controls"><span class="lbl">采集频率</span><select id="svSel" aria-label="采集频率" onchange="svChanged()"><option value="1000">1秒</option><option value="3000">3秒</option><option value="5000">5秒</option><option value="10000">10秒</option><option value="0">暂停</option></select></span><span id="serverBackupSlot" class="server-backup-actions"></span></span></h2>
         <div class="sibar">
           <span id="svData" style="display:flex;flex-wrap:wrap;gap:6px 18px">采集中…</span>
-          <span class="machine-sample-controls">
-            <span class="lbl">采集频率</span>
-            <select id="svSel" onchange="svChanged()">
-              <option value="1000">1秒</option>
-              <option value="3000">3秒</option>
-              <option value="5000">5秒</option>
-              <option value="10000">10秒</option>
-              <option value="0">暂停</option>
-            </select>
-          </span>
         </div>
         <div id="svMeta"></div>
         <div id="svUpgradeWrap"></div>
-        <div id="serverBackupSlot"></div>
       </div>
       ${eventsCardHtml()}
       <div id="batchUpWrap" data-role-menu="machines"></div>
