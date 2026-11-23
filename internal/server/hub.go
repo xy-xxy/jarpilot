@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"jarpilot/internal/proto"
+	"jarpilot/internal/securefile"
 )
 
 const (
@@ -61,68 +62,107 @@ func (c *agentConn) send(m *proto.Message) error {
 }
 
 type NodeView struct {
-	ID                   string          `json:"id"`
-	Name                 string          `json:"name"`
-	Label                string          `json:"label,omitempty"`
-	GroupID              string          `json:"group_id"`
-	OS                   string          `json:"os"`
-	Arch                 string          `json:"arch"`
-	Version              string          `json:"version"`
-	DataDir              string          `json:"data_dir"`
-	IP                   string          `json:"ip,omitempty"`
-	Online               bool            `json:"online"`
-	LastSeen             time.Time       `json:"last_seen"`
-	Services             json.RawMessage `json:"services"`
-	PreserveUpgrade      bool            `json:"preserve_upgrade,omitempty"`
-	ExistingServices     bool            `json:"existing_services,omitempty"`
-	ManagedProcesses     bool            `json:"managed_processes,omitempty"`
-	StartDependencies    bool            `json:"start_dependencies,omitempty"`
-	WebBackups           bool            `json:"web_backups,omitempty"`
-	WebDirNotes          bool            `json:"web_dir_notes,omitempty"`
-	WebRollback          bool            `json:"web_rollback,omitempty"`
-	BackupDelete         bool            `json:"backup_delete,omitempty"`
-	BackupNotes          bool            `json:"backup_notes,omitempty"`
-	DBData               bool            `json:"db_data,omitempty"`
-	SQLBatch             bool            `json:"sql_batch,omitempty"`
-	MachineReboot        bool            `json:"machine_reboot,omitempty"`
-	RebootControl        bool            `json:"reboot_control,omitempty"`
-	RebootAllowed        bool            `json:"reboot_allowed,omitempty"`
-	FileManage           bool            `json:"file_manage,omitempty"`
-	FileDownload         bool            `json:"file_download,omitempty"`
-	FrontendOnly         bool            `json:"frontend_only,omitempty"`
-	NginxDirManage       bool            `json:"nginx_dir_manage,omitempty"`
-	NginxFileRename      bool            `json:"nginx_file_rename,omitempty"`
-	LatencyProbe         bool            `json:"latency_probe,omitempty"`
-	LatencyMs            *int64          `json:"latency_ms,omitempty"`
-	LatencyError         bool            `json:"latency_error,omitempty"`
-	JarPreflight         bool            `json:"jar_preflight,omitempty"`
-	SafeDeploy           bool            `json:"safe_deploy,omitempty"`
-	NacosInstall         bool            `json:"nacos_install,omitempty"`
-	NacosManage          bool            `json:"nacos_manage,omitempty"`
-	BinaryServiceInstall bool            `json:"binary_service_install,omitempty"`
-	ServiceConsole       bool            `json:"service_console,omitempty"`
-	CrestConsole         bool            `json:"crest_console,omitempty"`
-	JdkCertImport        bool            `json:"jdk_cert_import,omitempty"`
-	MachineEnv           bool            `json:"machine_env,omitempty"`
-	SystemTime           bool            `json:"system_time,omitempty"`
-	TerminalExec         bool            `json:"terminal_exec,omitempty"`
-	EncryptedControl     bool            `json:"encrypted_control,omitempty"`
+	ID                     string          `json:"id"`
+	Name                   string          `json:"name"`
+	Label                  string          `json:"label,omitempty"`
+	GroupID                string          `json:"group_id"`
+	OS                     string          `json:"os"`
+	Arch                   string          `json:"arch"`
+	Version                string          `json:"version"`
+	DataDir                string          `json:"data_dir"`
+	IP                     string          `json:"ip,omitempty"`
+	Online                 bool            `json:"online"`
+	LastSeen               time.Time       `json:"last_seen"`
+	Services               json.RawMessage `json:"services"`
+	PreserveUpgrade        bool            `json:"preserve_upgrade,omitempty"`
+	AgentCompressedUpgrade bool            `json:"agent_compressed_upgrade,omitempty"`
+	ExistingServices       bool            `json:"existing_services,omitempty"`
+	ManagedProcesses       bool            `json:"managed_processes,omitempty"`
+	StartDependencies      bool            `json:"start_dependencies,omitempty"`
+	WebBackups             bool            `json:"web_backups,omitempty"`
+	WebDirectorySync       bool            `json:"web_directory_sync,omitempty"`
+	WebDirNotes            bool            `json:"web_dir_notes,omitempty"`
+	WebRollback            bool            `json:"web_rollback,omitempty"`
+	BackupDelete           bool            `json:"backup_delete,omitempty"`
+	BackupNotes            bool            `json:"backup_notes,omitempty"`
+	DBData                 bool            `json:"db_data,omitempty"`
+	SQLBatch               bool            `json:"sql_batch,omitempty"`
+	MachineReboot          bool            `json:"machine_reboot,omitempty"`
+	RebootControl          bool            `json:"reboot_control,omitempty"`
+	RebootAllowed          bool            `json:"reboot_allowed,omitempty"`
+	FileManage             bool            `json:"file_manage,omitempty"`
+	FileDownload           bool            `json:"file_download,omitempty"`
+	FrontendOnly           bool            `json:"frontend_only,omitempty"`
+	NginxDirManage         bool            `json:"nginx_dir_manage,omitempty"`
+	NginxFileRename        bool            `json:"nginx_file_rename,omitempty"`
+	CrestDiscovery         bool            `json:"crest_discovery,omitempty"`
+	LatencyProbe           bool            `json:"latency_probe,omitempty"`
+	LatencyMs              *int64          `json:"latency_ms,omitempty"`
+	LatencyError           bool            `json:"latency_error,omitempty"`
+	JarPreflight           bool            `json:"jar_preflight,omitempty"`
+	SafeDeploy             bool            `json:"safe_deploy,omitempty"`
+	NacosInstall           bool            `json:"nacos_install,omitempty"`
+	NacosManage            bool            `json:"nacos_manage,omitempty"`
+	BinaryServiceInstall   bool            `json:"binary_service_install,omitempty"`
+	ServiceConsole         bool            `json:"service_console,omitempty"`
+	CrestConsole           bool            `json:"crest_console,omitempty"`
+	JdkCertImport          bool            `json:"jdk_cert_import,omitempty"`
+	JdkRegister            bool            `json:"jdk_register,omitempty"`
+	MachineEnv             bool            `json:"machine_env,omitempty"`
+	SystemTime             bool            `json:"system_time,omitempty"`
+	TerminalExec           bool            `json:"terminal_exec,omitempty"`
+	MachineFiles           bool            `json:"machine_files,omitempty"`
+	MachineFileAdvanced    bool            `json:"machine_file_advanced,omitempty"`
+	MachineWebProxy        bool            `json:"machine_web_proxy,omitempty"`
+	AgentUpgrading         bool            `json:"agent_upgrading,omitempty"`
+	EncryptedControl       bool            `json:"encrypted_control,omitempty"`
 }
 
 type Hub struct {
-	mu             sync.Mutex
-	nodes          map[string]*nodeEntry
-	nodeEvents     map[string]chan struct{} // closed and replaced whenever a node connects/disconnects
-	groups         map[string]string        // Controller-owned group ID -> display name.
-	nodeGroups     map[string]string        // Includes hidden historical node assignments.
-	nodeOrders     map[string][]string      // Group ID -> manually ordered stable node IDs.
-	groupOrder     []string                 // Custom group IDs; empty means name order, root is implicit.
-	groupStatePath string
-	groupLoadErr   error
-	token          string
-	statePath      string
-	allowedOrigins []string
-	seq            uint64
+	mu                  sync.Mutex
+	nodes               map[string]*nodeEntry
+	nodeEvents          map[string]chan struct{} // closed and replaced whenever a node connects/disconnects
+	groups              map[string]string        // Controller-owned group ID -> display name.
+	nodeGroups          map[string]string        // Includes hidden historical node assignments.
+	nodeOrders          map[string][]string      // Group ID -> manually ordered stable node IDs.
+	groupOrder          []string                 // Custom group IDs; empty means name order, root is implicit.
+	groupStatePath      string
+	groupLoadErr        error
+	token               string
+	statePath           string
+	allowedOrigins      []string
+	seq                 uint64
+	upgradingNodes      map[string]*upgradeReservation
+	activeNodeMutations map[string]int
+	observer            hubObserver
+}
+
+// hubObserver is notified, outside the hub lock, of connection and service
+// status changes (the alert event center).
+type hubObserver interface {
+	nodeConnected(nodeID, nodeName string)
+	nodeDisconnected(nodeID, nodeName string)
+	servicesChanged(nodeID, nodeName string, services json.RawMessage)
+}
+
+func (h *Hub) setObserver(o hubObserver) {
+	h.mu.Lock()
+	h.observer = o
+	h.mu.Unlock()
+}
+
+func (h *Hub) currentObserver() hubObserver {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.observer
+}
+
+// NodeOnline reports whether the node currently has a control connection.
+func (h *Hub) NodeOnline(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e := h.nodes[id]
+	return e != nil && e.conn != nil
 }
 
 func NewHub(token, statePath string, origins ...[]string) *Hub {
@@ -198,7 +238,9 @@ func (h *Hub) saveStateLocked() {
 	if err != nil {
 		return
 	}
-	if err := os.WriteFile(h.statePath, data, 0o644); err != nil {
+	// Atomic: a process stopped mid-save (shutdown, upgrade) must not leave an
+	// empty node list that drops every label and historical node.
+	if err := securefile.WriteFile(h.statePath, data); err != nil {
 		log.Printf("保存节点列表失败: %v", err)
 	}
 }
@@ -318,6 +360,7 @@ func (h *Hub) registerConn(node proto.NodeInfo, conn *agentConn, remoteIP string
 	old := h.nodes[node.ID]
 	h.nodes[node.ID] = &nodeEntry{info: node, lastSeen: time.Now(), conn: conn,
 		services: existingServices(old), label: existingLabel(old), remoteIP: remoteIP}
+	h.finishUpgradeOnRegisterLocked(node, conn)
 	h.signalNodeConnectionLocked(node.ID)
 	h.appendRegisteredNodeOrderLocked(node.ID)
 	h.saveStateLocked()
@@ -327,9 +370,13 @@ func (h *Hub) registerConn(node proto.NodeInfo, conn *agentConn, remoteIP string
 		go h.measureLatencyLoop(node.ID, conn, stopLatency)
 	}
 	log.Printf("节点上线: %s (%s, %s/%s) 来自 %s", node.Name, node.ID, node.OS, node.Arch, remoteIP)
+	if obs := h.currentObserver(); obs != nil {
+		obs.nodeConnected(node.ID, h.NodeLabel(node.ID))
+	}
 	return func() {
 		close(stopLatency)
 		h.mu.Lock()
+		wentOffline := false
 		if e, ok := h.nodes[node.ID]; ok && e.conn == conn {
 			e.conn = nil
 			h.signalNodeConnectionLocked(node.ID)
@@ -337,10 +384,15 @@ func (h *Hub) registerConn(node proto.NodeInfo, conn *agentConn, remoteIP string
 			e.latencyMs = nil
 			e.latencyError = false
 			h.saveStateLocked()
+			wentOffline = true
 		}
+		obs := h.observer
 		h.mu.Unlock()
 		conn.failAllPending()
 		log.Printf("节点下线: %s (%s)", node.Name, node.ID)
+		if wentOffline && obs != nil {
+			obs.nodeDisconnected(node.ID, h.NodeLabel(node.ID))
+		}
 	}
 }
 
@@ -402,7 +454,11 @@ func (h *Hub) dispatchLoop(nodeID string, conn *agentConn, readMsg func() (*prot
 				e.services = msg.Services
 				e.lastSeen = time.Now()
 			}
+			obs := h.observer
 			h.mu.Unlock()
+			if obs != nil {
+				obs.servicesChanged(nodeID, h.NodeLabel(nodeID), msg.Services)
+			}
 		case proto.TypeResp:
 			conn.pendingMu.Lock()
 			ch, ok := conn.pending[msg.ID]
@@ -476,8 +532,8 @@ func (h *Hub) Nodes() []NodeView {
 			ID: e.info.ID, Name: e.info.Name, Label: e.label, GroupID: h.nodeGroups[e.info.ID], OS: e.info.OS, Arch: e.info.Arch,
 			Version: e.info.Version, DataDir: e.info.DataDir, IP: nodeIP(e),
 			Online: e.conn != nil, LastSeen: e.lastSeen, Services: e.services,
-			PreserveUpgrade: e.info.PreserveUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, SQLBatch: e.info.SQLBatch, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename,
-			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, JdkCertImport: e.info.JdkCertImport, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec, EncryptedControl: e.info.EncryptedControl,
+			PreserveUpgrade: e.info.PreserveUpgrade, AgentCompressedUpgrade: e.info.AgentCompressedUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirectorySync: e.info.WebDirectorySync, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, SQLBatch: e.info.SQLBatch, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename,
+			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, CrestDiscovery: e.info.CrestDiscovery, JdkCertImport: e.info.JdkCertImport, JdkRegister: e.info.JdkRegister, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec, MachineFiles: e.info.MachineFiles, MachineFileAdvanced: e.info.MachineFileAdvanced, MachineWebProxy: e.info.MachineWebProxy, AgentUpgrading: h.upgradingNodes[e.info.ID] != nil, EncryptedControl: e.info.EncryptedControl,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -558,6 +614,13 @@ func (h *Hub) Call(nodeID, action, name string, payload any) (json.RawMessage, e
 
 // CallT 同 Call，可指定超时（jar 分发等耗时操作用）
 func (h *Hub) CallT(nodeID, action, name string, payload any, timeout time.Duration) (json.RawMessage, error) {
+	if trackedNodeMutation(action) {
+		release, err := h.beginNodeMutation(nodeID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	h.mu.Lock()
 	e, ok := h.nodes[nodeID]
 	var conn *agentConn
@@ -576,6 +639,10 @@ func (h *Hub) CallT(nodeID, action, name string, payload any, timeout time.Durat
 
 // callConn pins a file operation to the connection that owns its transfer grant.
 func (h *Hub) callConn(conn *agentConn, action, name string, payload any, timeout time.Duration) (json.RawMessage, error) {
+	return h.callConnCancel(conn, action, name, payload, timeout, nil)
+}
+
+func (h *Hub) callConnCancel(conn *agentConn, action, name string, payload any, timeout time.Duration, cancelled <-chan struct{}) (json.RawMessage, error) {
 	var raw json.RawMessage
 	if payload != nil {
 		b, err := json.Marshal(payload)
@@ -616,5 +683,8 @@ func (h *Hub) callConn(conn *agentConn, action, name string, payload any, timeou
 	case <-time.After(timeout):
 		cleanup()
 		return nil, fmt.Errorf("等待节点响应超时")
+	case <-cancelled:
+		cleanup()
+		return nil, errOperationCancelled
 	}
 }

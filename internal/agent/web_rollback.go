@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	webRollbackMaxEntries = 100000
-	webRollbackMaxBytes   = int64(4 << 30)
+	webRollbackMaxEntries = archiveMaxEntries
+	webRollbackMaxBytes   = archiveMaxBytes
 )
 
 // RollbackWebDir replaces the whole configured web root with one managed ZIP.

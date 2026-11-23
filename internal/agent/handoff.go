@@ -291,7 +291,23 @@ func (s *Supervisor) attachRecordLocked(record *processRecord, process *os.Proce
 	go s.loop(s.stopCh, s.detachCh, s.done, firstErr)
 }
 
-func (m *Manager) UpgradeInProgress() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.upgrading }
+func (m *Manager) UpgradeInProgress() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.upgrading || m.upgradePending
+}
+
+func (m *Manager) BeginUpgradePending() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.upgrading || m.upgradePending {
+		return fmt.Errorf("Agent 升级正在进行中")
+	}
+	m.upgradePending = true
+	return nil
+}
+
+func (m *Manager) EndUpgradePending() { m.mu.Lock(); m.upgradePending = false; m.mu.Unlock() }
 
 func (m *Manager) orderedSupervisorsLocked() []*Supervisor {
 	sups := make([]*Supervisor, 0, len(m.sups))

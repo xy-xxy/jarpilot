@@ -2,14 +2,19 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"jarpilot/internal/proto"
 )
 
 type operationContextKey struct{}
@@ -17,25 +22,28 @@ type operationContextKey struct{}
 // OperationView contains metadata only: request bodies, passwords, and tokens
 // are never retained in the task list.
 type OperationView struct {
-	ID              string    `json:"id"`
-	ClientID        string    `json:"client_id,omitempty"`
-	Username        string    `json:"username"`
-	Role            string    `json:"role"`
-	IP              string    `json:"ip"`
-	Method          string    `json:"method"`
-	Path            string    `json:"path"`
-	StartedAt       time.Time `json:"started_at"`
-	Phase           string    `json:"phase"`
-	UploadBytes     int64     `json:"upload_bytes,omitempty"`
-	UploadTotal     int64     `json:"upload_total,omitempty"`
-	TransferBytes   int64     `json:"transfer_bytes,omitempty"`
-	TransferTotal   int64     `json:"transfer_total,omitempty"`
-	TransferNode    string    `json:"transfer_node,omitempty"`
-	Current         int       `json:"current,omitempty"`
-	Total           int       `json:"total,omitempty"`
-	Cancellable     bool      `json:"cancellable"`
-	CancelRequested bool      `json:"cancel_requested,omitempty"`
-	body            io.Closer
+	ID                       string    `json:"id"`
+	ClientID                 string    `json:"client_id,omitempty"`
+	Username                 string    `json:"username"`
+	Role                     string    `json:"role"`
+	IP                       string    `json:"ip"`
+	Method                   string    `json:"method"`
+	Path                     string    `json:"path"`
+	StartedAt                time.Time `json:"started_at"`
+	Phase                    string    `json:"phase"`
+	UploadBytes              int64     `json:"upload_bytes,omitempty"`
+	UploadTotal              int64     `json:"upload_total,omitempty"`
+	TransferBytes            int64     `json:"transfer_bytes,omitempty"`
+	TransferTotal            int64     `json:"transfer_total,omitempty"`
+	TransferNode             string    `json:"transfer_node,omitempty"`
+	TransferWorkers          int       `json:"transfer_workers,omitempty"`
+	TransferWorkersEstimated bool      `json:"transfer_workers_estimated,omitempty"`
+	Current                  int       `json:"current,omitempty"`
+	Total                    int       `json:"total,omitempty"`
+	Cancellable              bool      `json:"cancellable"`
+	CancelRequested          bool      `json:"cancel_requested,omitempty"`
+	body                     io.Closer
+	cancelTransfer           func()
 }
 
 var errOperationCancelled = errors.New("操作已终止")
@@ -109,9 +117,13 @@ func (t *OperationTracker) cancel(id string) error {
 	}
 	task.CancelRequested = true
 	body := task.body
+	cancelTransfer := task.cancelTransfer
 	t.mu.Unlock()
 	if body != nil {
 		_ = body.Close()
+	}
+	if cancelTransfer != nil {
+		cancelTransfer()
 	}
 	return nil
 }
@@ -156,7 +168,7 @@ func (t *OperationTracker) completeUpload(r *http.Request, phase string) bool {
 		return false
 	}
 	task.Phase = phase
-	task.Cancellable = task.Path == "/api/agents/upgrade" || strings.HasSuffix(task.Path, "/jar")
+	task.Cancellable = task.Path != "/api/server/upgrade"
 	return true
 }
 
@@ -174,7 +186,10 @@ func (t *OperationTracker) update(r *http.Request, phase string, current, total 
 	if task := t.active[id]; task != nil {
 		task.Phase, task.Current, task.Total = phase, current, total
 		if strings.HasPrefix(phase, "已处理") || strings.HasPrefix(phase, "已跳过") {
-			task.TransferBytes, task.TransferTotal, task.TransferNode = 0, 0, ""
+			task.TransferBytes, task.TransferTotal, task.TransferNode, task.TransferWorkers, task.TransferWorkersEstimated = 0, 0, "", 0, false
+			if current < total && !task.CancelRequested {
+				task.Cancellable = true
+			}
 		}
 	}
 	t.mu.Unlock()
@@ -194,7 +209,7 @@ func (t *OperationTracker) startFileTransfer(fileID, node string, size int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if task := t.active[t.files[fileID]]; task != nil {
-		task.TransferBytes, task.TransferTotal, task.TransferNode = 0, size, node
+		task.TransferBytes, task.TransferTotal, task.TransferNode, task.TransferWorkers, task.TransferWorkersEstimated = 0, size, node, 0, false
 		if task.Total == 0 {
 			task.Current, task.Total = 0, 1
 		}
@@ -202,17 +217,88 @@ func (t *OperationTracker) startFileTransfer(fileID, node string, size int64) {
 	}
 }
 
-func (t *OperationTracker) fileProgress(fileID string, bytes int64) {
+func (t *OperationTracker) fileWorkers(fileID string, count int) {
+	if count < 1 || count > 16 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if task := t.active[t.files[fileID]]; task != nil {
+		task.TransferWorkers, task.TransferWorkersEstimated = count, false
+	}
+}
+
+// Older agents do not report their current worker limit. Show the limit used by
+// their release and replace it as soon as a newer agent reports its live value.
+func (t *OperationTracker) estimateFileWorkers(fileID, version string, size int64) {
+	parts := strings.SplitN(version, ".", 4)
+	workers := 1
+	if len(parts) >= 3 {
+		major, e1 := strconv.Atoi(parts[0])
+		minor, e2 := strconv.Atoi(parts[1])
+		patch, e3 := strconv.Atoi(parts[2])
+		if e1 == nil && e2 == nil && e3 == nil && major == 0 && minor == 62 {
+			if patch >= 9 {
+				workers = 5
+			} else if patch >= 4 {
+				workers = 3
+			}
+		}
+	}
+	chunks := int((size + proto.FileChunkSize - 1) / proto.FileChunkSize)
+	if chunks < workers {
+		workers = chunks
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if task := t.active[t.files[fileID]]; task != nil && task.TransferWorkers == 0 {
+		task.TransferWorkers, task.TransferWorkersEstimated = workers, true
+	}
+}
+
+func (t *OperationTracker) setFileCancel(fileID string, cancel func()) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	task := t.active[t.files[fileID]]
+	if task == nil || task.CancelRequested {
+		return false
+	}
+	task.cancelTransfer = cancel
+	task.Cancellable = true
+	return true
+}
+
+func (t *OperationTracker) finishFileTransfer(fileID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if task := t.active[t.files[fileID]]; task != nil {
+		task.cancelTransfer = nil
+		task.Cancellable = false
+	}
+}
+
+func (t *OperationTracker) fileProgress(fileID string, bytes int64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if task := t.active[t.files[fileID]]; task != nil && task.TransferTotal > 0 {
+		if task.CancelRequested {
+			return false
+		}
 		if bytes > task.TransferTotal {
 			bytes = task.TransferTotal
 		}
 		if bytes > task.TransferBytes {
 			task.TransferBytes = bytes
 		}
+		if task.TransferBytes >= task.TransferTotal {
+			task.Cancellable = false
+			task.cancelTransfer = nil
+		}
 	}
+	return true
 }
 
 func (a *apiServer) operationPhase(r *http.Request, phase string, current, total int) {
@@ -263,6 +349,7 @@ func (t *OperationTracker) ownSnapshot(p principal, clientID string) []Operation
 		}
 		copy := *task
 		copy.body = nil
+		copy.cancelTransfer = nil
 		out = append(out, copy)
 	}
 	return out
@@ -275,6 +362,7 @@ func (t *OperationTracker) snapshot() []OperationView {
 	for _, task := range t.active {
 		copy := *task
 		copy.body = nil
+		copy.cancelTransfer = nil
 		out = append(out, copy)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
@@ -348,7 +436,7 @@ func (a *apiServer) handleOperationCancel(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"message": "已请求终止，正在执行的单台操作结束后停止后续步骤"})
+	writeJSON(w, http.StatusAccepted, map[string]string{"message": "已请求终止；文件传输阶段会立即撤销授权，已进入部署验收的步骤会先完成"})
 }
 
 func (a *apiServer) handleOperations(w http.ResponseWriter, r *http.Request) {
@@ -400,4 +488,41 @@ func (a *apiServer) handleOwnOperations(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"active": active})
+}
+
+func (a *apiServer) handleOwnOperationCancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+		return
+	}
+	var input struct {
+		OperationID string `json:"operation_id"`
+		ClientID    string `json:"client_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&input); err != nil || input.OperationID == "" || input.ClientID == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("缺少操作标识"))
+		return
+	}
+	p := a.principalOf(r)
+	owned := false
+	for _, item := range a.getOperations().ownSnapshot(p, input.ClientID) {
+		if item.ID == input.OperationID && item.ClientID == input.ClientID && uploadOperationPath(item.Path) && a.canViewOperationPath(p, item.Path) {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("上传任务不存在"))
+		return
+	}
+	if err := a.getOperations().cancel(input.OperationID); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"message": "已请求终止传输"})
+}
+
+func uploadOperationPath(path string) bool {
+	r := &http.Request{Method: http.MethodPost, URL: &url.URL{Path: path}}
+	return uploadRequest(r)
 }

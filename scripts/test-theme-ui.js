@@ -5,7 +5,7 @@ const vm = require('vm');
 const assert = require('assert');
 
 for (const page of ['index.html', 'login.html']) {
-  const html = fs.readFileSync(path.join(__dirname, '../internal/server/web', page), 'utf8');
+  const html = page === 'index.html' ? require('./lib/ui-page').indexHtml() : fs.readFileSync(path.join(__dirname, '../internal/server/web', page), 'utf8');
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
   for (const script of scripts) new vm.Script(script);
   const main = page === 'index.html' ? scripts[1].split('function toast(', 1)[0] : scripts[1].split("document.getElementById('loginForm').addEventListener", 1)[0];

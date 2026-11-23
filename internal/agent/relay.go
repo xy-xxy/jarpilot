@@ -10,12 +10,115 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jarpilot/internal/proto"
 )
 
 const relayIdleTimeout = 5 * time.Minute
+const maxRelayConnections = 256
+const relayMaxWaitMS = 20000
+
+const (
+	relayWriteTurn = iota
+	relayReadTurn
+)
+
+// relayOrder serializes sequenced reads and writes of one relay. Sequence
+// numbers start at 1 independently for each direction.
+type relayOrder struct {
+	mu      sync.Mutex
+	next    [2]uint64
+	waiting [2]int // requests queued behind the current turn
+	changed chan struct{}
+	closed  bool
+}
+
+// How long a sequenced request waits for its predecessors (vars for tests).
+var (
+	relayReadTurnTimeout  = time.Duration(relayMaxWaitMS)*time.Millisecond + 40*time.Second
+	relayWriteTurnTimeout = 2 * time.Minute
+)
+
+// relayPollSlice is how often a long-poll read checks whether a later read is
+// already queued, in which case it returns early and lets the last one wait.
+const relayPollSlice = 50 * time.Millisecond
+
+func newRelayOrder() *relayOrder {
+	return &relayOrder{next: [2]uint64{1, 1}, changed: make(chan struct{})}
+}
+
+func (o *relayOrder) wait(kind int, seq uint64, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	o.mu.Lock()
+	o.waiting[kind]++
+	defer func() { o.mu.Lock(); o.waiting[kind]--; o.mu.Unlock() }()
+	for {
+		switch {
+		case o.closed:
+			o.mu.Unlock()
+			return fmt.Errorf("relay 不存在或已关闭")
+		case seq == o.next[kind]:
+			o.mu.Unlock()
+			return nil
+		case seq < o.next[kind]:
+			o.mu.Unlock()
+			return fmt.Errorf("relay 请求序号重复")
+		}
+		changed := o.changed
+		o.mu.Unlock()
+		select {
+		case <-changed:
+		case <-timer.C:
+			return fmt.Errorf("等待 relay 前序请求超时")
+		}
+		o.mu.Lock()
+	}
+}
+
+// queued reports whether another request of this kind is waiting for its turn.
+func (o *relayOrder) queued(kind int) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.waiting[kind] > 0
+}
+
+func (o *relayOrder) done(kind int) {
+	o.mu.Lock()
+	o.next[kind]++
+	close(o.changed)
+	o.changed = make(chan struct{})
+	o.mu.Unlock()
+}
+
+func (o *relayOrder) close() {
+	o.mu.Lock()
+	if !o.closed {
+		o.closed = true
+		close(o.changed)
+		o.changed = make(chan struct{})
+	}
+	o.mu.Unlock()
+}
+
+func (c *Connector) relayOrderFor(id string) *relayOrder {
+	c.relayMu.Lock()
+	defer c.relayMu.Unlock()
+	if c.relays[id] == nil {
+		return nil
+	}
+	if c.relayOrders == nil {
+		c.relayOrders = make(map[string]*relayOrder)
+	}
+	order := c.relayOrders[id]
+	if order == nil {
+		order = newRelayOrder()
+		c.relayOrders[id] = order
+	}
+	return order
+}
 
 func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMessage, error) {
 	var p proto.RelayPayload
@@ -37,6 +140,15 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 				return nil, fmt.Errorf("数据库连接 %q 不存在或无效", name)
 			}
 			p.Address = net.JoinHostPort(configured.Host, strconv.Itoa(configured.Port))
+		} else if strings.HasPrefix(p.Service, "@web:") {
+			if p.Address != "" {
+				return nil, fmt.Errorf("网页代理不能指定额外地址")
+			}
+			address := strings.TrimPrefix(p.Service, "@web:")
+			if err := validateMachineWebTarget(address); err != nil {
+				return nil, err
+			}
+			p.Address = address
 		} else if p.Service != "" {
 			if p.Address != "" {
 				return nil, fmt.Errorf("服务控制台不能指定任意目标地址")
@@ -66,7 +178,7 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 		if c.relayTimeouts == nil {
 			c.relayTimeouts = make(map[string]time.Duration)
 		}
-		if len(c.relays) >= 64 {
+		if len(c.relays) >= maxRelayConnections {
 			c.relayMu.Unlock()
 			_ = conn.Close()
 			return nil, fmt.Errorf("跳板连接数已达上限")
@@ -78,7 +190,7 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 		}
 		c.relays[p.ID] = conn
 		idleTimeout := relayIdleTimeout
-		if strings.HasPrefix(p.Service, "@db:") {
+		if strings.HasPrefix(p.Service, "@db:") || strings.HasPrefix(p.Service, "@web:") {
 			idleTimeout = 30 * time.Minute
 		}
 		c.relayTimeouts[p.ID] = idleTimeout
@@ -100,8 +212,35 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 		if conn == nil {
 			return nil, fmt.Errorf("relay 不存在或已关闭")
 		}
+		limit := 64 * 1024
+		if action == proto.ActionRelayRead {
+			limit = 128 * 1024
+		}
+		var order *relayOrder
+		if p.Seq > 0 {
+			// Sequenced requests arrive concurrently; apply them in the
+			// controller's order so the TCP stream stays intact.
+			kind, timeout := relayWriteTurn, relayWriteTurnTimeout
+			if action == proto.ActionRelayRead {
+				kind, timeout = relayReadTurn, relayReadTurnTimeout
+			}
+			order = c.relayOrderFor(p.ID)
+			if order == nil {
+				return nil, fmt.Errorf("relay 不存在或已关闭")
+			}
+			if err := order.wait(kind, p.Seq, timeout); err != nil {
+				// A lost predecessor leaves the sequence unrecoverable; close
+				// the relay so both ends fail fast instead of wedging.
+				if stale := c.takeRelay(p.ID); stale != nil {
+					_ = stale.Close()
+				}
+				return nil, err
+			}
+			defer order.done(kind)
+			limit = proto.RelayPipelineChunk
+		}
 		if action == proto.ActionRelayWrite {
-			if len(p.Data) > 64*1024 {
+			if len(p.Data) > limit {
 				return nil, fmt.Errorf("relay 写入数据过大")
 			}
 			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Minute))
@@ -113,16 +252,15 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 			return json.Marshal(map[string]bool{"written": true})
 		}
 		max := p.Max
-		if max < 1 || max > 32*1024 {
-			max = 32 * 1024
+		if max < 1 || max > limit {
+			max = limit
 		}
 		wait := p.WaitMS
-		if wait < 1 || wait > 20000 {
-			wait = 20000
+		if wait < 1 || wait > relayMaxWaitMS {
+			wait = relayMaxWaitMS
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(time.Duration(wait) * time.Millisecond))
 		buf := make([]byte, max)
-		n, err := conn.Read(buf)
+		n, err := relayPollRead(conn, buf, time.Duration(wait)*time.Millisecond, order)
 		result := proto.RelayReadResult{Data: buf[:n]}
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
@@ -140,6 +278,63 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 	default:
 		return nil, fmt.Errorf("unknown relay action")
 	}
+}
+
+// relayPollRead waits up to wait for data. A sequenced read (order != nil)
+// returns early, empty, once a later read is queued behind it, so only the
+// newest read holds the long poll and queued reads never stack their waits.
+func relayPollRead(conn net.Conn, buf []byte, wait time.Duration, order *relayOrder) (int, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		until := deadline
+		if order != nil {
+			if slice := time.Now().Add(relayPollSlice); slice.Before(until) {
+				until = slice
+			}
+		}
+		_ = conn.SetReadDeadline(until)
+		n, err := conn.Read(buf)
+		if n > 0 || err == nil {
+			return n, err
+		}
+		if ne, ok := err.(net.Error); !ok || !ne.Timeout() || order == nil || !time.Now().Before(deadline) || order.queued(relayReadTurn) {
+			return n, err
+		}
+	}
+}
+
+func validateMachineWebTarget(address string) error {
+	host, rawPort, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("网页目标须为本机 IP:端口")
+	}
+	port, err := strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("网页目标端口无效")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("网页目标仅允许 Agent 本机 IP")
+	}
+	if ip.IsLoopback() {
+		return nil
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return fmt.Errorf("读取 Agent 本机地址失败: %w", err)
+	}
+	for _, iface := range interfaces {
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			if network, ok := address.(*net.IPNet); ok && network.IP.Equal(ip) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("网页目标仅允许 Agent 本机 IP")
 }
 
 // serviceConsoleAddress is derived from the Agent's own managed service definition.
@@ -390,6 +585,10 @@ func (c *Connector) takeRelay(id string) net.Conn {
 	}
 	delete(c.relayTimers, id)
 	delete(c.relayTimeouts, id)
+	if order := c.relayOrders[id]; order != nil {
+		order.close()
+		delete(c.relayOrders, id)
+	}
 	return conn
 }
 

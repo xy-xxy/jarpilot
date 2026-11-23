@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"jarpilot/internal/proto"
 	"os"
 	"regexp"
 	"sort"
@@ -17,10 +18,7 @@ type machineEnvFile struct {
 	Values map[string]string `json:"values"`
 }
 
-type MachineEnvPayload struct {
-	Values   map[string]string `json:"values"`
-	Expected string            `json:"expected"`
-}
+type MachineEnvPayload = proto.MachineEnvPayload
 
 type MachineEnvResult struct {
 	Values   map[string]string `json:"values"`

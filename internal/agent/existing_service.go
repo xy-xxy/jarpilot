@@ -7,6 +7,15 @@ import (
 	"strings"
 )
 
+func isTomcatCommand(args []string) bool {
+	for _, arg := range args {
+		if strings.EqualFold(filepath.Base(arg), "org.apache.catalina.startup.Bootstrap") || strings.Contains(strings.ToLower(arg), "org.apache.catalina.startup.bootstrap") {
+			return true
+		}
+	}
+	return false
+}
+
 type ExistingServicePayload struct {
 	Spec          ServiceSpec `json:"spec"`
 	PID           int         `json:"pid,omitempty"`
@@ -17,6 +26,14 @@ type ExistingServicePayload struct {
 // InspectExisting reads metadata only; registering or signalling requires a
 // separate authenticated request and another process-identity check.
 func InspectExisting(pid int) (map[string]any, error) {
+	if details, err := inspectProcess(pid); err == nil && isTomcatCommand(details.Args) {
+		identity, err := processIdentity(pid)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"pid": pid, "identity": identity, "kind": "tomcat", "executable": details.Executable, "workdir": details.WorkingDir,
+			"exec": details.Args, "args": details.Args[1:], "jvm_opts": []string{}, "jar": ""}, nil
+	}
 	if details, kind, err := inspectManagedBinaryProcess(pid); err == nil {
 		args := []string{}
 		argsRecovered := true
@@ -97,10 +114,10 @@ func (m *Manager) RegisterExisting(p ExistingServicePayload) error {
 	if p.PID < 0 {
 		return fmt.Errorf("PID 无效")
 	}
-	binary := p.Spec.Kind == "redis" || p.Spec.Kind == "minio" || p.Spec.Kind == "rustfs"
+	binary := p.Spec.Kind == "redis" || p.Spec.Kind == "minio" || p.Spec.Kind == "rustfs" || p.Spec.Kind == "tomcat"
 	if binary {
 		if p.PID <= 0 || p.Spec.JarPath != "" || len(p.Spec.Exec) == 0 || !filepath.IsAbs(p.Spec.Exec[0]) {
-			return fmt.Errorf("接管缓存/文件服务需填写运行 PID 和绝对可执行文件路径")
+			return fmt.Errorf("接管现有进程需填写运行 PID 和绝对可执行文件路径")
 		}
 		if p.Spec.Kind == "redis" {
 			if len(p.Spec.Exec) == 1 && !p.RedisNoConfig {
@@ -146,12 +163,25 @@ func (m *Manager) RegisterExisting(p ExistingServicePayload) error {
 		var proc ProcessDetails
 		var kind string
 		if binary {
-			proc, kind, err = inspectManagedBinaryProcess(p.PID)
+			if p.Spec.Kind == "tomcat" {
+				proc, err = inspectProcess(p.PID)
+				if err == nil && !isTomcatCommand(proc.Args) {
+					err = fmt.Errorf("PID 不是 Tomcat Bootstrap 进程")
+				}
+				kind = "tomcat"
+			} else {
+				proc, kind, err = inspectManagedBinaryProcess(p.PID)
+			}
 		} else {
 			proc, err = inspectJavaProcess(p.PID)
 		}
 		if err != nil {
 			return err
+		}
+		if binary && kind != p.Spec.Kind {
+			if p.Spec.Kind == "tomcat" && isTomcatCommand(proc.Args) {
+				kind = "tomcat"
+			}
 		}
 		if binary && kind != p.Spec.Kind {
 			return fmt.Errorf("PID 进程类型与选择的服务类型不一致")

@@ -24,10 +24,10 @@ func (c *Connector) JdkList() ([]proto.JdkInfo, error) {
 	root := c.paths.JDKDir()
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return []proto.JdkInfo{}, nil
+		if !os.IsNotExist(err) {
+			return nil, err
 		}
-		return nil, err
+		entries = nil
 	}
 	out := []proto.JdkInfo{}
 	for _, e := range entries {
@@ -54,6 +54,22 @@ func (c *Connector) JdkList() ([]proto.JdkInfo, error) {
 			ImportedCerts: certs, CertError: certError,
 		})
 	}
+	external, err := c.loadExternalJDKs()
+	if err != nil {
+		return nil, err
+	}
+	for _, registered := range external {
+		info, statErr := os.Stat(jdkJavaPath(registered.Path))
+		certs, certErr := readJdkCertRecords(registered.Path)
+		item := proto.JdkInfo{Name: registered.Name, Path: registered.Path, External: true, HasJava: statErr == nil && info.Mode().IsRegular(), ImportedCerts: certs}
+		if dirInfo, err := os.Stat(registered.Path); err == nil {
+			item.ModTime = dirInfo.ModTime().Format("2006-01-02 15:04:05")
+		}
+		if certErr != nil {
+			item.CertError = certErr.Error()
+		}
+		out = append(out, item)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
@@ -64,6 +80,11 @@ func (c *Connector) JdkInstall(p proto.JdkInstallPayload, downloaders ...fileDow
 	defer c.jdkMu.Unlock()
 	if !validFileName(p.Name) {
 		return nil, fmt.Errorf("非法 JDK 名称 %q（如 jdk8、jdk17）", p.Name)
+	}
+	if external, err := c.externalJDKPath(p.Name); err != nil {
+		return nil, err
+	} else if external != "" {
+		return nil, fmt.Errorf("名称已被机器已有 JDK 登记使用")
 	}
 	root := c.paths.JDKDir()
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -203,6 +224,10 @@ func extractZip(src, dest string, stripTop bool) (int, error) {
 		return 0, err
 	}
 	defer r.Close()
+	if len(r.File) > archiveEntryLimit {
+		return 0, fmt.Errorf("压缩包条目超过 %d 个，拒绝解压", archiveEntryLimit)
+	}
+	budget := newArchiveBudget()
 	top := ""
 	if stripTop {
 		names := make([]string, 0, len(r.File))
@@ -245,7 +270,7 @@ func extractZip(src, dest string, stripTop bool) (int, error) {
 			rc.Close()
 			return 0, err
 		}
-		_, err = io.Copy(out, rc)
+		_, err = budget.copy(out, rc)
 		rc.Close()
 		if cerr := out.Close(); err == nil {
 			err = cerr
@@ -282,6 +307,9 @@ func extractTarGz(src, dest string) error {
 		if err != nil {
 			return err
 		}
+		if len(names) >= archiveEntryLimit {
+			return fmt.Errorf("压缩包条目超过 %d 个，拒绝解压", archiveEntryLimit)
+		}
 		name := hdr.Name
 		if hdr.Typeflag == tar.TypeDir && !strings.HasSuffix(name, "/") {
 			name += "/"
@@ -296,6 +324,7 @@ func extractTarGz(src, dest string) error {
 		return err
 	}
 	tr = tar.NewReader(gz)
+	budget := newArchiveBudget()
 	type pendingLink struct{ target, link string }
 	links := []pendingLink{}
 	for {
@@ -331,7 +360,7 @@ func extractTarGz(src, dest string) error {
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(out, tr)
+			_, err = budget.copy(out, tr)
 			if cerr := out.Close(); err == nil {
 				err = cerr
 			}

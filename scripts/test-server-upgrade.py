@@ -62,6 +62,9 @@ def upload(base, data):
     return request(base, "/api/server/upgrade", body, "multipart/form-data; boundary=" + boundary)
 
 
+NEW_VERSION = "0.20.1-e2e"
+
+
 def main():
     global HTTP
     with tempfile.TemporaryDirectory(prefix='jarpilot-upgrade test-') as work:
@@ -70,9 +73,18 @@ def main():
         # data-folder name: an existing explicit --data-dir must keep upgrading.
         target = work / 'jarpilot-server'
         candidate, agent = work / "next-server", work / "agent"
-        for path, product, version in [(target, "server", "0.20.0-e2e"), (candidate, "server", "0.20.1-e2e"), (agent, "agent", "0.20.0-e2e")]:
-            subprocess.run([GO, "build", "-ldflags", "-X jarpilot/internal/agent.Version=" + version,
-                            "-o", str(path), "./cmd/jarpilot-" + product], cwd=ROOT, check=True)
+        # UPGRADE_SERVER_BIN / UPGRADE_CANDIDATE_BIN / UPGRADE_AGENT_BIN upgrade
+        # between prebuilt releases, e.g. an old Server to the current one.
+        global NEW_VERSION
+        prebuilt = [os.environ.get(key) for key in ("UPGRADE_SERVER_BIN", "UPGRADE_CANDIDATE_BIN", "UPGRADE_AGENT_BIN")]
+        if all(prebuilt):
+            for source, path in zip(prebuilt, (target, candidate, agent)):
+                shutil.copy2(source, path)
+            NEW_VERSION = subprocess.check_output([str(candidate), "--version"], text=True).split()[-1]
+        else:
+            for path, product, version in [(target, "server", "0.20.0-e2e"), (candidate, "server", NEW_VERSION), (agent, "agent", "0.20.0-e2e")]:
+                subprocess.run([GO, "build", "-ldflags", "-X jarpilot/internal/version.Version=" + version,
+                                "-o", str(path), "./cmd/jarpilot-" + product], cwd=ROOT, check=True)
         old_bytes, new_bytes = target.read_bytes(), candidate.read_bytes()
         # A candidate that passes the protocol probes but cannot start exercises
         # rollback using real processes, without adding a production fault flag.
@@ -123,6 +135,9 @@ func main() {
                 children.append(subprocess.Popen([str(exe), "run", "--data-dir", str(data)], stdout=log, stderr=log, start_new_session=True, cwd=launch_dir))
             info = wait_for(lambda: request(base, "/api/server/info"))
             assert info["upgrade"]["supported"] and info["upgrade"]["mode"] == "foreground", info
+            # First start migrates ui_password into the account store and rewrites
+            # server.yaml; the upgrade itself must leave that file untouched.
+            config = (server_data / "server.yaml").read_text()
             app = wait_for(lambda: request(agent_base, "/api/services/app", local=True))
             business_pid = app["status"]["pid"]
             assert business_pid > 0
@@ -155,9 +170,9 @@ func main() {
                     return status if status["state"] == "succeeded" else None
 
                 result = wait_for(done)
-                assert result["new_version"] == "0.20.1-e2e"
+                assert result["new_version"] == NEW_VERSION
                 info = request(base, "/api/server/info")
-                assert info["version"] == "0.20.1-e2e" and info["upgrade"]["mode"] == "foreground" and not info["upgrade"]["busy"]
+                assert info["version"] == NEW_VERSION and info["upgrade"]["mode"] == "foreground" and not info["upgrade"]["busy"]
                 assert target.read_bytes() == new_bytes
                 assert (server_data / "server.yaml").read_text() == config
                 nodes = request(base, "/api/nodes")
@@ -178,9 +193,9 @@ func main() {
                 return status if status["state"] == "rolled_back" else None
 
             result = wait_for(recovered)
-            assert result["previous_version"] == "0.20.1-e2e"
+            assert result["previous_version"] == NEW_VERSION
             assert target.read_bytes() == new_bytes
-            assert request(base, "/api/server/info")["version"] == "0.20.1-e2e"
+            assert request(base, "/api/server/info")["version"] == NEW_VERSION
             assert request(agent_base, "/api/services/app", local=True)["status"]["pid"] == business_pid
             print("PASS: failed startup automatically restored and restarted previous binary; business PID unchanged", flush=True)
         except Exception:

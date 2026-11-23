@@ -28,24 +28,24 @@ func (c *Connector) downloadPayload(fileID, dst, wantSHA string, size int64, tra
 		}
 		return downloaders[0](fileID, dst, wantSHA, size, transferID)
 	}
-	return c.downloadFile(fileID, dst, wantSHA, baseURL)
+	return c.downloadFileWithTimeout(fileID, dst, wantSHA, proto.FileTransferTimeout(size), baseURL)
 }
 
 // Each TCP session owns a separate client, including when reverse and forward connections coexist.
 type controlFileClient struct {
 	send         func(*proto.Message) error
+	sendMu       sync.Mutex
 	mu           sync.Mutex
 	seq          uint64
 	pending      map[string]chan *proto.Message
 	done         chan struct{}
 	closed       bool
 	chunkTimeout time.Duration
-	totalTimeout time.Duration
 }
 
 func newControlFileClient(send func(*proto.Message) error) *controlFileClient {
 	return &controlFileClient{send: send, pending: make(map[string]chan *proto.Message), done: make(chan struct{}),
-		chunkTimeout: 30 * time.Second, totalTimeout: 10 * time.Minute}
+		chunkTimeout: 3 * time.Minute}
 }
 
 func (f *controlFileClient) close() {
@@ -95,8 +95,11 @@ func (f *controlFileClient) requestWithTimeout(ctx context.Context, p proto.File
 	}()
 	timer := time.NewTimer(chunkTimeout)
 	defer timer.Stop()
-	if err := f.send(&proto.Message{Type: proto.TypeFileRequest, ID: id, Payload: payload}); err != nil {
-		return nil, fmt.Errorf("发送文件分块请求失败: %w", err)
+	f.sendMu.Lock()
+	sendErr := f.send(&proto.Message{Type: proto.TypeFileRequest, ID: id, Payload: payload})
+	f.sendMu.Unlock()
+	if sendErr != nil {
+		return nil, fmt.Errorf("发送文件分块请求失败: %w", sendErr)
 	}
 	select {
 	case <-f.done:
@@ -111,18 +114,22 @@ func (f *controlFileClient) requestWithTimeout(ctx context.Context, p proto.File
 }
 
 func (f *controlFileClient) download(fileID, dst, wantSHA string, size int64, transferID string) (err error) {
-	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, f.totalTimeout, f.chunkTimeout, 0)
+	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, proto.FileTransferTimeout(size), f.chunkTimeout, 2)
 }
 
 func (f *controlFileClient) downloadUpgrade(fileID, dst, wantSHA string, size int64, transferID string) error {
-	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, proto.AgentUpgradeTimeout(size), 2*time.Minute, 2)
+	return f.downloadParallelWithTimeout(fileID, dst, wantSHA, size, transferID, proto.FileTransferTimeout(size), 3*time.Minute, 2, proto.AgentUpgradeChunkSize)
 }
 
 func (f *controlFileClient) downloadJar(fileID, dst, wantSHA string, size int64, transferID string) error {
-	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, proto.AgentUpgradeTimeout(size), 2*time.Minute, 2)
+	return f.downloadWithTimeout(fileID, dst, wantSHA, size, transferID, proto.FileTransferTimeout(size), 3*time.Minute, 2)
 }
 
 func (f *controlFileClient) downloadWithTimeout(fileID, dst, wantSHA string, size int64, transferID string, totalTimeout, chunkTimeout time.Duration, retries int) (err error) {
+	return f.downloadParallelWithTimeout(fileID, dst, wantSHA, size, transferID, totalTimeout, chunkTimeout, retries, proto.FileChunkSize)
+}
+
+func (f *controlFileClient) downloadParallelWithTimeout(fileID, dst, wantSHA string, size int64, transferID string, totalTimeout, chunkTimeout time.Duration, retries int, chunkSize int64) (err error) {
 	if transferID == "" || !downloadFileIDRe.MatchString(fileID) {
 		return fmt.Errorf("非法控制通道文件传输标识")
 	}
@@ -148,49 +155,130 @@ func (f *controlFileClient) downloadWithTimeout(fileID, dst, wantSHA string, siz
 			_ = os.Remove(dst)
 		}
 	}()
-	h := sha256.New()
-	var offset int64
-	for {
+	if err := out.Truncate(size); err != nil {
+		return err
+	}
+	count := (size + chunkSize - 1) / chunkSize
+	if count == 0 {
+		count = 1
+	}
+	tuner := newTransferTuner(count)
+	workers := int64(tuner.maximum)
+	jobs := make(chan int64)
+	producerDone := make(chan struct{})
+	failures := make(chan error, 1)
+	var wg sync.WaitGroup
+	for i := int64(0); i < workers; i++ {
+		wg.Add(1)
+		go func(worker int64) {
+			defer wg.Done()
+			for {
+				desired, _ := tuner.snapshot()
+				if worker >= int64(desired) {
+					select {
+					case <-producerDone:
+						return
+					case <-ctx.Done():
+						return
+					case <-time.After(50 * time.Millisecond):
+						continue
+					}
+				}
+				var offset int64
+				select {
+				case next, ok := <-jobs:
+					if !ok {
+						return
+					}
+					offset = next
+				case <-ctx.Done():
+					return
+				}
+				var msg *proto.Message
+				var requestErr error
+				for attempt := 0; ; attempt++ {
+					desired, epoch := tuner.snapshot()
+					msg, requestErr = f.requestWithTimeout(ctx, proto.FileChunkRequest{TransferID: transferID, FileID: fileID, Offset: offset, Concurrency: desired, ConcurrencyEpoch: epoch}, chunkTimeout)
+					if requestErr == nil || attempt >= retries || !errors.Is(requestErr, errFileChunkTimeout) {
+						break
+					}
+					tuner.retry()
+				}
+				if requestErr == nil {
+					if !msg.OK {
+						requestErr = fmt.Errorf("控制端文件传输失败: %s", msg.Error)
+					}
+				}
+				var chunk proto.FileChunk
+				if requestErr == nil {
+					requestErr = json.Unmarshal(msg.Data, &chunk)
+				}
+				if requestErr == nil {
+					expected := chunkSize
+					if remaining := size - offset; remaining < expected {
+						expected = remaining
+					}
+					if chunk.TransferID != transferID || chunk.FileID != fileID || chunk.Offset != offset || int64(len(chunk.Data)) != expected || chunk.EOF != (offset+expected == size) {
+						requestErr = fmt.Errorf("文件分块大小、标识或偏移不匹配")
+					} else if expected > 0 {
+						var n int
+						n, requestErr = out.WriteAt(chunk.Data, offset)
+						if requestErr == nil && int64(n) != expected {
+							requestErr = io.ErrShortWrite
+						}
+					}
+				}
+				if requestErr == nil {
+					tuner.success(int64(len(chunk.Data)))
+				}
+				if requestErr != nil {
+					select {
+					case failures <- requestErr:
+					default:
+					}
+					cancel()
+					return
+				}
+			}
+		}(i)
+	}
+sendJobs:
+	for index := int64(0); index < count; index++ {
 		select {
-		case <-f.done:
-			return fmt.Errorf("文件传输连接已断开")
+		case jobs <- index * chunkSize:
 		case <-ctx.Done():
-			return fmt.Errorf("文件传输超时: %w", ctx.Err())
-		default:
-		}
-		var msg *proto.Message
-		for attempt := 0; ; attempt++ {
-			msg, err = f.requestWithTimeout(ctx, proto.FileChunkRequest{TransferID: transferID, FileID: fileID, Offset: offset}, chunkTimeout)
-			if err == nil || attempt >= retries || !errors.Is(err, errFileChunkTimeout) {
-				break
-			}
-		}
-		if err != nil {
-			return err
-		}
-		if !msg.OK {
-			return fmt.Errorf("控制端文件传输失败: %s", msg.Error)
-		}
-		var chunk proto.FileChunk
-		if err := json.Unmarshal(msg.Data, &chunk); err != nil {
-			return fmt.Errorf("非法文件分块响应: %w", err)
-		}
-		if chunk.TransferID != transferID || chunk.FileID != fileID || chunk.Offset != offset {
-			return fmt.Errorf("文件分块标识或偏移不匹配")
-		}
-		n := int64(len(chunk.Data))
-		if n > proto.FileChunkSize || n > size-offset || (n == 0 && !chunk.EOF) || chunk.EOF != (offset+n == size) {
-			return fmt.Errorf("文件分块大小或结束标识不匹配")
-		}
-		if _, err := io.MultiWriter(out, h).Write(chunk.Data); err != nil {
-			return fmt.Errorf("写入文件分块失败: %w", err)
-		}
-		offset += n
-		if chunk.EOF {
-			if !bytes.Equal(h.Sum(nil), want) {
-				return fmt.Errorf("文件 SHA256 校验失败")
-			}
-			return nil
+			break sendJobs
+		case <-f.done:
+			cancel()
+			break sendJobs
 		}
 	}
+	close(jobs)
+	close(producerDone)
+	wg.Wait()
+	select {
+	case failure := <-failures:
+		return failure
+	default:
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("文件传输超时或连接断开: %w", ctx.Err())
+	}
+	in, err := os.Open(dst)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	_, copyErr := io.Copy(h, in)
+	closeErr := in.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if !bytes.Equal(h.Sum(nil), want) {
+		return fmt.Errorf("文件 SHA256 校验失败")
+	}
+	return nil
 }

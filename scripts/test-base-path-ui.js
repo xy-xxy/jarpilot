@@ -4,7 +4,7 @@ const { execFile } = require('child_process');
 const chrome = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(fs.existsSync);
 if (!chrome) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
 const root = path.join(__dirname, '..');
-const index = fs.readFileSync(path.join(root, 'internal/server/web/index.html'), 'utf8');
+const index = require('./lib/ui-page').indexHtml();
 const login = fs.readFileSync(path.join(root, 'internal/server/web/login.html'), 'utf8');
 const response = JSON.stringify({ role: 'admin', username: 'admin', csrf: 'test' });
 const setup = `<script>

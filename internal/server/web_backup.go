@@ -17,6 +17,13 @@ func (a *apiServer) nodeHasWebBackups(nodeID string) bool {
 	return node != nil && node.info.WebBackups
 }
 
+func (a *apiServer) nodeHasWebDirectorySync(nodeID string) bool {
+	a.hub.mu.Lock()
+	defer a.hub.mu.Unlock()
+	node := a.hub.nodes[nodeID]
+	return node != nil && node.info.WebDirectorySync
+}
+
 func validWebBackupScope(scope string) bool {
 	if scope == "web" {
 		return true

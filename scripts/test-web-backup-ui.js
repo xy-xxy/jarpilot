@@ -2,7 +2,7 @@
 // The real page, file input events and ZIP builder run against a mock API.
 const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 const { spawn } = require('child_process');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => fs.existsSync(p));
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
@@ -11,8 +11,8 @@ const setup = `<script>
 const service = (name, dirs) => ({ name, jar: '/apps/' + name + '.jar', state: 'stopped', web_dirs: dirs, restarts: 0 });
 window.webTest = { calls: [], prepares: [], pendingBackups: [], uploads: [], pendingUploads: [], choices: [], prompts: [], confirm: true,
   holdBackup: false, failBackup: false, malformedBackup: false, skipBackup: false, holdUpload: false, failUpload: false, records: new Map(), nodes: [
-    { id: 'n1', name: 'First node', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: true, web_dir_notes: true, preserve_upgrade: true, services: [service('app', ['/web/dist', '/web/admin']), service('other', ['/web/other'])] },
-    { id: 'n2', name: 'Second node', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: true, web_dir_notes: true, preserve_upgrade: true, services: [service('app', ['/srv/site'])] },
+    { id: 'n1', name: 'First node', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: true, web_directory_sync: true, web_dir_notes: true, preserve_upgrade: true, services: [service('app', ['/web/dist', '/web/admin']), service('other', ['/web/other'])] },
+    { id: 'n2', name: 'Second node', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: true, web_directory_sync: true, web_dir_notes: true, preserve_upgrade: true, services: [service('app', ['/srv/site'])] },
     { id: 'old', name: 'Same-version older Agent', os: 'linux', arch: 'amd64', version: '0.21.0', online: true, web_backups: false, preserve_upgrade: true, services: [service('app', ['/old/site'])] }
   ] };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
@@ -109,6 +109,9 @@ const run = `<script>
   assert(!el('updDrawer').classList.contains('open') && webTest.choices.length === closedChoices, 'closed old-node drawer reopened or allowed choosing upload files');
   await openUpdate('app');
   assert(el('updDrawer').classList.contains('open') && updNodeId === 'n2' && el('updBody').textContent.includes('/srv/site'), 'new node modification drawer did not require/use an explicit open');
+  nodes.find(node => node.id === 'n2').web_directory_sync = false; renderUpd();
+  assert(el('webUploadDirBtn').disabled && !el('webUploadFilesBtn').disabled && el('updBody').textContent.includes('尚不支持完整替换'), 'old Agent was offered unsafe folder overlay');
+  nodes.find(node => node.id === 'n2').web_directory_sync = true; renderUpd();
   await open('n1'); await openLogs('app'); selNode('n2'); await sleep(0);
   assert(el('logDrawer').classList.contains('open') && logNodeId === 'n1', 'node switch changed the existing log drawer behavior or target');
   closeDrawers(); await open('n1');
@@ -121,18 +124,18 @@ const run = `<script>
   assert(webTest.prepares.length === 1 && webTest.uploads.length === 1, 'ZIP update did not create exactly one backup and one upload');
   const zip = webTest.uploads[0], firstBackup = webTest.prepares[0];
   assert(firstBackup.url === '/api/nodes/n1/services/app/webdir/backup' && firstBackup.body.scope === 'web:0', 'backup targeted the wrong service/directory');
-  assert(zip.url === '/api/nodes/n1/services/app/file' && zip.data.get('scope') === 'web:0' && zip.data.get('web_backup_id') === firstBackup.result.backup_id && zip.data.get('extract') === '1', 'ZIP upload omitted or changed receipt/scope');
+  assert(zip.url === '/api/nodes/n1/services/app/file' && zip.data.get('scope') === 'web:0' && zip.data.get('web_backup_id') === firstBackup.result.backup_id && zip.data.get('extract') === '1' && zip.data.get('sync_directory') === '1', 'ZIP upload omitted full-directory replacement or changed receipt/scope');
   const zipBytes = new Uint8Array(await zip.data.get('file').arrayBuffer());
   assert(zipBytes[0] === 80 && zipBytes[1] === 75 && new TextDecoder().decode(zipBytes).includes('assets/app.js'), 'directory update did not build a real ZIP with relative paths');
   assert(el('webUploadResult').textContent.includes(firstBackup.result.backup.path), 'successful update did not retain backup path');
   assert(!el('updBody').textContent.includes(firstBackup.result.backup_id), 'opaque backup receipt leaked into UI');
 
   setUpMode('files'); const beforeFiles = webTest.uploads.length;
-  pick(true); deliver(files(), true); await idle();
+  pick(false); deliver(files(), false); await idle();
   assert(webTest.prepares.length === 2 && webTest.uploads.length === beforeFiles + 2, 'individual-file update created backups per file or skipped files');
   const receipt = webTest.prepares[1].result.backup_id;
   assert(receipt !== firstBackup.result.backup_id && webTest.uploads.slice(beforeFiles).every(upload => upload.data.get('web_backup_id') === receipt && upload.data.get('scope') === 'web:0'), 'individual files did not share one fresh receipt');
-  assert(webTest.uploads[beforeFiles + 1].data.get('path') === 'assets/app.js', 'individual-file update lost directory structure');
+  assert(webTest.uploads[beforeFiles + 1].data.get('path') === 'app.js', 'individual-file update changed selected filename');
 
   const beforeFail = webTest.uploads.length;
   webTest.failBackup = true; pick(false); deliver([files()[0]], false); await idle(); webTest.failBackup = false;
@@ -162,7 +165,7 @@ const run = `<script>
   assert(!el('updDrawer').classList.contains('open') && webUploadActive, 'node switch failed to close modification drawer or cancelled an already prepared upload');
   await openUpdate('app'); webTest.holdBackup = false; held.resolve(response(held.result)); await idle();
   const boundUploads = webTest.uploads.slice(heldUploads);
-  assert(boundUploads.length === 2 && boundUploads.every(upload => upload.url === '/api/nodes/n1/services/app/file' && upload.data.get('scope') === 'web:1' && upload.data.get('web_backup_id') === held.result.backup_id), 'prepared update switched node/directory after navigation');
+  assert(boundUploads.length === 1 && boundUploads.every(upload => upload.url === '/api/nodes/n1/services/app/file' && upload.data.get('scope') === 'web:1' && upload.data.get('web_backup_id') === held.result.backup_id && upload.data.get('sync_directory') === '1'), 'prepared update switched node/directory after navigation');
   assert(!el('updBody').textContent.includes(held.result.backup.path), 'old update completion displayed its backup in another node');
   assert(!el('webUploadDirBtn').disabled && !el('webUploadFilesBtn').disabled, 'old upload completion left current node upload controls busy');
 
@@ -171,7 +174,7 @@ const run = `<script>
   pick(true); deliver(files(), true); await waitFor(() => webTest.pendingUploads.length === 1, 'held first file');
   const pendingUpload = webTest.pendingUploads.shift(), midReceipt = pendingUpload.data.get('web_backup_id');
   await directory(1); webTest.holdUpload = false; pendingUpload.resolve({ result: 'uploaded' }); await idle();
-  assert(webTest.uploads.slice(midStart).length === 2 && webTest.uploads.slice(midStart).every(upload => upload.data.get('scope') === 'web:0' && upload.data.get('web_backup_id') === midReceipt), 'mid-batch directory change retargeted remaining files');
+  assert(webTest.uploads.slice(midStart).length === 1 && webTest.uploads.slice(midStart).every(upload => upload.data.get('scope') === 'web:0' && upload.data.get('web_backup_id') === midReceipt && upload.data.get('sync_directory') === '1'), 'mid-upload directory change retargeted frontend archive');
 
   await directory(0); webTest.failUpload = true;
   pick(false); deliver([files()[0]], false); await idle(); webTest.failUpload = false;

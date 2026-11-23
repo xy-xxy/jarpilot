@@ -41,11 +41,12 @@
     frames.push(frame(new Uint8Array(0), prefix, sequence, key));
     return new Blob(frames);
   }
-  async function decryptedParts(stream, prefix, key) {
+  async function decryptedParts(stream, prefix, key, onProgress) {
     if (!stream) throw new Error('服务器未返回加密数据');
     const reader = stream.getReader();
     let pending = new Uint8Array(0), sequence = 0, finished = false;
     const parts = [];
+    let downloaded = 0;
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -59,6 +60,8 @@
         pending = pending.slice(4 + size);
         if (!plain.length) { finished = true; if (pending.length) throw new Error('加密响应含多余数据'); break; }
         parts.push(plain);
+        downloaded += plain.length;
+        if (onProgress) onProgress(downloaded);
       }
       if (finished) break;
     }
@@ -121,7 +124,10 @@
     if (response.headers.get('X-JarPilot-Encrypted') !== 'v1') throw new Error('控制端未返回加密响应，请检查控制端版本或加密配置');
     const responseNonce = unb64url(response.headers.get('X-JarPilot-Response-Nonce') || '');
     if (responseNonce.length !== 16) throw new Error('加密响应缺少随机数');
-    const parts = await decryptedParts(response.body, responseNonce, key);
+    const plainLength = Number(response.headers.get('X-JarPilot-Download-Length')) || 0;
+    const parts = await decryptedParts(response.body, responseNonce, key,
+      options.onDownloadProgress ? bytes => options.onDownloadProgress(bytes, plainLength) : null);
+    if (plainLength > 0 && parts.reduce((sum, part) => sum + part.length, 0) !== plainLength) throw new Error('下载内容不完整，请重试');
     const sessionUpdate = response.headers.get('X-JarPilot-Session-Update');
     if (sessionUpdate) {
       const data = unb64url(sessionUpdate), nonce = data.slice(0, 24);

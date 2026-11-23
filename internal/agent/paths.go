@@ -5,10 +5,11 @@ import (
 	"path/filepath"
 
 	"jarpilot/internal/datadir"
+	"jarpilot/internal/version"
 )
 
-// Version 由构建脚本通过 -ldflags -X 注入
-var Version = "dev"
+// Version mirrors version.Version (set by the build); tests may override it.
+var Version = version.Version
 
 // DefaultDataDir 使用真实可执行文件旁的 jarpilot-agent 文件夹，可用 JARPILOT_HOME 覆盖。
 func DefaultDataDir() string {

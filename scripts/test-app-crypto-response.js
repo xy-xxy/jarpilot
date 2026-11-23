@@ -24,6 +24,7 @@ const mockNacl = {
   secretbox: seal
 };
 const storage = new Map();
+let declaredLength = enc.encode(text).length;
 const window = { nacl:mockNacl };
 const context = {
   window, TextEncoder, TextDecoder, Blob, FormData, Headers, Request, ReadableStream, URL, DataView, Uint8Array,
@@ -33,14 +34,18 @@ const context = {
   atob:value=>Buffer.from(value,'base64').toString('binary'),
   fetch:async url => String(url).endsWith('/api/crypto/key')
     ? new Response(JSON.stringify({public_key:Buffer.alloc(32).toString('base64url')}),{headers:{'Content-Type':'application/json'}})
-    : new Response(body,{headers:{'X-JarPilot-Encrypted':'v1','X-JarPilot-Response-Nonce':Buffer.alloc(16).toString('base64url')}})
+    : new Response(body,{headers:{'X-JarPilot-Encrypted':'v1','X-JarPilot-Response-Nonce':Buffer.alloc(16).toString('base64url'),'X-JarPilot-Download-Length':String(declaredLength)}})
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/server/web/app-crypto.js'),'utf8'), context);
 (async () => {
-  const response = await window.JarPilotCrypto.request('POST','/api/login',{body:'{}'});
+  const progress=[];
+  const response = await window.JarPilotCrypto.request('POST','/api/login',{body:'{}',onDownloadProgress:(bytes,total)=>progress.push([bytes,total])});
   assert.strictEqual((await response.json()).role, 'admin');
   assert.strictEqual(await response.text(), text);
   assert.strictEqual(await (await response.blob()).text(), text);
   assert.strictEqual(new TextDecoder().decode(await response.arrayBuffer()), text);
+  assert.deepStrictEqual(progress, [[enc.encode(text).length, enc.encode(text).length]]);
+  declaredLength++;
+  await assert.rejects(window.JarPilotCrypto.request('GET','/api/file'), /下载内容不完整/);
   console.log('PASS: encrypted response supports json, text, blob and arrayBuffer');
 })().catch(error => { console.error(error); process.exitCode = 1; });

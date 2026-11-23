@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 const { spawn } = require('child_process');
 
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -15,7 +15,7 @@ const browser = process.env.BROWSER_BIN || [
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
 
 const setup = `<script>
-window.updateTest = { confirm: true, prompts: [], uploads: [], reloads: 0, statusReads: 0, aborts: 0,
+window.updateTest = { confirm: true, prompts: [], uploads: [], inits: [], chunks: [], cancels: 0, reloads: 0, statusReads: 0, aborts: 0,
   status: { id: 'job', state: 'preparing' }, statusMode: 'normal',
   info: { version: '1.0', sysinfo: { os: 'linux', arch: 'amd64' }, upgrade: { supported: true, busy: false, mode: 'service' } } };
 const mockResponse = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(data) });
@@ -26,6 +26,15 @@ window.fetch = async (url, options = {}) => {
   if (url === '/api/dial') return mockResponse({ endpoints: [] });
   if (url === '/api/operations') return mockResponse({ active: [], recent: [], upgrade: { state: 'idle' } });
   if (url === '/api/server/info') return mockResponse(updateTest.info);
+  if (url.startsWith('/api/operations/mine')) return mockResponse({ active: [] });
+  if (url === '/api/server/upgrade?upload_stage=init') {
+    updateTest.inits.push(JSON.parse(options.body));
+    return mockResponse({ upload_id: '0123456789abcdef.bin', chunk_size: 2097152, chunks: 1 }, 201);
+  }
+  if (url === '/api/server/upgrade?upload_stage=chunk') { updateTest.chunks.push(options.headers); return mockResponse({ index: 0 }); }
+  if (url === '/api/server/upgrade?upload_stage=cancel') { updateTest.cancels++; return mockResponse({ cancelled: true }); }
+  if (url === '/api/server/upgrade') return new Promise(resolve => updateTest.uploads.push({
+    headers: options.headers, finish: (data, status) => resolve(mockResponse(data, status)) }));
   if (url === '/api/server/upgrade/status') {
     updateTest.statusReads++;
     if (updateTest.statusMode === 'disconnect') throw new Error('connection refused');
@@ -35,11 +44,6 @@ window.fetch = async (url, options = {}) => {
     return mockResponse(updateTest.status);
   }
   throw new Error('Unexpected API: ' + url);
-};
-window.XMLHttpRequest = class {
-  constructor() { this.upload = {}; }
-  open(method, url) { this.method = method; this.url = url; }
-  send(body) { this.body = body; updateTest.uploads.push(this); }
 };
 try { localStorage.clear(); sessionStorage.clear(); } catch (e) {}
 </script>`;
@@ -52,7 +56,11 @@ const run = `<script>
   const buttonDisabled = () => button().querySelector('input').disabled;
   const message = () => document.getElementById('serverUpgradeStatus').textContent;
   const file = new File(['binary'], 'jarpilot-server-linux-amd64');
-  const finishUpload = (xhr, data, status = 202) => { xhr.status = status; xhr.responseText = JSON.stringify(data); xhr.onload(); };
+  const finishUpload = (upload, data, status = 202) => upload.finish(data, status);
+  const until = async (condition, label) => {
+    for (let i = 0; i < 200 && !condition(); i++) await sleep(10);
+    assert(condition(), label);
+  };
   const accepted = () => ({ result: 'updating', upgrade_id: 'job', new_version: '2.0', sha256: 'abc' });
   reloadServerUI = () => { updateTest.reloads++; };
   await refresh();
@@ -77,15 +85,16 @@ const run = `<script>
   updateTest.confirm = true;
   const rejected = uploadServerUpgrade(file);
   await uploadServerUpgrade(file);
-  await sleep(0);
-  assert(updateTest.uploads.length === 1, 'duplicate upload allowed: ' + updateTest.uploads.length);
+  await until(() => updateTest.uploads.length === 1, 'staged upload did not reach the final request');
+  await sleep(50);
+  assert(updateTest.uploads.length === 1 && updateTest.inits.length === 1, 'duplicate upload allowed: ' + updateTest.uploads.length);
   const upload = updateTest.uploads[0];
-  assert(upload.method === 'POST' && upload.url === '/api/server/upgrade' && upload.body.get('file').name === file.name, 'wrong multipart request');
-  assert(upload.timeout > 0, 'upload has no timeout');
+  assert(updateTest.inits[0].size === file.size && updateTest.inits[0].filename === file.name, 'wrong staged upload init');
+  assert(updateTest.chunks.length === 1 && updateTest.chunks[0]['X-JarPilot-Upload-ID'] === '0123456789abcdef.bin', 'chunk sent without upload id');
+  assert(upload.headers['X-JarPilot-Staged-Upload'] === '0123456789abcdef.bin', 'final request missing staged upload id');
   const prompt = updateTest.prompts[updateTest.prompts.length - 1];
   assert(prompt.includes('短暂中断') && prompt.includes('业务服务不会') && prompt.includes('linux/amd64'), 'confirmation omitted operational impact/platform');
-  upload.upload.onprogress({ lengthComputable: true, loaded: 5, total: 10 });
-  assert(message().includes('50%'), 'upload progress missing');
+  assert(message().includes('分片上传控制端文件'), 'upload progress missing: ' + message());
   await sleep(5200);
   assert(svUpgrade.busy && buttonDisabled(), 'five-second page refresh reset upload busy');
   builtFor = null; renderMain();
@@ -95,7 +104,7 @@ const run = `<script>
   assert(!buttonDisabled() && message().includes('wrong platform'), 'upload failure did not restore entry/report error');
 
   const waiting = uploadServerUpgrade(file);
-  await sleep(0);
+  await until(() => updateTest.uploads.length === 2, 'second staged upload did not reach the final request');
   finishUpload(updateTest.uploads[1], accepted());
   await waiting;
   await sleep(0);
@@ -183,7 +192,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-server-update-ui-')
       const failure = result.stdout.match(/<pre id="server-update-test-error">([\s\S]*?)<\/pre>/);
       throw new Error(failure ? failure[1] : result.stderr || 'Browser tests did not complete');
     }
-    console.log('PASS: syntax; admin/viewer/support; confirmation; multipart/progress; refresh-safe busy; 202/polling; task identity; disconnect/restart/rollback/failure/success; reload recovery; request and two-minute timeout.');
+    console.log('PASS: syntax; admin/viewer/support; confirmation; staged upload/progress; refresh-safe busy; 202/polling; task identity; disconnect/restart/rollback/failure/success; reload recovery; request and two-minute timeout.');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

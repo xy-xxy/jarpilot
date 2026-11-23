@@ -3,7 +3,7 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const { execFile } = require('child_process');
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(fs.existsSync);
 if (!browser) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 const setup = `<script>
 window.envTest={calls:[],saved:null};
 const envReply=data=>({ok:true,status:200,text:async()=>JSON.stringify(data)});

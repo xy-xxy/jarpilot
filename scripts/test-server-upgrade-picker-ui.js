@@ -7,7 +7,7 @@ const path = require('path');
 const vm = require('vm');
 const { spawn } = require('child_process');
 
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',

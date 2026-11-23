@@ -18,18 +18,28 @@ func (a *apiServer) fileDownloadBase() (string, error) {
 }
 
 func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout time.Duration) (json.RawMessage, error) {
+	if action != proto.ActionAgentUpdate {
+		release, err := a.hub.beginNodeMutation(nodeID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	a.hub.mu.Lock()
 	e := a.hub.nodes[nodeID]
 	var conn *agentConn
 	supported := false
+	version := ""
 	if e != nil {
 		conn, supported = e.conn, e.info.ControlFiles
+		version = e.info.Version
 	}
 	a.hub.mu.Unlock()
 	if conn == nil {
 		return nil, fmt.Errorf("节点 %q 当前离线", nodeID)
 	}
 	base, transferID := "", ""
+	var cancelled chan struct{}
 	var fileID string
 	var size int64
 	switch p := payload.(type) {
@@ -50,22 +60,36 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 	}
 	if a.operations != nil {
 		a.operations.startFileTransfer(fileID, a.hub.NodeLabel(nodeID), size)
+		a.operations.estimateFileWorkers(fileID, version, size)
 	}
 	if supported {
-		var progress func(int64)
+		var progress func(int64) bool
 		if a.operations != nil {
-			progress = func(bytes int64) { a.operations.fileProgress(fileID, bytes) }
+			progress = func(bytes int64) bool { return a.operations.fileProgress(fileID, bytes) }
 		}
 		id, cleanup, err := conn.allowFile(a.paths.UploadsDir(), fileID, size, timeout, progress)
 		if err != nil {
 			return nil, err
 		}
 		defer cleanup()
+		if a.operations != nil {
+			conn.setFileWorkerReporter(id, func(workers int) { a.operations.fileWorkers(fileID, workers) })
+		}
+		if a.operations != nil {
+			cancelled = make(chan struct{})
+			if !a.operations.setFileCancel(fileID, func() { cleanup(); close(cancelled) }) {
+				return nil, errOperationCancelled
+			}
+			defer a.operations.finishFileTransfer(fileID)
+		}
 		transferID = id
 		if action == proto.ActionAgentUpdate {
 			conn.setFileChunkLimit(id, proto.AgentUpgradeChunkSize)
 		}
 	} else {
+		if a.operations != nil {
+			a.operations.finishFileTransfer(fileID)
+		}
 		if conn.localHost != "" {
 			return nil, fmt.Errorf("该 Agent 不支持正向 TCP 文件传输，请先升级 Agent")
 		}
@@ -101,5 +125,5 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		p.TransferID = transferID
 		payload = p
 	}
-	return a.hub.callConn(conn, action, name, payload, timeout)
+	return a.hub.callConnCancel(conn, action, name, payload, timeout, cancelled)
 }

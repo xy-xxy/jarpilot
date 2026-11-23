@@ -93,6 +93,8 @@ const (
 
 	// JDK 管理：上传压缩包解压安装 / 列表 / 删除
 	ActionJdkList              = "jdk_list"
+	ActionJdkRegister          = "jdk_register"
+	ActionJdkUnregister        = "jdk_unregister"
 	ActionJdkInstall           = "jdk_install"
 	ActionJdkDelete            = "jdk_delete"
 	ActionJdkCertImport        = "jdk_cert_import"
@@ -104,6 +106,11 @@ const (
 	ActionSystemTimeGet        = "system_time_get"
 	ActionSystemTimeSet        = "system_time_set"
 	ActionTerminalExec         = "terminal_exec"
+	ActionMachineFiles         = "machine_files"
+	ActionMachineFileChunk     = "machine_file_chunk"
+	ActionMachinePutFile       = "machine_put_file"
+	ActionMachineArchiveCreate = "machine_archive_create"
+	ActionMachineArchiveDelete = "machine_archive_delete"
 	// agent 自升级：下发新二进制，换血后自动重启
 	ActionAgentUpdate = "agent_update"
 	// 导出该节点全部服务定义
@@ -114,6 +121,7 @@ const (
 	// 数据库连接管理（redis/mysql/oracle）
 	ActionDBList   = "db_list"
 	ActionDBSet    = "db_set"
+	ActionDBRename = "db_rename"
 	ActionDBRemove = "db_remove"
 	ActionDBPing   = "db_ping"
 	ActionDBQuery  = "db_query"
@@ -133,7 +141,13 @@ type RelayPayload struct {
 	Data    []byte `json:"data,omitempty"`
 	Max     int    `json:"max,omitempty"`
 	WaitMS  int    `json:"wait_ms,omitempty"`
+	// Seq orders pipelined reads and writes (1, 2, ...) on Agents that report
+	// RelayPipeline; zero keeps the legacy one-request-at-a-time behaviour.
+	Seq uint64 `json:"seq,omitempty"`
 }
+
+// RelayPipelineChunk is the per-request data limit for sequenced relay traffic.
+const RelayPipelineChunk = 256 * 1024
 
 type RelayReadResult struct {
 	Data []byte `json:"data,omitempty"`
@@ -190,6 +204,11 @@ type DBConn struct {
 	CreateOnly  bool   `json:"create_only,omitempty" yaml:"-"`
 }
 
+type DBRenamePayload struct {
+	OldName string `json:"old_name"`
+	Conn    DBConn `json:"conn"`
+}
+
 // DBDataPayload describes structured database operations. Values are strings
 // or explicit NULLs, keeping large integers out of JavaScript number conversion.
 type DBDataPayload struct {
@@ -234,45 +253,53 @@ type DBNamePayload struct {
 }
 
 type NodeInfo struct {
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	OS                   string `json:"os"`
-	Arch                 string `json:"arch"`
-	Version              string `json:"version"`
-	DataDir              string `json:"data_dir"`
-	IP                   string `json:"ip,omitempty"`
-	ControlFiles         bool   `json:"control_files,omitempty"`
-	PreserveUpgrade      bool   `json:"preserve_upgrade,omitempty"`
-	ExistingServices     bool   `json:"existing_services,omitempty"`
-	ManagedProcesses     bool   `json:"managed_processes,omitempty"`
-	StartDependencies    bool   `json:"start_dependencies,omitempty"`
-	WebBackups           bool   `json:"web_backups,omitempty"`
-	WebDirNotes          bool   `json:"web_dir_notes,omitempty"`
-	WebRollback          bool   `json:"web_rollback,omitempty"`
-	BackupDelete         bool   `json:"backup_delete,omitempty"`
-	BackupNotes          bool   `json:"backup_notes,omitempty"`
-	DBData               bool   `json:"db_data,omitempty"`
-	SQLBatch             bool   `json:"sql_batch,omitempty"`
-	MachineReboot        bool   `json:"machine_reboot,omitempty"`
-	RebootControl        bool   `json:"reboot_control,omitempty"`
-	FileManage           bool   `json:"file_manage,omitempty"`
-	FileDownload         bool   `json:"file_download,omitempty"`
-	FrontendOnly         bool   `json:"frontend_only,omitempty"`
-	NginxDirManage       bool   `json:"nginx_dir_manage,omitempty"`
-	NginxFileRename      bool   `json:"nginx_file_rename,omitempty"`
-	LatencyProbe         bool   `json:"latency_probe,omitempty"`
-	JarPreflight         bool   `json:"jar_preflight,omitempty"`
-	SafeDeploy           bool   `json:"safe_deploy,omitempty"`
-	NacosInstall         bool   `json:"nacos_install,omitempty"`
-	NacosManage          bool   `json:"nacos_manage,omitempty"`
-	BinaryServiceInstall bool   `json:"binary_service_install,omitempty"`
-	ServiceConsole       bool   `json:"service_console,omitempty"`
-	CrestConsole         bool   `json:"crest_console,omitempty"`
-	JdkCertImport        bool   `json:"jdk_cert_import,omitempty"`
-	MachineEnv           bool   `json:"machine_env,omitempty"`
-	SystemTime           bool   `json:"system_time,omitempty"`
-	TerminalExec         bool   `json:"terminal_exec,omitempty"`
-	EncryptedControl     bool   `json:"encrypted_control,omitempty"`
+	ID                     string `json:"id"`
+	Name                   string `json:"name"`
+	OS                     string `json:"os"`
+	Arch                   string `json:"arch"`
+	Version                string `json:"version"`
+	DataDir                string `json:"data_dir"`
+	IP                     string `json:"ip,omitempty"`
+	ControlFiles           bool   `json:"control_files,omitempty"`
+	PreserveUpgrade        bool   `json:"preserve_upgrade,omitempty"`
+	AgentCompressedUpgrade bool   `json:"agent_compressed_upgrade,omitempty"`
+	ExistingServices       bool   `json:"existing_services,omitempty"`
+	ManagedProcesses       bool   `json:"managed_processes,omitempty"`
+	StartDependencies      bool   `json:"start_dependencies,omitempty"`
+	WebBackups             bool   `json:"web_backups,omitempty"`
+	WebDirectorySync       bool   `json:"web_directory_sync,omitempty"`
+	WebDirNotes            bool   `json:"web_dir_notes,omitempty"`
+	WebRollback            bool   `json:"web_rollback,omitempty"`
+	BackupDelete           bool   `json:"backup_delete,omitempty"`
+	BackupNotes            bool   `json:"backup_notes,omitempty"`
+	DBData                 bool   `json:"db_data,omitempty"`
+	SQLBatch               bool   `json:"sql_batch,omitempty"`
+	MachineReboot          bool   `json:"machine_reboot,omitempty"`
+	RebootControl          bool   `json:"reboot_control,omitempty"`
+	FileManage             bool   `json:"file_manage,omitempty"`
+	FileDownload           bool   `json:"file_download,omitempty"`
+	FrontendOnly           bool   `json:"frontend_only,omitempty"`
+	NginxDirManage         bool   `json:"nginx_dir_manage,omitempty"`
+	NginxFileRename        bool   `json:"nginx_file_rename,omitempty"`
+	CrestDiscovery         bool   `json:"crest_discovery,omitempty"`
+	LatencyProbe           bool   `json:"latency_probe,omitempty"`
+	JarPreflight           bool   `json:"jar_preflight,omitempty"`
+	SafeDeploy             bool   `json:"safe_deploy,omitempty"`
+	NacosInstall           bool   `json:"nacos_install,omitempty"`
+	NacosManage            bool   `json:"nacos_manage,omitempty"`
+	BinaryServiceInstall   bool   `json:"binary_service_install,omitempty"`
+	ServiceConsole         bool   `json:"service_console,omitempty"`
+	CrestConsole           bool   `json:"crest_console,omitempty"`
+	JdkCertImport          bool   `json:"jdk_cert_import,omitempty"`
+	JdkRegister            bool   `json:"jdk_register,omitempty"`
+	MachineEnv             bool   `json:"machine_env,omitempty"`
+	SystemTime             bool   `json:"system_time,omitempty"`
+	TerminalExec           bool   `json:"terminal_exec,omitempty"`
+	MachineFiles           bool   `json:"machine_files,omitempty"`
+	MachineFileAdvanced    bool   `json:"machine_file_advanced,omitempty"`
+	MachineWebProxy        bool   `json:"machine_web_proxy,omitempty"`
+	RelayPipeline          bool   `json:"relay_pipeline,omitempty"`
+	EncryptedControl       bool   `json:"encrypted_control,omitempty"`
 }
 
 type Message struct {
@@ -310,7 +337,10 @@ type UpdateJarPayload struct {
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
 	Restart bool   `json:"restart"`
-	Note    string `json:"note,omitempty"`
+	// SkipHealthWait acknowledges the restart request without waiting for the
+	// new process or health check. An absent field retains older behavior.
+	SkipHealthWait bool   `json:"skip_health_wait,omitempty"`
+	Note           string `json:"note,omitempty"`
 	// DownloadBaseURL 可选；正向连接时由控制端提供 HTTP(S) 文件下载基址。
 	DownloadBaseURL string `json:"download_base_url,omitempty"`
 	TransferID      string `json:"transfer_id,omitempty"`
@@ -321,8 +351,10 @@ type PutFilePayload struct {
 	FileID string `json:"file_id"`
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
+	Format string `json:"format,omitempty"` // Agent upgrade only: zip | tgz; empty=raw executable
 	// Path 目标路径；相对路径则放到该服务 jar 所在目录（或 workdir）下
-	Path string `json:"path"`
+	Path    string `json:"path"`
+	Replace bool   `json:"replace,omitempty"`
 	// Dest 反向代理上传专用："" = 配置目录；"bin" = 程序所在目录
 	Dest string `json:"dest,omitempty"`
 	// Scope 服务文件操作范围："" = jar 目录；"web" = 前端目录
@@ -331,7 +363,9 @@ type PutFilePayload struct {
 	WebBackupID string `json:"web_backup_id,omitempty"`
 	Note        string `json:"note,omitempty"`
 	// Extract 上传的是 zip 包：解压到目标目录（Path 为子目录，可为空）
-	Extract         bool   `json:"extract,omitempty"`
+	Extract bool `json:"extract,omitempty"`
+	// SyncDirectory replaces one backed-up web root with the uploaded ZIP tree.
+	SyncDirectory   bool   `json:"sync_directory,omitempty"`
 	DownloadBaseURL string `json:"download_base_url,omitempty"`
 	TransferID      string `json:"transfer_id,omitempty"`
 }
@@ -376,6 +410,18 @@ type FilePathPayload struct {
 	Scope  string `json:"scope,omitempty"`
 	Tree   bool   `json:"tree,omitempty"`
 	Offset int    `json:"offset,omitempty"`
+}
+
+// MachineFilePayload operates on an absolute path on the target machine.
+type MachineFilePayload struct {
+	Op          string `json:"op"`
+	Path        string `json:"path"`
+	NewName     string `json:"new_name,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	ConfirmPath string `json:"confirm_path,omitempty"`
+	Content     string `json:"content,omitempty"`
+	Offset      int    `json:"offset,omitempty"`
+	Limit       int    `json:"limit,omitempty"`
 }
 
 const MaxFileDownloadChunk = 256 << 10
@@ -502,10 +548,16 @@ type JdkNamePayload struct {
 	Name string `json:"name"`
 }
 
+type JdkRegisterPayload struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
 type JdkInfo struct {
 	Name          string        `json:"name"`
 	Path          string        `json:"path"`
 	HasJava       bool          `json:"has_java"`
+	External      bool          `json:"external,omitempty"`
 	ModTime       string        `json:"mod_time"`
 	ImportedCerts []JdkCertInfo `json:"imported_certs,omitempty"`
 	CertError     string        `json:"cert_error,omitempty"`

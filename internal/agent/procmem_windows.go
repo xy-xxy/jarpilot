@@ -8,6 +8,7 @@ import (
 )
 
 var (
+	kernel32                 = syscall.NewLazyDLL("kernel32.dll")
 	psapi                    = syscall.NewLazyDLL("psapi.dll")
 	procGetProcessMemoryInfo = psapi.NewProc("GetProcessMemoryInfo")
 	procOpenProcess          = kernel32.NewProc("OpenProcess")

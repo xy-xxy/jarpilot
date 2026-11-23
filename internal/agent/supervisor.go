@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"jarpilot/internal/proto"
 	"log"
 	"net"
 	"net/http"
@@ -14,14 +15,15 @@ import (
 	"time"
 )
 
-type State string
+// State and Status are part of the control protocol; see proto.ServiceStatus.
+type State = proto.ServiceState
 
 const (
-	StateStopped  State = "stopped"
-	StateStarting State = "starting"
-	StateRunning  State = "running"
-	StateBackoff  State = "backoff"
-	StateFailed   State = "failed"
+	StateStopped  = proto.StateStopped
+	StateStarting = proto.StateStarting
+	StateRunning  = proto.StateRunning
+	StateBackoff  = proto.StateBackoff
+	StateFailed   = proto.StateFailed
 )
 
 const (
@@ -32,29 +34,7 @@ const (
 	maxLogSize        = 50 << 20
 )
 
-type Status struct {
-	Name         string            `json:"name"`
-	Kind         string            `json:"kind,omitempty"`
-	NacosMajor   int               `json:"nacos_major,omitempty"`
-	Label        string            `json:"label,omitempty"`
-	State        State             `json:"state"`
-	PID          int               `json:"pid,omitempty"`
-	StartedAt    time.Time         `json:"started_at,omitempty"`
-	UptimeSec    int64             `json:"uptime_sec"`
-	Restarts     int               `json:"restarts"`
-	Healthy      *bool             `json:"healthy,omitempty"`
-	LastError    string            `json:"last_error,omitempty"`
-	AutoStart    bool              `json:"auto_start"`
-	Jar          string            `json:"jar"`
-	WebDirs      []string          `json:"web_dirs,omitempty"`
-	FrontendOnly bool              `json:"frontend_only,omitempty"`
-	WebDirNotes  map[string]string `json:"web_dir_notes,omitempty"`
-	// HealthTarget 健康检查目标（端口或 URL），未配置为空
-	HealthTarget string `json:"health_target,omitempty"`
-	// MemRSS 进程常驻内存（字节），仅 running 时有值
-	MemRSS     uint64   `json:"mem_rss,omitempty"`
-	CPUPercent *float64 `json:"cpu_percent,omitempty"`
-}
+type Status = proto.ServiceStatus
 
 type Supervisor struct {
 	opMu  sync.Mutex

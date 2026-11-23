@@ -28,7 +28,8 @@ type dbDataToken struct {
 }
 
 type dbDataState struct {
-	locks     map[string]*sync.Mutex
+	locks     map[string]*sync.RWMutex
+	readSlots map[string]chan struct{}
 	revisions map[string]string
 	secret    []byte
 	sequence  uint64
@@ -38,7 +39,7 @@ type dbDataState struct {
 
 func (m *DBManager) dataStateLocked() *dbDataState {
 	if m.data == nil {
-		m.data = &dbDataState{locks: map[string]*sync.Mutex{}, revisions: map[string]string{}, tokens: map[string]dbDataToken{}}
+		m.data = &dbDataState{locks: map[string]*sync.RWMutex{}, readSlots: map[string]chan struct{}{}, revisions: map[string]string{}, tokens: map[string]dbDataToken{}}
 	}
 	return m.data
 }
@@ -50,12 +51,34 @@ func (m *DBManager) lockDBData(name string) func() {
 	state := m.dataStateLocked()
 	lock := state.locks[name]
 	if lock == nil {
-		lock = &sync.Mutex{}
+		lock = &sync.RWMutex{}
 		state.locks[name] = lock
 	}
 	m.mu.Unlock()
 	lock.Lock()
 	return lock.Unlock
+}
+
+// Independent read-only SQL statements may share a configured connection.
+// Configuration changes, writes, and transaction batches still take the
+// exclusive lock; the slots bound simultaneous database sessions.
+func (m *DBManager) lockDBDataRead(name string) func() {
+	m.mu.Lock()
+	state := m.dataStateLocked()
+	lock := state.locks[name]
+	if lock == nil {
+		lock = &sync.RWMutex{}
+		state.locks[name] = lock
+	}
+	slots := state.readSlots[name]
+	if slots == nil {
+		slots = make(chan struct{}, 64)
+		state.readSlots[name] = slots
+	}
+	m.mu.Unlock()
+	slots <- struct{}{}
+	lock.RLock()
+	return func() { lock.RUnlock(); <-slots }
 }
 
 func (m *DBManager) dbRevisionLocked(name string) (string, error) {

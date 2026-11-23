@@ -3,12 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"jarpilot/internal/version"
 	"os"
 
 	"github.com/kardianos/service"
 	"github.com/spf13/cobra"
 
-	"jarpilot/internal/agent"
 	"jarpilot/internal/datadir"
 	"jarpilot/internal/server"
 )
@@ -23,7 +23,7 @@ func main() {
 	root := &cobra.Command{
 		Use:           "jarpilot-server",
 		Short:         "JarPilot 控制端 - Web 面板统一管理各机器的 jar 服务",
-		Version:       agent.Version,
+		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
@@ -86,6 +86,44 @@ func main() {
 				}
 				fmt.Println("请安全保存面板管理密码。非回环监听要求至少 16 位 ui_password；TLS 可选，明文 HTTP 仅建议用于可信内网。")
 				fmt.Println("本机反向代理方案请将 listen_addr 设为 127.0.0.1:7700，并在代理上启用 HTTPS。")
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "backup <output.zip>",
+			Short: "导出控制端数据备份（账号、角色、机器、分组、拨号与 server.yaml）",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				out, err := os.OpenFile(args[0], os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+				if err != nil {
+					return err
+				}
+				files, err := server.WriteServerBackup(dataDir, out)
+				if closeErr := out.Close(); err == nil {
+					err = closeErr
+				}
+				if err != nil {
+					_ = os.Remove(args[0])
+					return err
+				}
+				fmt.Printf("已备份 %d 个文件到 %s：%v\n备份含 Agent token 与账号密码哈希，请按敏感资料保管。\n", len(files), args[0], files)
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "restore <backup.zip>",
+			Short: "从备份恢复控制端数据（请先停止 server）",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				data, err := os.ReadFile(args[0])
+				if err != nil {
+					return err
+				}
+				restored, safety, err := server.RestoreServerBackup(dataDir, data)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("已恢复 %v；恢复前的数据已保存到 %s。启动 server 后生效。\n", restored, safety)
 				return nil
 			},
 		},

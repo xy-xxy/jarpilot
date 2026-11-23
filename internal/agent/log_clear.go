@@ -2,84 +2,13 @@ package agent
 
 import (
 	"fmt"
+	"jarpilot/internal/logfile"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"jarpilot/internal/proto"
 )
-
-// ResolveLogFile confines a log to its configured root and refuses leaf symlinks
-// and special files. A missing log is a valid, empty log; it is never created here.
-func ResolveLogFile(base, name string) (string, error) {
-	target, err := containedPath(base, name)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Lstat(target)
-	if os.IsNotExist(err) {
-		return target, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("只能操作普通日志文件，不能使用目录或符号链接")
-	}
-	return target, nil
-}
-
-// TruncateLogFile preserves the inode and any append descriptors held by running
-// services. Open without O_TRUNC so identity can be checked before clearing it.
-func TruncateLogFile(base, name string) error {
-	target, err := ResolveLogFile(base, name)
-	if err != nil {
-		return err
-	}
-	before, err := os.Lstat(target)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(target, os.O_WRONLY, 0)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
-		return fmt.Errorf("日志文件在操作期间发生变化，拒绝清空")
-	}
-	if _, err := ResolveLogFile(base, name); err != nil {
-		return err
-	}
-	current, err := os.Lstat(target)
-	if err != nil {
-		return err
-	}
-	if !current.Mode().IsRegular() || !os.SameFile(current, opened) {
-		return fmt.Errorf("日志文件在操作期间发生变化，拒绝清空")
-	}
-	links, err := logFileLinkCount(f)
-	if err != nil {
-		return fmt.Errorf("无法确认日志文件硬链接数量，拒绝清空: %w", err)
-	}
-	if links != 1 {
-		return fmt.Errorf("日志文件存在多个硬链接或链接数量异常，拒绝清空以保护其它文件")
-	}
-	if err := f.Truncate(0); err != nil {
-		return fmt.Errorf("清空日志失败: %w", err)
-	}
-	return f.Close()
-}
 
 func clearableCustomLog(name string) bool {
 	base := strings.ToLower(filepath.Base(name))
@@ -113,7 +42,7 @@ func (c *Connector) ClearLogs(name string, p proto.LogsPayload) error {
 	} else if p.Prev {
 		file += ".1"
 	}
-	target, err := ResolveLogFile(base, file)
+	target, err := logfile.Resolve(base, file)
 	if err != nil {
 		return err
 	}
@@ -129,7 +58,7 @@ func (c *Connector) ClearLogs(name string, p proto.LogsPayload) error {
 			return fmt.Errorf("不能清空服务使用的 JAR 文件")
 		}
 	}
-	return TruncateLogFile(base, file)
+	return logfile.Truncate(base, file)
 }
 
 func (c *Connector) ClearAgentLog(p proto.LogsPayload) error {
@@ -137,7 +66,7 @@ func (c *Connector) ClearAgentLog(p proto.LogsPayload) error {
 	if err != nil {
 		return err
 	}
-	return TruncateLogFile(c.paths.LogsDir(), file)
+	return logfile.Truncate(c.paths.LogsDir(), file)
 }
 
 func agentLogFileName(p proto.LogsPayload) (string, error) {
@@ -163,5 +92,5 @@ func (c *Connector) ClearNginxLog(p proto.LogsPayload) error {
 	if err != nil {
 		return err
 	}
-	return TruncateLogFile(dir, p.File)
+	return logfile.Truncate(dir, p.File)
 }

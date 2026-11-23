@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 const source = html.match(/function formatSystemLocalTime\([\s\S]*?\n}\n/);
 assert(source, 'machine-time formatter missing');
 const context = {};

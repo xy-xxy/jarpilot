@@ -23,6 +23,7 @@ type Manager struct {
 	paths             Paths
 	sups              map[string]*Supervisor
 	upgrading         bool
+	upgradePending    bool
 	suppressAutoStart map[string]bool
 	handoffLoaded     bool
 	recoveryErr       error

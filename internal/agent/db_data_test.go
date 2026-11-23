@@ -21,6 +21,46 @@ func testDBDataManager(t *testing.T) (*DBManager, string) {
 	return m, m.List()[0].Revision
 }
 
+func TestDBReadLocksRunConcurrentlyAndBoundSessions(t *testing.T) {
+	m := NewDBManager(t.TempDir())
+	unlocks := make([]func(), 64)
+	for i := range unlocks {
+		unlocks[i] = m.lockDBDataRead("main")
+	}
+	acquired := make(chan func(), 1)
+	go func() { acquired <- m.lockDBDataRead("main") }()
+	select {
+	case unlock := <-acquired:
+		unlock()
+		t.Fatal("65th read entered despite 64 active sessions")
+	case <-time.After(20 * time.Millisecond):
+	}
+	unlocks[0]()
+	select {
+	case unlock := <-acquired:
+		unlock()
+	case <-time.After(time.Second):
+		t.Fatal("read slot did not reopen")
+	}
+	writer := make(chan func(), 1)
+	go func() { writer <- m.lockDBData("main") }()
+	select {
+	case unlock := <-writer:
+		unlock()
+		t.Fatal("write entered while reads were active")
+	case <-time.After(20 * time.Millisecond):
+	}
+	for _, unlock := range unlocks[1:] {
+		unlock()
+	}
+	select {
+	case unlock := <-writer:
+		unlock()
+	case <-time.After(time.Second):
+		t.Fatal("writer did not resume after readers finished")
+	}
+}
+
 func TestDBConnectionRevisionAndFailedPersistence(t *testing.T) {
 	m, revision := testDBDataManager(t)
 	if revision == "" || m.List()[0].Revision != revision {
@@ -85,6 +125,49 @@ func TestDBConnectionRevisionAndFailedPersistence(t *testing.T) {
 	restarted := NewDBManager(filepath.Dir(oldPath))
 	if restarted.List()[0].Revision == updated {
 		t.Fatal("restart reused a stale runtime identity")
+	}
+}
+
+func TestDBConnectionRenamePreservesPasswordAndRejectsConflicts(t *testing.T) {
+	m, revision := testDBDataManager(t)
+	if err := m.Set(proto.DBConn{Name: "taken", Type: "mysql", Host: "localhost", Port: 3306}); err != nil {
+		t.Fatal(err)
+	}
+	rename := proto.DBConn{Name: "renamed", Type: "mysql", Host: "db.example", Port: 3307, Revision: revision}
+	if err := m.Rename("main", proto.DBConn{Name: "taken", Type: "mysql", Host: "localhost", Port: 3306, Revision: revision}); err == nil {
+		t.Fatal("rename overwrote existing connection")
+	}
+	if err := m.Rename("main", proto.DBConn{Name: "renamed", Type: "mysql", Host: "localhost", Port: 3306, Revision: "stale"}); err == nil {
+		t.Fatal("rename accepted stale revision")
+	}
+	path := m.path
+	m.path = t.TempDir()
+	if err := m.Rename("main", rename); err == nil {
+		t.Fatal("rename accepted failed persistence")
+	}
+	if _, exists := m.get("main"); !exists {
+		t.Fatal("failed rename removed old connection")
+	}
+	m.path = path
+	if err := m.Rename("main", rename); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := m.get("main"); exists {
+		t.Fatal("old connection remained")
+	}
+	stored, exists := m.get("renamed")
+	if !exists || stored.Password != "saved-secret" || stored.Host != "db.example" || stored.Port != 3307 {
+		t.Fatalf("renamed connection was not preserved: %+v", stored)
+	}
+	if _, _, err := m.getDataConn("renamed", revision, true); err == nil {
+		t.Fatal("rename preserved stale revision")
+	}
+	restarted := NewDBManager(filepath.Dir(m.path))
+	if _, exists := restarted.get("main"); exists {
+		t.Fatal("old connection persisted")
+	}
+	if saved, exists := restarted.get("renamed"); !exists || saved.Password != "saved-secret" {
+		t.Fatalf("renamed connection did not persist: %+v", saved)
 	}
 }
 

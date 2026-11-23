@@ -176,6 +176,158 @@ func TestWebBackupAutomaticArchiveUploadAndRetention(t *testing.T) {
 	}
 }
 
+func TestWebFolderSyncReplacesStaleFilesWithoutGrowingNextBackup(t *testing.T) {
+	root := t.TempDir()
+	webTestWrite(t, root, "index.html", "old page")
+	webTestWrite(t, root, "assets/old-hash.js", "old asset")
+	webTestWrite(t, root, "index.html.bak", "older copy")
+	c := testConnector(t, testSpec(t, root))
+	prepared, err := c.PrepareWebBackup("app", "web:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := prepared["backup_id"].(string)
+	before := prepared["backup"].(*webBackupInfo)
+	var payload bytes.Buffer
+	writer := zip.NewWriter(&payload)
+	for name, body := range map[string]string{"index.html": "new page", "assets/new-hash.js": "new asset"} {
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := webTestPut("", id)
+	p.Extract, p.SyncDirectory = true, true
+	result, err := c.PutFile("app", p, webTestUpload(payload.Bytes()))
+	if err != nil || result["replaced"] != true {
+		t.Fatalf("folder sync failed: %+v %v", result, err)
+	}
+	if got := webTestReadZip(t, before.Path); len(got) != 3 || got["assets/old-hash.js"] != "old asset" {
+		t.Fatalf("old tree backup lost files: %+v", got)
+	}
+	for _, stale := range []string{"assets/old-hash.js", "index.html.bak"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(stale))); !os.IsNotExist(err) {
+			t.Fatalf("stale file %s survived full sync: %v", stale, err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "assets", "new-hash.js")); err != nil || string(data) != "new asset" {
+		t.Fatalf("new asset missing: %q %v", data, err)
+	}
+	next, err := c.PrepareWebBackup("app", "web:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := webTestReadZip(t, next["backup"].(*webBackupInfo).Path)
+	if len(after) != 2 || after["assets/new-hash.js"] != "new asset" {
+		t.Fatalf("next backup still includes stale files: %+v", after)
+	}
+	if _, err := c.PutFile("app", webTestPut("index.html", next["backup_id"].(string)), webTestUpload([]byte("single edit"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "index.html.bak")); !os.IsNotExist(err) {
+		t.Fatalf("per-file frontend update recreated .bak despite whole-tree backup: %v", err)
+	}
+	invalid, err := c.PrepareWebBackup("app", "web:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.WebBackupID = invalid["backup_id"].(string)
+	if _, err := c.PutFile("app", p, webTestUpload([]byte("not a zip"))); err == nil {
+		t.Fatal("invalid frontend archive replaced live directory")
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "index.html")); err != nil || string(data) != "single edit" {
+		t.Fatalf("invalid archive changed live file: %q %v", data, err)
+	}
+	if _, err := c.RollbackWebDir("app", proto.WebRollbackPayload{Scope: "web:0", File: before.File, ExpectedPath: before.Path}); err != nil {
+		t.Fatalf("full-sync backup could not restore old tree: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "assets", "old-hash.js")); err != nil || string(data) != "old asset" {
+		t.Fatalf("rollback did not restore old asset: %q %v", data, err)
+	}
+}
+
+func TestWebFolderSyncFirstDeployment(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "dist")
+	c := testConnector(t, testSpec(t, root))
+	prepared, err := c.PrepareWebBackup("app", "web:0")
+	if err != nil || prepared["skipped"] != true {
+		t.Fatalf("first deployment backup: %+v %v", prepared, err)
+	}
+	var payload bytes.Buffer
+	writer := zip.NewWriter(&payload)
+	entry, err := writer.Create("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = entry.Write([]byte("first page"))
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := webTestPut("", prepared["backup_id"].(string))
+	p.Extract, p.SyncDirectory = true, true
+	if _, err := c.PutFile("app", p, webTestUpload(payload.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "index.html")); err != nil || string(data) != "first page" {
+		t.Fatalf("first deployment file missing: %q %v", data, err)
+	}
+}
+
+func TestWebFolderSyncUsesSelectedDirectoryAcrossMultipleWebDirs(t *testing.T) {
+	base := t.TempDir()
+	dirs := []string{filepath.Join(base, "dist"), filepath.Join(base, "admin"), filepath.Join(base, "mobile")}
+	for _, dir := range dirs {
+		webTestWrite(t, dir, "index.html", "old-"+filepath.Base(dir))
+		webTestWrite(t, dir, "assets/stale.js", "stale")
+	}
+	c := testConnector(t, testSpec(t, dirs...))
+	for index, dir := range dirs {
+		scope := fmt.Sprintf("web:%d", index)
+		prepared, err := c.PrepareWebBackup("app", scope)
+		if err != nil {
+			t.Fatalf("%s prepare: %v", scope, err)
+		}
+		before := prepared["backup"].(*webBackupInfo)
+		if got := webTestReadZip(t, before.Path)["index.html"]; got != "old-"+filepath.Base(dir) {
+			t.Fatalf("%s backed up wrong directory: %q", scope, got)
+		}
+		var payload bytes.Buffer
+		writer := zip.NewWriter(&payload)
+		entry, err := writer.Create("index.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = entry.Write([]byte("new-" + filepath.Base(dir)))
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		p := webTestPut("", prepared["backup_id"].(string))
+		p.Scope, p.Extract, p.SyncDirectory = scope, true, true
+		if _, err := c.PutFile("app", p, webTestUpload(payload.Bytes())); err != nil {
+			t.Fatalf("%s update: %v", scope, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "assets", "stale.js")); !os.IsNotExist(err) {
+			t.Fatalf("%s retained stale asset: %v", scope, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "index.html")); err != nil || string(data) != "new-"+filepath.Base(dir) {
+			t.Fatalf("%s wrote wrong directory: %q %v", scope, data, err)
+		}
+		next, err := c.PrepareWebBackup("app", scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := webTestReadZip(t, next["backup"].(*webBackupInfo).Path); len(got) != 1 || got["index.html"] != "new-"+filepath.Base(dir) {
+			t.Fatalf("%s next backup still grew: %+v", scope, got)
+		}
+	}
+}
+
 func TestWebBackupFirstDeploymentAndScopeIsolation(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint(missing), func(t *testing.T) {

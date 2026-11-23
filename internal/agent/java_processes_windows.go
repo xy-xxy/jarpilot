@@ -44,6 +44,9 @@ func listJavaProcessCandidates() ([]JavaProcess, error) {
 			if raw, err := base64.StdEncoding.DecodeString(parts[2]); err == nil {
 				if args, err := windows.DecomposeCommandLine(string(raw)); err == nil {
 					item.Jar, _ = javaJarArgument(args)
+					if isTomcatCommand(args) {
+						item.Kind = "tomcat"
+					}
 				}
 			}
 			result = append(result, item)

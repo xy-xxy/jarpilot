@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 )
 
 func listRunningNginxProcesses() ([]runningNginxProcess, error) {
@@ -22,7 +21,7 @@ func listRunningNginxProcesses() ([]runningNginxProcess, error) {
 		}
 		base := filepath.Join("/proc", entry.Name())
 		exe, err := os.Readlink(filepath.Join(base, "exe"))
-		if err != nil || !strings.EqualFold(filepath.Base(exe), "nginx") {
+		if err != nil || !proxyExecutableName(filepath.Base(exe)) {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(base, "cmdline"))
@@ -34,7 +33,8 @@ func listRunningNginxProcesses() ([]runningNginxProcess, error) {
 		for i, part := range parts {
 			args[i] = string(part)
 		}
-		out = append(out, runningNginxProcess{PID: pid, Executable: exe, Args: args})
+		cwd, _ := os.Readlink(filepath.Join(base, "cwd"))
+		out = append(out, runningNginxProcess{PID: pid, Executable: exe, Args: args, WorkDir: cwd})
 	}
 	return out, nil
 }

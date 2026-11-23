@@ -1,23 +1,24 @@
 // node scripts/test-service-drawer-ui.js; optional BROWSER_BIN points to Chrome/Chromium.
 const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 const { spawn } = require('child_process');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => fs.existsSync(p));
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
 
 const setup = `<script>
-window.drawerTest = { calls: [], creates: [], tomcats: [], uploads: [], nodes: [
+window.drawerTest = { calls: [], creates: [], tomcats: [], uploads: [], copied: [], nodes: [
   { id: 'n1', name: 'First node', os: 'windows', arch: 'amd64', data_dir: 'D:/agent', online: true, services: [], existing_services: true, managed_processes: true, start_dependencies: true, safe_deploy: true, jar_preflight: true, nacos_install: true, nacos_manage: true, binary_service_install: true },
   { id: 'n2', name: 'Second node', os: 'linux', arch: 'amd64', data_dir: '/agent', online: true, services: [], existing_services: true, managed_processes: true, safe_deploy: true, jar_preflight: true, nacos_install: true, nacos_manage: true, binary_service_install: true }
 ] };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 window.confirm = () => true;
+Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>drawerTest.copied.push(value)}});
 window.fetch = async (url, options = {}) => {
   const body = options.body ? JSON.parse(options.body) : undefined;
   const request = { url, method: options.method || 'GET', body };
   drawerTest.calls.push(request);
-  if (url === '/api/me') return response({ role: 'admin' });
+  if (url === '/api/me') return response({ role: 'admin', username: 'admin' });
   if (url === '/api/nodes') return response(drawerTest.nodes);
   if (url === '/api/server/info') return response({ version: '0.21.0', sysinfo: {}, upgrade: { supported: false } });
   if (url === '/api/dial') return response({ endpoints: [] });
@@ -221,8 +222,9 @@ const run = `<script>
   document.documentElement.dataset.theme = 'dark';
   assert(new Set(headButtons.map(button => getComputedStyle(button).backgroundColor)).size === 4, 'dark theme node action colors are indistinguishable');
   document.documentElement.dataset.theme = 'light';
-  const machineBar = el('siData').parentElement;
-  assert(machineBar.contains(el('nodeExportConfig')) && machineBar.contains(el('nodeImportConfig')) && (el('nodeExportConfig').compareDocumentPosition(el('siSel')) & Node.DOCUMENT_POSITION_FOLLOWING) && !el('nodeHead').textContent.includes('导出配置') && parseFloat(getComputedStyle(el('nodeExportConfig')).borderRadius) >= 8, 'import/export controls are not before collection frequency or lack styling');
+  const machineBar = el('nodeHead').parentElement;
+  assert(machineBar.classList.contains('node-info-head') && machineBar.contains(el('nodeExportConfig')) && machineBar.contains(el('nodeImportConfig')) && (el('nodeExportConfig').compareDocumentPosition(el('siSel')) & Node.DOCUMENT_POSITION_FOLLOWING) && !el('nodeHead').textContent.includes('导出配置') && parseFloat(getComputedStyle(el('nodeExportConfig')).borderRadius) >= 8, 'import/export controls are not in the machine header or lack styling');
+  assert(el('nodeExportConfig').getBoundingClientRect().top < el('siData').getBoundingClientRect().top, 'machine controls remained under the metric cards');
   assert(el('terminalBtn') && !el('terminalBtn').disabled, 'supported Agent terminal button is unavailable');
   el('nodeActionsMenu').open = true; renderMain();
   assert(el('nodeActionsMenu').open, 'status refresh closed machine actions menu');
@@ -238,6 +240,13 @@ const run = `<script>
   assert(plainEnter.defaultPrevented && drawerTest.calls.some(call => call.url === '/api/nodes/n1/terminal' && call.body.command === 'echo enter'), 'Enter did not execute the terminal command');
   el('terminalCommand').value = 'echo test'; await executeTerminal();
   assert(drawerTest.calls.some(call => call.url === '/api/nodes/n1/terminal' && call.body.command === 'echo test') && el('terminalOutput').textContent.includes('<script>') && !el('terminalOutput').querySelector('script'), 'terminal command, target binding, or output escaping failed');
+  const outputPanel=el('terminalOutput').closest('.output-panel'),outputCopy=outputPanel.querySelector('.output-copy');
+  const panelBounds=outputPanel.getBoundingClientRect(),copyBounds=outputCopy.getBoundingClientRect();
+  assert(copyBounds.right<=panelBounds.right+1&&panelBounds.right-copyBounds.right<20&&copyBounds.top-panelBounds.top<20,'terminal copy icon is not at output top right');
+  outputCopy.click();await tick();
+  assert(drawerTest.copied.at(-1)===el('terminalOutput').textContent,'terminal copy icon did not copy exact output');
+  assert(readCommandHistory('terminal','n1')[0]==='echo test'&&!localStorage.getItem(commandHistoryKey('terminal','n1')).includes('<script>'),'terminal command history saved output or lost command');
+  el('terminalCommand').value='';restoreTerminalHistory(0);assert(el('terminalCommand').value==='echo test','terminal history did not restore command');
   selNode('n2');
   assert(!el('terminalDrawer').classList.contains('open') && el('terminalCommand').value === '', 'changing nodes retained the terminal command');
   selNode('n1'); await tick();
@@ -285,6 +294,28 @@ const run = `<script>
       && savedSpec.deploy_timeout_seconds === 45, kind + ' save modified hidden runtime fields');
   }
   api = savedApi; refresh = savedRefresh; loadUpdData = savedLoadUpdData;
+  myRole = 'admin'; selNode('n1'); drawerTest.nodes.find(node => node.id === 'n1').agent_upgrading = true; nodes.find(node => node.id === 'n1').agent_upgrading = true; renderMain();
+  assert(el('nodeHead').textContent.includes('Agent 升级中') && el('existingServiceBtn').disabled && serviceActionError('n1','start').includes('升级'), 'upgrading node did not disable mutations');
+  try { await api('POST','/api/nodes/n1/services/app/start',{}); throw new Error('mutating API was sent during Agent upgrade'); }
+  catch (error) { assert(error.message.includes('升级'), 'wrong upgrading-node error: '+error.message); }
+  nodes.find(node => node.id === 'n1').agent_upgrading = false; drawerTest.nodes.find(node => node.id === 'n1').agent_upgrading = false; renderMain();
+  myRole = 'developer'; myRoleMenus = new Set(['monitoring']); myRoleActions = new Set(['machine.files','machine.web']);
+  Object.assign(nodes.find(node => node.id === 'n1'), {machine_files:true,machine_web_proxy:true,encrypted_control:true});
+  selNode('n1'); renderMain();
+  assert(canMachineFiles()&&canMachineWeb()&&el('nodeActionsMenu')?.querySelector('[data-role-action="machine.files"]')&&!el('nodeActionsMenu').querySelector('[data-role-action="machine.files"]').disabled&&el('nodeActionsMenu').querySelector('[data-role-action="machine.web"]'), 'machine actions still require the machine-list menu');
+  openDrawer('machineFilesDrawer');applyRoleControlVisibility();assert(getComputedStyle(el('machineFilesDrawer')).display!=='none','machine file drawer remained hidden without machine-list menu');
+  openDrawer('machineWebDrawer');applyRoleControlVisibility();assert(getComputedStyle(el('machineWebDrawer')).display!=='none','machine web drawer remained hidden without machine-list menu');closeDrawers();
+  myRole = 'admin'; myRoleMenus = null; myRoleActions = null; renderMain();
+  assert(!agentUpgradeFileAllowed(new File(['zip'], 'jarpilot-agent.zip'), ['n1']), 'upgrade picker accepted a precompressed archive');
+  const originalAgent = new File([new Uint8Array(1024 * 1024)], 'jarpilot-agent.exe');
+  try { await new Response(originalAgent.stream().pipeThrough(new CompressionStream('gzip'))).blob(); }
+  catch (error) { throw new Error('browser compression primitive failed: ' + error.message); }
+  nodes.find(node => node.id === 'n1').agent_compressed_upgrade = true;
+  assert(nodes.find(node => node.id === 'n1').agent_compressed_upgrade, 'test capability absent');
+  const compressedAgent = await agentUpgradePayloadFile(originalAgent, ['n1']);
+  assert(compressedAgent.name === 'jarpilot-agent.exe.gz' && compressedAgent.size < originalAgent.size / 10, 'browser did not auto-compress original Agent executable: ' + compressedAgent.name + ' ' + compressedAgent.size + ' CompressionStream=' + typeof CompressionStream + ' stream=' + typeof originalAgent.stream);
+  nodes.find(node => node.id === 'n1').agent_compressed_upgrade = false;
+  assert(await agentUpgradePayloadFile(originalAgent, ['n1']) === originalAgent, 'older Agent did not use raw executable');
   let portalLocation = '';
   const popup = {opener:window,location:{replace:url => { portalLocation = url; }}};
   navigateToServiceConsole(popup, {url:'http://127.0.0.1:17800/',ticket:'one-time-ticket'});

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -46,10 +47,15 @@ func TestOperationTransferProgressAndOwnVisibility(t *testing.T) {
 	tracker.registerFile(r, "file-1")
 	tracker.update(r, "正在部署 JAR", 0, 2)
 	tracker.startFileTransfer("file-1", "node-a", 100)
+	tracker.estimateFileWorkers("file-1", "0.62.6", 100)
+	if estimated := tracker.snapshot()[0]; estimated.TransferWorkers != 1 || !estimated.TransferWorkersEstimated {
+		t.Fatalf("old Agent worker estimate missing: %+v", estimated)
+	}
+	tracker.fileWorkers("file-1", 5)
 	tracker.fileProgress("file-1", 40)
 	tracker.fileProgress("file-1", 20)
 	got := tracker.ownSnapshot(principal{Username: "developer-a", Role: "developer"}, "browser123")
-	if len(got) != 1 || got[0].TransferBytes != 40 || got[0].TransferTotal != 100 || got[0].TransferNode != "node-a" || got[0].ClientID != "browser123" {
+	if len(got) != 1 || got[0].TransferBytes != 40 || got[0].TransferTotal != 100 || got[0].TransferNode != "node-a" || got[0].TransferWorkers != 5 || got[0].TransferWorkersEstimated || got[0].ClientID != "browser123" {
 		t.Fatalf("transfer progress lost: %+v", got)
 	}
 	if len(tracker.ownSnapshot(principal{Username: "other", Role: "developer"}, "browser123")) != 0 || len(tracker.ownSnapshot(principal{Username: "developer-a", Role: "developer"}, "other-client")) != 0 {
@@ -71,6 +77,25 @@ func TestOperationTransferProgressAndOwnVisibility(t *testing.T) {
 	tracker.fileProgress("file-1", 100)
 	if len(tracker.snapshot()) != 0 {
 		t.Fatal("completed transfer remained active")
+	}
+}
+
+func TestEstimateFileWorkersForOldAgent(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    int
+	}{
+		{"0.62.3", 1}, {"0.62.6", 3}, {"0.62.9", 5}, {"0.62.10", 5},
+	} {
+		tracker := newOperationTracker()
+		r, _ := tracker.begin(httptest.NewRequest(http.MethodPost, "/upload", nil), principal{Username: "admin"}, "127.0.0.1")
+		tracker.registerFile(r, "file")
+		tracker.startFileTransfer("file", "node", 26<<20)
+		tracker.estimateFileWorkers("file", tc.version, 26<<20)
+		got := tracker.snapshot()[0]
+		if got.TransferWorkers != tc.want || !got.TransferWorkersEstimated {
+			t.Errorf("%s: workers=%d estimated=%v, want %d", tc.version, got.TransferWorkers, got.TransferWorkersEstimated, tc.want)
+		}
 	}
 }
 
@@ -105,11 +130,16 @@ func TestOwnOperationProgressAvailableToDeveloperOnly(t *testing.T) {
 	r, id := tracker.begin(httptest.NewRequest(http.MethodPost, "/api/nodes/n/services/app/jar", nil), p, "127.0.0.1")
 	tracker.update(r, "正在部署", 0, 1)
 	a := &apiServer{cfg: &Config{}, operations: tracker}
-	for _, tc := range []struct{ who principal; want int }{{p, 1}, {principal{Username: "developer-b", Role: "developer"}, 0}} {
+	for _, tc := range []struct {
+		who  principal
+		want int
+	}{{p, 1}, {principal{Username: "developer-b", Role: "developer"}, 0}} {
 		get := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/operations/mine", nil), tc.who)
 		w := httptest.NewRecorder()
 		a.handleOwnOperations(w, get)
-		var body struct{ Active []OperationView `json:"active"` }
+		var body struct {
+			Active []OperationView `json:"active"`
+		}
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Active) != tc.want {
 			t.Fatalf("own progress HTTP %d for %s: %s", w.Code, tc.who.Username, w.Body.String())
 		}
@@ -157,6 +187,50 @@ func TestOperationCancelStopsAtSafeBoundary(t *testing.T) {
 	}
 	if err := tracker.cancel(id); err == nil {
 		t.Fatal("final dispatched step reported cancellable")
+	}
+	tracker.registerFile(r, "transfer-1")
+	tracker.startFileTransfer("transfer-1", "node-a", 100)
+	called := false
+	if !tracker.setFileCancel("transfer-1", func() { called = true }) {
+		t.Fatal("active transfer could not become cancellable")
+	}
+	if err := tracker.cancel(id); err != nil || !called {
+		t.Fatalf("transfer cancellation failed: %v, called=%v", err, called)
+	}
+	tracker.finish(id)
+}
+
+func TestOwnUploaderCanCancelOnlyItsTransfer(t *testing.T) {
+	tracker := newOperationTracker()
+	p := principal{Username: "developer-a", Role: "developer"}
+	r := httptest.NewRequest(http.MethodPost, "/api/nodes/n/services/app/file", nil)
+	r.Header.Set("X-JarPilot-Client-Operation", "browser-1")
+	r, id := tracker.begin(r, p, "127.0.0.1")
+	tracker.registerFile(r, "file-1")
+	tracker.startFileTransfer("file-1", "node-a", 100)
+	called := false
+	if !tracker.setFileCancel("file-1", func() { called = true }) {
+		t.Fatal("transfer not cancellable")
+	}
+	a := &apiServer{operations: tracker}
+	cancel := func(who principal, clientID string) int {
+		body := fmt.Sprintf(`{"operation_id":%q,"client_id":%q}`, id, clientID)
+		request := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/operations/mine/cancel", strings.NewReader(body)), who)
+		response := httptest.NewRecorder()
+		a.handleOwnOperationCancel(response, request)
+		return response.Code
+	}
+	if got := cancel(principal{Username: "other", Role: "developer"}, "browser-1"); got != http.StatusNotFound {
+		t.Fatalf("other user cancelled: %d", got)
+	}
+	if got := cancel(p, "other-browser"); got != http.StatusNotFound {
+		t.Fatalf("other browser cancelled: %d", got)
+	}
+	if got := cancel(p, "browser-1"); got != http.StatusAccepted || !called {
+		t.Fatalf("owner cancel: %d, called=%v", got, called)
+	}
+	if got := cancel(p, "browser-1"); got != http.StatusConflict {
+		t.Fatalf("duplicate cancel: %d", got)
 	}
 }
 
@@ -277,5 +351,40 @@ func TestAdminSeesConcurrentOperationAndUpgradeIsDeferred(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("completed operation missing from audit: %+v", finished.Recent)
+	}
+}
+
+func TestDeveloperCanCancelOwnUploadThroughAuthenticatedRoute(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{UIPassword: "admin-password-123", Token: "token"}
+	accounts, err := openAccounts(paths.UsersFile(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.create("dev", "developer", "developer-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.setNodeAccess("dev", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	handler := newHandler(NewHub(cfg.Token, paths.NodesFile()), cfg, paths, nil, accounts)
+	tracker := handler.(*handlerWithConsoles).consoles.api.getOperations()
+	r := httptest.NewRequest(http.MethodPost, "/api/nodes/n/services/app/file", nil)
+	r.Header.Set("X-JarPilot-Client-Operation", "browser-123")
+	r, id := tracker.begin(r, principal{Username: "dev", Role: "developer"}, "127.0.0.1")
+	tracker.registerFile(r, "file-1")
+	tracker.startFileTransfer("file-1", "node-a", 100)
+	called := false
+	tracker.setFileCancel("file-1", func() { called = true })
+	request := httptest.NewRequest(http.MethodPost, "http://console.example/api/operations/mine/cancel", strings.NewReader(fmt.Sprintf(`{"operation_id":%q,"client_id":"browser-123"}`, id)))
+	request.SetBasicAuth("dev", "developer-password-123")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted || !called {
+		t.Fatalf("own upload cancellation denied: %d %s", response.Code, response.Body.String())
 	}
 }

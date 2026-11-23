@@ -29,6 +29,7 @@ func TestDeveloperCanAddNodesAndServicesAndManageProxyFilesAndBackups(t *testing
 	conn := &agentConn{pending: map[string]chan *proto.Message{}}
 	var actions []string
 	var dbSet proto.DBConn
+	var dbRename proto.DBRenamePayload
 	dbType := "mysql"
 	conn.writeFn = func(m *proto.Message) error {
 		actions = append(actions, m.Action)
@@ -43,6 +44,11 @@ func TestDeveloperCanAddNodesAndServicesAndManageProxyFilesAndBackups(t *testing
 				return err
 			}
 			dbSet = sent
+		}
+		if m.Action == proto.ActionDBRename {
+			if err := json.Unmarshal(m.Payload, &dbRename); err != nil {
+				return err
+			}
 		}
 		if m.Action == proto.ActionDBList {
 			data, _ = json.Marshal(map[string]any{"conns": []proto.DBConn{{Name: "main", Type: dbType, Revision: "r1"}}})
@@ -61,6 +67,15 @@ func TestDeveloperCanAddNodesAndServicesAndManageProxyFilesAndBackups(t *testing
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
+	proxy := h.(*handlerWithConsoles).consoles.api.dbProxy
+	active, err := proxy.Start("n", "main", []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := request(http.MethodPost, "/api/nodes/n/db/main/rename", `{"name":"renamed","type":"mysql","host":"db-new","port":3306,"revision":"r1"}`); got != http.StatusConflict {
+		t.Fatalf("active database proxy did not block rename: %d", got)
+	}
+	proxy.Stop(active.ID)
 	for _, tc := range []struct {
 		method, path, body string
 		want               int
@@ -79,6 +94,8 @@ func TestDeveloperCanAddNodesAndServicesAndManageProxyFilesAndBackups(t *testing
 		{http.MethodPost, "/api/nodes/n/db", `{"name":"main","type":"mysql","host":"db-new","port":3306,"revision":"r1","create_only":true}`, http.StatusOK},
 		{http.MethodPost, "/api/nodes/n/db", `{"name":"main","type":"mysql","host":"db-stale","port":3306,"revision":"old"}`, http.StatusConflict},
 		{http.MethodPost, "/api/nodes/n/db", `{"name":"missing","type":"mysql","host":"db-new","port":3306,"revision":"r1"}`, http.StatusConflict},
+		{http.MethodPost, "/api/nodes/n/db/main/rename", `{"name":"renamed","type":"mysql","host":"db-new","port":3306,"revision":"r1"}`, http.StatusOK},
+		{http.MethodPost, "/api/nodes/n/db/main/rename", `{"name":"renamed","type":"mysql","host":"db-new","port":3306}`, http.StatusBadRequest},
 		{http.MethodDelete, "/api/nodes/n/db/main", `{}`, http.StatusForbidden},
 		{http.MethodPost, "/api/nodes/n/db/main/ping", `{}`, http.StatusForbidden},
 		{http.MethodPost, "/api/nodes/n/reboot", `{}`, http.StatusForbidden},
@@ -94,6 +111,9 @@ func TestDeveloperCanAddNodesAndServicesAndManageProxyFilesAndBackups(t *testing
 	}
 	if dbSet.Name != "main" || dbSet.CreateOnly || dbSet.Revision != "r1" || dbSet.Host != "db-new" {
 		t.Fatalf("developer database edit was not revision checked: %+v", dbSet)
+	}
+	if dbRename.OldName != "main" || dbRename.Conn.Name != "renamed" || dbRename.Conn.Revision != "r1" {
+		t.Fatalf("developer database rename was not forwarded safely: %+v", dbRename)
 	}
 	if got := request(http.MethodPost, "/api/nodes/n/db/main/query", `{"query":"UPDATE users SET enabled = 1 WHERE id = 1","expected":"r1"}`); got != http.StatusOK {
 		t.Fatalf("developer SQL status = %d", got)

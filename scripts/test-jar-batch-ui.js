@@ -1,7 +1,7 @@
 // Run: node scripts/test-jar-batch-ui.js
 const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 const { spawn } = require('child_process');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(fs.existsSync);
 if (!browser) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
@@ -37,6 +37,10 @@ const run = `<script>
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   uploadWithProgress = (url, data) => new Promise(resolve => batchTest.uploads.push({url, data, resolve}));
   await refresh(); await tick(); selNode('n1'); await openUpdate('alpha');
+  assert(!document.getElementById('jarVerifyHealth').checked,'JAR deployment unexpectedly waits for health by default');
+  document.getElementById('jarVerifyHealth').checked=true;document.getElementById('jarVerifyHealth').dispatchEvent(new Event('change'));renderUpd();
+  assert(document.getElementById('jarVerifyHealth').checked,'optional health verification was lost on refresh');
+  document.getElementById('jarVerifyHealth').checked=false;document.getElementById('jarVerifyHealth').dispatchEvent(new Event('change'));
   const input = document.getElementById('u_jar');
   assert(input.multiple, 'JAR picker is not multiple');
   const transfer = new DataTransfer();
@@ -61,14 +65,20 @@ const run = `<script>
   renderUpd();
   assert(document.querySelector('.jar-batch-target-row input[value="n2"]').checked, 'refresh lost per-file machine selection');
   const pending = deployJar();
-  assert(batchTest.uploads.length === 1 && batchTest.uploads[0].url === '/api/nodes/n1/services/alpha/jar?restart=1', 'first JAR target incorrect');
+  assert(batchTest.uploads.length === 1 && batchTest.uploads[0].url === '/api/nodes/n1/services/alpha/jar?restart=1&verify=0', 'first JAR target incorrect');
   assert(batchTest.uploads[0].data.get('file').name === 'alpha-1.2.3.jar', 'first selected file changed');
   assert(batchTest.uploads[0].data.get('targets') === 'n2', 'first JAR did not include selected same-service machine');
   selNode('n2');
   batchTest.uploads[0].resolve({ results:[{ok:true,node:'n1'},{ok:true,node:'n2'}] }); await tick();
-  assert(batchTest.uploads.length === 2 && batchTest.uploads[1].url === '/api/nodes/n1/services/beta/jar?restart=1', 'second target followed current node instead of original mapping');
+  assert(batchTest.uploads.length === 2 && batchTest.uploads[1].url === '/api/nodes/n1/services/beta/jar?restart=1&verify=0', 'second target followed current node instead of original mapping');
   batchTest.uploads[1].resolve({ results:[{ok:false,error:'验收失败'}] }); await pending;
   assert(batchTest.uploads.length === 2 && batchTest.alerts.some(message => message.includes('未开始 1 项') && message.includes('验收失败')), 'failed batch continued or hid failure');
+  selNode('n1');await openUpdate('alpha');
+  const one=new DataTransfer();one.items.add(new File(['jar bytes'],'alpha.jar'));jarPickerTarget={node:'n1',service:'alpha'};input.files=one.files;input.dispatchEvent(new Event('change'));
+  document.getElementById('jarVerifyHealth').checked=true;document.getElementById('jarVerifyHealth').dispatchEvent(new Event('change'));
+  const checked=deployJar();
+  assert(batchTest.uploads.length===3&&batchTest.uploads[2].url==='/api/nodes/n1/services/alpha/jar?restart=1&verify=1','optional health check was not submitted');
+  batchTest.uploads[2].resolve({results:[{ok:true,verified:true}]});await checked;
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (updTimer) clearInterval(updTimer);
   document.documentElement.dataset.jarBatchTest='PASS';
 })().catch(error => { document.documentElement.dataset.jarBatchTest='FAIL'; const pre=document.createElement('pre'); pre.id='jar-batch-error'; pre.textContent=error.stack; document.body.appendChild(pre); });

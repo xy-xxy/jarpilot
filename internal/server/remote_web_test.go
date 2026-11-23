@@ -3,13 +3,13 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"jarpilot/internal/spec"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
-	"jarpilot/internal/agent"
 	"jarpilot/internal/proto"
 )
 
@@ -31,7 +31,7 @@ func TestRemoteWebLinksCreateUseExistingAndUnlink(t *testing.T) {
 		}
 	}
 	hub := NewHub("token", paths.NodesFile())
-	sites := map[string]agent.ServiceSpec{"existing-ui": {Name: "existing-ui", JarPath: "/apps/ui.jar", WebDirs: []string{"/srv/existing/dist"}}}
+	sites := map[string]spec.ServiceSpec{"existing-ui": {Name: "existing-ui", JarPath: "/apps/ui.jar", WebDirs: []string{"/srv/existing/dist"}}}
 	var actions []string
 	makeConn := func(node string) *agentConn {
 		conn := &agentConn{pending: map[string]chan *proto.Message{}}
@@ -41,7 +41,7 @@ func TestRemoteWebLinksCreateUseExistingAndUnlink(t *testing.T) {
 			var callErr error
 			if node == "a" {
 				if m.Action == proto.ActionGet && m.Name == "api" {
-					data, _ = json.Marshal(map[string]any{"spec": agent.ServiceSpec{Name: "api", JarPath: "/apps/api.jar"}})
+					data, _ = json.Marshal(map[string]any{"spec": spec.ServiceSpec{Name: "api", JarPath: "/apps/api.jar"}})
 				} else if m.Action == proto.ActionRemove && m.Name == "api" {
 					data = []byte(`{"result":"ok"}`)
 				} else {
@@ -50,7 +50,7 @@ func TestRemoteWebLinksCreateUseExistingAndUnlink(t *testing.T) {
 			} else {
 				switch m.Action {
 				case proto.ActionAdd:
-					var spec agent.ServiceSpec
+					var spec spec.ServiceSpec
 					_ = json.Unmarshal(m.Payload, &spec)
 					if _, exists := sites[spec.Name]; exists {
 						callErr = fmt.Errorf("service exists")

@@ -23,6 +23,9 @@ func TestDatabaseProxySessionsRandomPortsAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if time.Until(first.ExpiresAt) < 119*time.Minute {
+		t.Fatalf("active proxy still expires too soon: %v", first.ExpiresAt)
+	}
 	second, err := m.Start("n", "other", []string{"127.0.0.1"})
 	if err != nil {
 		t.Fatal(err)

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -187,21 +185,7 @@ func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader, key [32]byte, 
 	}
 	files := newControlFileClient(send)
 	defer files.close()
-
-	host, _ := os.Hostname()
-	name := c.cfg.NodeName
-	if name == "" {
-		name = host
-	}
-	if err := send(&proto.Message{
-		Type: proto.TypeRegister,
-		Node: &proto.NodeInfo{
-			ID: c.nodeID, Name: name,
-			OS: runtime.GOOS, Arch: runtime.GOARCH,
-			Version: Version, DataDir: c.paths.Base, IP: localIP(), ControlFiles: true,
-			PreserveUpgrade: true, ExistingServices: true, ManagedProcesses: true, StartDependencies: true, WebBackups: true, WebDirNotes: true, WebRollback: true, BackupDelete: true, BackupNotes: true, DBData: true, SQLBatch: true, MachineReboot: true, RebootControl: true, FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true, BinaryServiceInstall: true, ServiceConsole: true, CrestConsole: true, JdkCertImport: true, MachineEnv: true, SystemTime: true, TerminalExec: true, EncryptedControl: true,
-		},
-	}); err != nil {
+	if err := send(&proto.Message{Type: proto.TypeRegister, Node: c.nodeInfo(true)}); err != nil {
 		return
 	}
 	var pendingLine []byte
@@ -224,69 +208,25 @@ func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader, key [32]byte, 
 		}
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	if err := c.pushStatus(send); err != nil {
-		return
-	}
-
-	stopPush := make(chan struct{})
-	defer close(stopPush)
-	go func() {
-		ticker := time.NewTicker(statusPushInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopPush:
-				return
-			case <-ticker.C:
-				if err := c.pushStatus(send); err != nil {
-					conn.Close()
-					return
-				}
+	_ = c.serveSession(controlSession{
+		send:  send,
+		close: func() { conn.Close() },
+		files: files,
+		read: func() (*proto.Message, error) {
+			_ = conn.SetReadDeadline(time.Now().Add(tcpReadTimeout))
+			line, err := pendingLine, error(nil)
+			if line == nil {
+				line, err = proto.ReadLine(r, proto.MaxMessageSize)
 			}
-		}
-	}()
-
-	for {
-		_ = conn.SetReadDeadline(time.Now().Add(tcpReadTimeout))
-		line, err := pendingLine, error(nil)
-		if line == nil {
-			line, err = proto.ReadLine(r, proto.MaxMessageSize)
-		}
-		pendingLine = nil
-		if err != nil {
-			return
-		}
-		if len(line) <= 1 {
-			continue
-		}
-		var msg proto.Message
-		if json.Unmarshal(line, &msg) != nil {
-			continue
-		}
-		if msg.Type == proto.TypeFileResponse {
-			files.deliver(&msg)
-			continue
-		}
-		if msg.Type != proto.TypeReq {
-			continue
-		}
-		m := msg
-		go func() {
-			downloader := fileDownloader(files.download)
-			if m.Action == proto.ActionAgentUpdate {
-				downloader = files.downloadUpgrade
-			} else if m.Action == proto.ActionUpdateJar {
-				downloader = files.downloadJar
-			}
-			data, err := c.handle(&m, downloader)
-			resp := &proto.Message{Type: proto.TypeResp, ID: m.ID}
+			pendingLine = nil
 			if err != nil {
-				resp.Error = err.Error()
-			} else {
-				resp.OK = true
-				resp.Data = data
+				return nil, err
 			}
-			_ = send(resp)
-		}()
-	}
+			var msg proto.Message
+			if len(line) <= 1 || json.Unmarshal(line, &msg) != nil {
+				return nil, nil
+			}
+			return &msg, nil
+		},
+	})
 }

@@ -168,10 +168,16 @@ func TestNacosStartupModeFollowsScriptDefault(t *testing.T) {
 	if _, err := buildCommand(spec, &AgentConfig{}); err == nil {
 		t.Fatal("unrecognized startup MODE was silently guessed")
 	}
-	if err := os.Remove(script); err != nil { t.Fatal(err) }
-	if err := os.WriteFile(filepath.Join(home, "bin", "startup.cmd"), []byte("@echo off\r\nset MODE=\"standalone\"\r\n"), 0o644); err != nil { t.Fatal(err) }
+	if err := os.Remove(script); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bin", "startup.cmd"), []byte("@echo off\r\nset MODE=\"standalone\"\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	command, err := buildCommand(spec, &AgentConfig{})
-	if err != nil || !strings.Contains(strings.Join(command.Args, " "), "-Dnacos.standalone=true") { t.Fatalf("Windows script fallback failed: %v %+v", err, command) }
+	if err != nil || !strings.Contains(strings.Join(command.Args, " "), "-Dnacos.standalone=true") {
+		t.Fatalf("Windows script fallback failed: %v %+v", err, command)
+	}
 }
 
 func TestNacosVisualAuthConfiguration(t *testing.T) {

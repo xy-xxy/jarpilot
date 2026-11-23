@@ -5,6 +5,7 @@ Run: python3 scripts/test-data-dirs.py [--go /path/to/go1.20.14]
 Only foreground processes are started; this never installs or controls OS services.
 """
 
+import base64
 import argparse
 import hashlib
 import json
@@ -97,7 +98,13 @@ def verify_runtime(role, binary, cwd, data_dir, env, flags=()):
     """The HTTP value distinguishes normalized absolute paths from relative paths."""
     port = reserve_port()
     config = data_dir / PROGRAMS[role][2]
-    config.write_text("listen_addr: 127.0.0.1:{}\ntoken: data-dir-test\n".format(port), encoding="utf-8")
+    text = "listen_addr: 127.0.0.1:{}\ntoken: data-dir-test\n".format(port)
+    headers = {"X-JarPilot-Token": "data-dir-test"}
+    if role == "server":
+        # Console APIs require an account; the Agent token only authorizes Agents.
+        text += "ui_password: data-dir-test-password\n"
+        headers = {"Authorization": "Basic " + base64.b64encode(b"admin:data-dir-test-password").decode()}
+    config.write_text(text, encoding="utf-8")
     endpoint = "/api/server/info" if role == "server" else "/api/status"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     log_path = cwd / (role + "-foreground.log")
@@ -112,8 +119,7 @@ def verify_runtime(role, binary, cwd, data_dir, env, flags=()):
             while time.monotonic() < deadline:
                 check(process.poll() is None, "{} foreground exited before becoming ready; log: {}".format(role, log_path.read_text(errors="replace")))
                 try:
-                    request = urllib.request.Request("http://127.0.0.1:{}{}".format(port, endpoint),
-                                                     headers={"X-JarPilot-Token": "data-dir-test"})
+                    request = urllib.request.Request("http://127.0.0.1:{}{}".format(port, endpoint), headers=headers)
                     with opener.open(request, timeout=0.5) as response:
                         info = json.load(response)
                     break

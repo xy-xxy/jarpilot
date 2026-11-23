@@ -59,7 +59,10 @@ func filterManagedProcesses(candidates []JavaProcess) []JavaProcess {
 	result := make([]JavaProcess, 0, len(candidates))
 	seen := make(map[int]bool)
 	for _, item := range candidates {
-		kind := managedProcessKind(item.Name, item.Jar)
+		kind := item.Kind
+		if kind == "" {
+			kind = managedProcessKind(item.Name, item.Jar)
+		}
 		if item.PID <= 0 || kind == "" || seen[item.PID] {
 			continue
 		}

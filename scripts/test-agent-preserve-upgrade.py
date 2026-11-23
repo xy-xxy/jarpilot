@@ -89,8 +89,12 @@ def request(base, path, body=None, method=None, local=False, raw=None, content_t
     if content_type:
         headers["Content-Type"] = content_type
     req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-    with HTTP.open(req, timeout=30) as response:
-        return json.load(response)
+    try:
+        with HTTP.open(req, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode(errors="replace")[:500]
+        raise urllib.error.HTTPError(error.url, error.code, f"{error.msg}: {method or 'GET'} {path}: {detail}", error.headers, None) from None
 
 
 def rejected(action, label):
@@ -187,10 +191,21 @@ class Scenario:
                 "restart": {"enabled": True, "max_retries": 10, "backoff_seconds": 1}}
 
     def build(self):
+        global OLD_VERSION, NEW_VERSION
         self.server, self.agent, self.candidate = self.work / "server.bin", self.work / "agent.bin", self.work / "agent-next.bin"
-        for target, product, version in ((self.server, "server", OLD_VERSION), (self.agent, "agent", OLD_VERSION), (self.candidate, "agent", NEW_VERSION)):
-            subprocess.run([GO, "build", "-ldflags", "-X jarpilot/internal/agent.Version=" + version,
-                            "-o", str(target), "./cmd/jarpilot-" + product], cwd=ROOT, check=True)
+        # PRESERVE_SERVER_BIN / PRESERVE_AGENT_BIN / PRESERVE_CANDIDATE_BIN upgrade
+        # between prebuilt releases, e.g. an old Agent to the current one.
+        prebuilt = [os.environ.get(key) for key in ("PRESERVE_SERVER_BIN", "PRESERVE_AGENT_BIN", "PRESERVE_CANDIDATE_BIN")]
+        if all(prebuilt):
+            for source, target in zip(prebuilt, (self.server, self.agent, self.candidate)):
+                shutil.copy2(source, target)
+            OLD_VERSION = subprocess.check_output([str(self.agent), "--version"], text=True).split()[-1]
+            NEW_VERSION = subprocess.check_output([str(self.candidate), "--version"], text=True).split()[-1]
+            require(OLD_VERSION != NEW_VERSION, "prebuilt Agent and candidate report the same version")
+        else:
+            for target, product, version in ((self.server, "server", OLD_VERSION), (self.agent, "agent", OLD_VERSION), (self.candidate, "agent", NEW_VERSION)):
+                subprocess.run([GO, "build", "-ldflags", "-X jarpilot/internal/version.Version=" + version,
+                                "-o", str(target), "./cmd/jarpilot-" + product], cwd=ROOT, check=True)
         source = self.work / "Heartbeat.java"
         source.write_text('''import java.io.*;
 import java.lang.management.ManagementFactory;
@@ -365,9 +380,9 @@ def main():
         try:
             scenario.run()
         except Exception:
-            for path in (scenario.agent_data / "logs/agent.log", scenario.agent_data / "logs/agent-upgrade.log", scenario.server_data / "console.log"):
+            for path in (scenario.agent_data / "logs/agent.log", scenario.agent_data / "logs/agent-upgrade.log", scenario.server_data / "console.log", scenario.server_data / "logs/server.log"):
                 if path.is_file():
-                    print("Diagnostic " + path.name + ":\n" + path.read_text(errors="replace")[-10000:], file=sys.stderr)
+                    print("Diagnostic " + path.name + ":\n" + path.read_text(errors="replace")[-20000:], file=sys.stderr)
             raise
         finally:
             scenario.cleanup()

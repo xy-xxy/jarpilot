@@ -2,18 +2,19 @@
 // Real directory-tree/editor/file-input events run against a mock HTTP API.
 const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 const { spawn } = require('child_process');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => fs.existsSync(p));
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
 
 const setup = `<script>
 const proxyConfig = root => ({ type: 'nginx', bin: '/usr/sbin/nginx', prefix: '/usr/share/nginx', conf_dir: root, conf_file: '' });
-window.ngTest = { calls: [], uploads: [], downloads: [], pendingUploads: [], pendingTrees: [], pendingReads: [], pendingWrites: [], choices: [], prompts: [], renamePrompts: [], promptAnswer: null, confirm: true,
+window.ngTest = { calls: [], uploads: [], downloads: [], copied: [], pendingUploads: [], pendingTrees: [], pendingReads: [], pendingWrites: [], choices: [], prompts: [], renamePrompts: [], promptAnswer: null, confirm: true,
   holdTree: null, holdRead: false, holdWrite: false, holdUpload: false, testOK: true, rootOverride: null, deleted: new Set(),
   configs: { n1: proxyConfig('/etc/nginx'), n2: proxyConfig('/srv/proxy'), old: proxyConfig('/legacy/conf') },
-  nodes: ['n1', 'n2', 'old'].map(id => ({ id, name: id === 'n1' ? 'First node' : id === 'n2' ? 'Second node' : 'Old Agent', online: true, os: 'linux', arch: 'amd64', version: '0.21.0', preserve_upgrade: true, file_download: id !== 'old', nginx_dir_manage: id !== 'old', nginx_file_rename: id !== 'old', services: [] })) };
+  nodes: ['n1', 'n2', 'old'].map(id => ({ id, name: id === 'n1' ? 'First node' : id === 'n2' ? 'Second node' : 'Old Agent', online: true, os: 'linux', arch: 'amd64', version: '0.21.0', preserve_upgrade: true, file_download: id !== 'old', nginx_dir_manage: id !== 'old', nginx_file_rename: id !== 'old', crest_discovery: id !== 'old', services: [] })) };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
+Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>ngTest.copied.push(value)}});
 const file = name => ({ name, editable: true, is_regular: true, size: 12, mod_time: '2026-10-12 09:00:00' });
 const dir = name => ({ name, is_dir: true });
 const hostile = "quote' <img src=x onerror=window.ngInjected=1>.conf";
@@ -46,7 +47,7 @@ window.fetch = async (url, options = {}) => {
   const node = decodeURIComponent(match[1]), action = match[2] || '';
   if (!action && method === 'GET') return response({ configured: true, conf_ok: true, bin_ok: true, file_ok: true, config: { ...ngTest.configs[node] }, raw: { ...ngTest.configs[node] } });
   if (!action && method === 'PUT') { ngTest.configs[node] = { ...body }; return response({ config: { ...body } }); }
-  if (action === 'discover') return response({ processes: node === 'old' ? [] : [{ pid: 123, bin: '/opt/nginx/sbin/nginx', prefix: '/opt/nginx', conf_dir: '/opt/nginx/conf', conf_file: '/opt/nginx/conf/custom.conf' }] });
+  if (action === 'discover') return response({ processes: node === 'old' ? [] : [{ pid: 123, type:'nginx', bin: '/opt/nginx/sbin/nginx', prefix: '/opt/nginx', conf_dir: '/opt/nginx/conf', conf_file: '/opt/nginx/conf/custom.conf' }, { pid:456, type:'crest', bin:'/opt/crest/crest', conf_dir:'/opt/crest', conf_file:'/opt/crest/crest.yml' }] });
   if (action === 'files') {
     const path = parsed.searchParams.get('path') || '', offset = Number(parsed.searchParams.get('offset') || 0), data = treeData(node, path, offset);
     if (ngTest.holdTree === path) return new Promise(resolve => ngTest.pendingTrees.push({ ...request, node, path, data, resolve }));
@@ -93,7 +94,23 @@ const run = `<script>
   assert(discovered && el('ngDiscoverResults').textContent.includes('PID 123'), 'running nginx was not offered');
   discovered.click();
   assert(el('ng_bin').value === '/opt/nginx/sbin/nginx' && el('ng_prefix').value === '/opt/nginx' && el('ng_conf_file').value === '/opt/nginx/conf/custom.conf', 'discovered nginx paths were not filled');
+  el('ng_bin').value = '/app/nginx/'; await ngSaveSetup();
+  assert(posts().length === writesBeforeDiscovery && el('toast').textContent.includes('不能填写安装目录'), 'nginx directory was submitted as executable');
+  el('ng_bin').value = '/opt/nginx/sbin/nginx';
   assert(posts().length === writesBeforeDiscovery, 'discovery saved configuration without confirmation');
+  el('ng_type').value='crest';ngTypeChanged();
+  assert(el('ngDiscoverBtn').textContent.includes('Crest'),'Crest selection did not update discovery button');
+  nodes.find(node=>node.id==='n1').crest_discovery=false;
+  const oldDiscoverReads=ngTest.calls.filter(call=>call.url.endsWith('/nginx/discover')).length;
+  await ngDiscoverRunning();
+  assert(el('ngDiscoverResults').textContent.includes('升级 Agent')&&ngTest.calls.filter(call=>call.url.endsWith('/nginx/discover')).length===oldDiscoverReads,'old Agent was offered unsupported Crest discovery');
+  nodes.find(node=>node.id==='n1').crest_discovery=true;
+  await ngDiscoverRunning();
+  const crestCandidate=document.querySelector('[data-ng-discovery="0"]');
+  assert(crestCandidate&&el('ngDiscoverResults').textContent.includes('PID 456')&&!el('ngDiscoverResults').textContent.includes('PID 123'),'Crest discovery showed nginx or missed Crest');
+  crestCandidate.click();
+  assert(el('ng_type').value==='crest'&&el('ng_bin').value==='/opt/crest/crest'&&el('ng_file').value==='/opt/crest/crest.yml'&&posts().length===writesBeforeDiscovery,'Crest candidate did not fill configuration without saving');
+  el('ng_type').value='nginx';ngTypeChanged();
   ngRender('main');
   assert(el('ngFileTreeBody') && button('toggle', 'conf.d') && button('upload', 'conf.d') && button('rename-dir', 'conf.d') && button('delete-dir', 'conf.d') && button('rename-file', 'nginx.conf') && button('rename-file', 'large.bin') && button('download', 'large.bin') && !button('edit', 'large.bin') && !button('download', 'conf.d') && !button('download', 'linked') && !button('rename-file', 'conf.d') && !button('rename-file', 'linked') && !button('upload', 'linked') && !button('rename-dir', 'linked') && !button('delete-dir', 'linked') && !button('delete', 'conf.d') && !button('edit', 'linked') && !button('delete', 'linked') && !button('toggle', 'linked'), 'directory/link controls are unsafe or tree is missing');
   const treeStyle = action => getComputedStyle(button(action, action === 'rename-file' ? 'nginx.conf' : 'conf.d'));
@@ -139,6 +156,8 @@ const run = `<script>
   ngTest.testOK = false; let before = posts().length;
   actionButton('ngSaveTestReload()').click(); await sleep(0);
   assert(posts().slice(before).map(call => call.body.op || 'write').join(',') === 'write,test' && el('ngEditOut').textContent.includes('未重载'), 'failed test still reloaded configuration');
+  assert(!el('ngEditCopy').hidden,'nginx result has no copy icon');el('ngEditCopy').click();await sleep(0);
+  assert(ngTest.copied.at(-1)===el('ngEditOut').textContent,'nginx result copy changed output');
   ngTest.testOK = true; before = posts().length;
   actionButton('ngSaveTestReload()').click(); await sleep(0);
   assert(posts().slice(before).map(call => call.body.op || 'write').join(',') === 'write,test,reload' && posts().slice(before).every(call => call.url.startsWith('/api/nodes/n1/nginx/')), 'save/test/reload did not remain on captured node');

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 
-	"jarpilot/internal/agent"
 	"jarpilot/internal/proto"
 )
 
@@ -29,7 +28,7 @@ func (a *apiServer) handleMachineEnv(w http.ResponseWriter, r *http.Request, nod
 	case http.MethodGet:
 		action = proto.ActionMachineEnvGet
 	case http.MethodPut:
-		mutating := agent.MachineEnvPayload{}
+		mutating := proto.MachineEnvPayload{}
 		body, err := io.ReadAll(r.Body)
 		if err != nil || json.Unmarshal(body, &mutating) != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("机器环境变量请求格式无效"))

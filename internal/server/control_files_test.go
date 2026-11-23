@@ -20,7 +20,7 @@ func TestControlFileGrants(t *testing.T) {
 	}
 	ac := &agentConn{}
 	var transferred int64
-	token, cleanup, err := ac.allowFile(dir, id, int64(len(contents)), time.Minute, func(bytes int64) { transferred = bytes })
+	token, cleanup, err := ac.allowFile(dir, id, int64(len(contents)), time.Minute, func(bytes int64) bool { transferred = bytes; return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +99,37 @@ func TestControlFileGrants(t *testing.T) {
 	}
 }
 
+func TestControlFileProgressCountsOutOfOrderChunksOnce(t *testing.T) {
+	dir := t.TempDir()
+	id := "0123456789abcdef.bin"
+	data := bytes.Repeat([]byte("x"), 2*proto.FileChunkSize+7)
+	if err := os.WriteFile(filepath.Join(dir, id), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ac := &agentConn{}
+	var progress []int64
+	grant, cleanup, err := ac.allowFile(dir, id, int64(len(data)), time.Minute, func(n int64) bool { progress = append(progress, n); return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	read := func(offset int64) *proto.Message {
+		payload, _ := json.Marshal(proto.FileChunkRequest{TransferID: grant, FileID: id, Offset: offset})
+		return ac.fileResponse(&proto.Message{ID: "chunk", Payload: payload})
+	}
+	if !read(proto.FileChunkSize).OK || !read(0).OK || !read(proto.FileChunkSize).OK || !read(2*proto.FileChunkSize).OK {
+		t.Fatal("out-of-order chunk read failed")
+	}
+	if len(progress) != 3 || progress[0] != proto.FileChunkSize || progress[1] != 2*proto.FileChunkSize || progress[2] != int64(len(data)) {
+		t.Fatalf("progress counted duplicate or moved backwards: %v", progress)
+	}
+	if read(1).OK {
+		t.Fatal("unaligned read accepted")
+	}
+}
+
 func TestUpgradeFileResponsesGetLongerWriteDeadline(t *testing.T) {
-	if controlWriteTimeout(&proto.Message{Type: proto.TypeFileResponse}) != 2*time.Minute {
+	if controlWriteTimeout(&proto.Message{Type: proto.TypeFileResponse}) != 4*time.Minute {
 		t.Fatal("file response deadline too short")
 	}
 	if controlWriteTimeout(&proto.Message{Type: proto.TypeResp}) != 10*time.Second {
@@ -112,5 +141,34 @@ func TestLegacyForwardUploadRequiresUpgrade(t *testing.T) {
 	a := &apiServer{cfg: &Config{}, hub: &Hub{nodes: map[string]*nodeEntry{"n": {conn: &agentConn{localHost: "127.0.0.1"}}}}}
 	if _, err := a.callFile("n", proto.ActionPutFile, "app", proto.PutFilePayload{}, time.Second); err == nil {
 		t.Fatal("legacy agent must get an upgrade error before any download")
+	}
+}
+
+func TestFileGrantReportsLatestConcurrencyEpoch(t *testing.T) {
+	dir := t.TempDir()
+	id := "0123456789abcdef.bin"
+	if err := os.WriteFile(filepath.Join(dir, id), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn := &agentConn{}
+	grant, cleanup, err := conn.allowFile(dir, id, 4, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	var workers []int
+	conn.setFileWorkerReporter(grant, func(n int) { workers = append(workers, n) })
+	read := func(count int, epoch uint64) {
+		payload, _ := json.Marshal(proto.FileChunkRequest{TransferID: grant, FileID: id, Offset: 0, Concurrency: count, ConcurrencyEpoch: epoch})
+		if result := conn.fileResponse(&proto.Message{Payload: payload}); !result.OK {
+			t.Fatal(result.Error)
+		}
+	}
+	read(5, 0)
+	read(3, 1)
+	read(5, 0)
+	read(64, 2)
+	if len(workers) != 3 || workers[0] != 5 || workers[1] != 3 || workers[2] != 64 {
+		t.Fatalf("stale concurrency replaced current value: %v", workers)
 	}
 }

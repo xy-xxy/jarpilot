@@ -98,22 +98,6 @@ func requestOriginAllowed(r *http.Request, allowed []string) bool {
 	return site == "" || site == "same-origin" || site == "none"
 }
 
-func uploadRequest(r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		return false
-	}
-	if r.URL.Path == "/api/agents/upgrade" || r.URL.Path == "/api/server/upgrade" {
-		return true
-	}
-	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/nodes/"), "/"), "/")
-	if !strings.HasPrefix(r.URL.Path, "/api/nodes/") || len(parts) < 2 || parts[0] == "" {
-		return false
-	}
-	return (len(parts) == 2 && (parts[1] == "agent" || parts[1] == "jdks" || parts[1] == "nacos" || parts[1] == "binary-service")) ||
-		(len(parts) == 3 && parts[1] == "nginx" && parts[2] == "upload") ||
-		(len(parts) == 4 && parts[1] == "services" && (parts[3] == "jar" || parts[3] == "file"))
-}
-
 // limitRequestBody 在任何变更发生前完整检查普通请求，避免解码器忽略尾部或错误后继续执行。
 // 上传保持流式处理，大小错误由 receiveUpload 返回。
 func limitRequestBody(w http.ResponseWriter, r *http.Request) error {

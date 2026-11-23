@@ -57,6 +57,7 @@ func TestServiceConsoleUsesAgentRelayAndBrowserSession(t *testing.T) {
 	defer a.consoles.Close()
 	var mu sync.Mutex
 	connections := map[string]net.Conn{}
+	relayOpens := 0
 	conn := &agentConn{pending: map[string]chan *proto.Message{}}
 	conn.writeFn = func(m *proto.Message) error {
 		go func() {
@@ -71,6 +72,9 @@ func TestServiceConsoleUsesAgentRelayAndBrowserSession(t *testing.T) {
 				var reply any
 				switch m.Action {
 				case proto.ActionRelayOpen:
+					mu.Lock()
+					relayOpens++
+					mu.Unlock()
 					if p.Service != "nacos" || p.Address != "" {
 						callErr = io.ErrUnexpectedEOF
 						break
@@ -199,6 +203,21 @@ func TestServiceConsoleUsesAgentRelayAndBrowserSession(t *testing.T) {
 	_ = portalResponse.Body.Close()
 	if portalResponse.StatusCode != http.StatusOK || string(portalBody) != "native-console" {
 		t.Fatalf("portal status %d body %q", portalResponse.StatusCode, portalBody)
+	}
+	mu.Lock()
+	firstOpens := relayOpens
+	mu.Unlock()
+	reused, err := client.Do(portalRequest.Clone(portalRequest.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, reused.Body)
+	_ = reused.Body.Close()
+	mu.Lock()
+	secondOpens := relayOpens
+	mu.Unlock()
+	if reused.StatusCode != http.StatusOK || secondOpens != firstOpens {
+		t.Fatalf("portal did not reuse Agent relay: first=%d second=%d status=%d", firstOpens, secondOpens, reused.StatusCode)
 	}
 	denied, err := client.Get(opened["url"])
 	if err != nil {

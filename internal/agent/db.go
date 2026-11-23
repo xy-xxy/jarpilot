@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -64,6 +65,19 @@ func (m *DBManager) saveConnsLocked(conns map[string]proto.DBConn) error {
 
 func validDBType(t string) bool { return t == "redis" || t == "mysql" || t == "oracle" || t == "dm" }
 
+func validateDBConn(c proto.DBConn) error {
+	if strings.TrimSpace(c.Name) == "" || len(c.Name) > 128 || strings.ContainsAny(c.Name, "/\\") || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 {
+		return fmt.Errorf("连接名不能为空、不能含斜杠或控制字符且不能超过 128 字节")
+	}
+	if !validDBType(c.Type) {
+		return fmt.Errorf("未知数据库类型 %q（redis/mysql/oracle/dm）", c.Type)
+	}
+	if strings.TrimSpace(c.Host) == "" || c.Port <= 0 || c.Port > 65535 {
+		return fmt.Errorf("主机必填，端口须为 1 至 65535")
+	}
+	return nil
+}
+
 // List 返回全部连接（去掉密码）
 func (m *DBManager) List() []proto.DBConn {
 	m.mu.Lock()
@@ -92,14 +106,8 @@ func (m *DBManager) get(name string) (proto.DBConn, bool) {
 
 // Set 新增或更新；密码为空时保留原密码（便于改配置不重填密码）
 func (m *DBManager) Set(c proto.DBConn) error {
-	if strings.TrimSpace(c.Name) == "" || len(c.Name) > 128 || strings.ContainsAny(c.Name, "/\\") || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 {
-		return fmt.Errorf("连接名不能为空、不能含斜杠或控制字符且不能超过 128 字节")
-	}
-	if !validDBType(c.Type) {
-		return fmt.Errorf("未知数据库类型 %q（redis/mysql/oracle/dm）", c.Type)
-	}
-	if strings.TrimSpace(c.Host) == "" || c.Port <= 0 || c.Port > 65535 {
-		return fmt.Errorf("主机必填，端口须为 1 至 65535")
+	if err := validateDBConn(c); err != nil {
+		return err
 	}
 	unlock := m.lockDBData(c.Name)
 	defer unlock()
@@ -133,6 +141,54 @@ func (m *DBManager) Set(c proto.DBConn) error {
 		return err
 	}
 	m.conns = candidate
+	m.invalidateDBDataLocked(c.Name)
+	return nil
+}
+
+// Rename updates the key and configuration in one durable write. Both names
+// are locked so concurrent queries or edits cannot race the migration.
+func (m *DBManager) Rename(oldName string, c proto.DBConn) error {
+	if oldName == "" || oldName == c.Name || c.Revision == "" {
+		return fmt.Errorf("改名需要原连接名和最新版本，请刷新后重试")
+	}
+	if err := validateDBConn(c); err != nil {
+		return err
+	}
+	names := []string{oldName, c.Name}
+	sort.Strings(names)
+	first := m.lockDBData(names[0])
+	defer first()
+	second := m.lockDBData(names[1])
+	defer second()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old, exists := m.conns[oldName]
+	if !exists {
+		return fmt.Errorf("原数据库连接不存在，请刷新后重试")
+	}
+	if _, exists := m.conns[c.Name]; exists {
+		return fmt.Errorf("数据库连接 %q 已存在", c.Name)
+	}
+	revision, err := m.dbRevisionLocked(oldName)
+	if err != nil || c.Revision != revision {
+		return fmt.Errorf("数据库连接已变化，请刷新后重新编辑")
+	}
+	if !c.PasswordSet && c.Password == "" {
+		c.Password = old.Password
+	}
+	c.PasswordSet, c.Revision, c.CreateOnly = false, "", false
+	candidate := make(map[string]proto.DBConn, len(m.conns))
+	for name, existing := range m.conns {
+		if name != oldName {
+			candidate[name] = existing
+		}
+	}
+	candidate[c.Name] = c
+	if err := m.saveConnsLocked(candidate); err != nil {
+		return err
+	}
+	m.conns = candidate
+	m.invalidateDBDataLocked(oldName)
 	m.invalidateDBDataLocked(c.Name)
 	return nil
 }
@@ -175,7 +231,7 @@ func (m *DBManager) Ping(name string) (map[string]any, error) {
 }
 
 func (m *DBManager) PingExpected(name, expected string) (map[string]any, error) {
-	unlock := m.lockDBData(name)
+	unlock := m.lockDBDataRead(name)
 	defer unlock()
 	c, _, err := m.getDataConn(name, expected, false)
 	if err != nil {
@@ -192,16 +248,36 @@ func (m *DBManager) PingExpected(name, expected string) (map[string]any, error) 
 }
 
 // Query 执行命令/查询
+var sqlSelectInto = regexp.MustCompile(`(?i)\bINTO\b`)
+var sqlExplainAnalyze = regexp.MustCompile(`(?i)^\s*EXPLAIN\s+ANALYZE\b`)
+
 func (m *DBManager) Query(name, query string) (map[string]any, error) {
 	return m.QueryExpected(name, query, "")
 }
 
 func (m *DBManager) QueryExpected(name, query, expected string) (map[string]any, error) {
-	unlock := m.lockDBData(name)
+	readOnly := false
+	if configured, ok := m.get(name); ok && (configured.Type == "mysql" || configured.Type == "oracle" || configured.Type == "dm") {
+		if statements, err := prepareSQLBatch(query); err == nil && len(statements) == 1 && !sqlSelectInto.MatchString(statements[0]) && !sqlExplainAnalyze.MatchString(statements[0]) {
+			switch sqlStatementKeyword(statements[0]) {
+			case "SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN":
+				readOnly = true
+			}
+		}
+	}
+	var unlock func()
+	if readOnly {
+		unlock = m.lockDBDataRead(name)
+	} else {
+		unlock = m.lockDBData(name)
+	}
 	defer unlock()
 	c, _, err := m.getDataConn(name, expected, false)
 	if err != nil {
 		return nil, err
+	}
+	if readOnly && c.Type != "mysql" && c.Type != "oracle" && c.Type != "dm" {
+		return nil, fmt.Errorf("数据库连接配置已变化，请重新执行")
 	}
 	switch c.Type {
 	case "redis":

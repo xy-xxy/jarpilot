@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -9,6 +10,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"jarpilot/internal/proto"
 )
@@ -23,7 +26,8 @@ func (a *apiServer) streamAgentFile(w http.ResponseWriter, r *http.Request, node
 	}
 	role := a.roleOf(r)
 	if (action == proto.ActionNginxReadChunk && !canManageProxy(role)) ||
-		(action == proto.ActionReadFileChunk && !canAddService(role)) {
+		(action == proto.ActionReadFileChunk && !canAddService(role)) ||
+		(action == proto.ActionMachineFileChunk && !a.machineFilesAllowed(r)) {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权下载该文件"))
 		return
 	}
@@ -48,9 +52,9 @@ func (a *apiServer) streamAgentFile(w http.ResponseWriter, r *http.Request, node
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("该 Agent 尚不支持文件下载，请更新 Agent"))
 		return
 	}
-	request := proto.FileChunkPayload{Path: file, Scope: scope, Limit: proto.MaxFileDownloadChunk}
-	readChunk := func() (proto.FileChunkResult, error) {
-		data, err := a.hub.callConn(conn, action, service, request, rpcTimeout)
+	readChunk := func(ctx context.Context, offset int64, revision string) (proto.FileChunkResult, error) {
+		request := proto.FileChunkPayload{Path: file, Scope: scope, Limit: proto.MaxFileDownloadChunk, Offset: offset, Revision: revision}
+		data, err := a.hub.callConnCancel(conn, action, service, request, 3*time.Minute, ctx.Done())
 		if err != nil {
 			return proto.FileChunkResult{}, err
 		}
@@ -59,12 +63,12 @@ func (a *apiServer) streamAgentFile(w http.ResponseWriter, r *http.Request, node
 			return proto.FileChunkResult{}, err
 		}
 		if chunk.Size < 0 || chunk.Revision == "" || len(chunk.Data) > proto.MaxFileDownloadChunk ||
-			int64(len(chunk.Data)) > chunk.Size-request.Offset {
+			int64(len(chunk.Data)) > chunk.Size-offset {
 			return proto.FileChunkResult{}, fmt.Errorf("Agent 返回了无效文件分块")
 		}
 		return chunk, nil
 	}
-	first, err := readChunk()
+	first, err := readChunk(r.Context(), 0, "")
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("读取文件失败: %w", err))
 		return
@@ -74,26 +78,97 @@ func (a *apiServer) streamAgentFile(w http.ResponseWriter, r *http.Request, node
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(file)}))
+	filename := path.Base(strings.ReplaceAll(file, "\\", "/"))
+	if action == proto.ActionMachineFileChunk && r.URL.Query().Get("download_name") != "" {
+		filename = path.Base(strings.ReplaceAll(r.URL.Query().Get("download_name"), "\\", "/"))
+	}
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	w.Header().Set("Content-Length", strconv.FormatInt(first.Size, 10))
+	w.Header().Set("X-JarPilot-Download-Length", strconv.FormatInt(first.Size, 10))
 	w.Header().Set("Cache-Control", "no-store")
 	if _, err := w.Write(first.Data); err != nil {
 		return
 	}
-	request.Revision = first.Revision
-	request.Offset = int64(len(first.Data))
-	for request.Offset < first.Size {
-		if err := r.Context().Err(); err != nil {
+	if int64(len(first.Data)) == first.Size {
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	type downloadPart struct {
+		offset int64
+		chunk  proto.FileChunkResult
+		err    error
+	}
+	remaining := first.Size - int64(len(first.Data))
+	workers := int((remaining + proto.MaxFileDownloadChunk - 1) / proto.MaxFileDownloadChunk)
+	if workers > 64 {
+		workers = 64
+	}
+	jobs := make(chan int64)
+	parts := make(chan downloadPart, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				var offset int64
+				select {
+				case <-ctx.Done():
+					return
+				case next, ok := <-jobs:
+					if !ok {
+						return
+					}
+					offset = next
+				}
+				chunk, readErr := readChunk(ctx, offset, first.Revision)
+				select {
+				case <-ctx.Done():
+					return
+				case parts <- downloadPart{offset: offset, chunk: chunk, err: readErr}:
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for offset := int64(len(first.Data)); offset < first.Size; offset += proto.MaxFileDownloadChunk {
+			select {
+			case <-ctx.Done():
+				return
+			case jobs <- offset:
+			}
+		}
+	}()
+	defer func() { cancel(); wg.Wait() }()
+	next := int64(len(first.Data))
+	pending := make(map[int64]proto.FileChunkResult, workers)
+	for next < first.Size {
+		var part downloadPart
+		select {
+		case <-ctx.Done():
+			return
+		case part = <-parts:
+		}
+		expected := int64(proto.MaxFileDownloadChunk)
+		if remain := first.Size - part.offset; remain < expected {
+			expected = remain
+		}
+		if part.err != nil || part.chunk.Size != first.Size || part.chunk.Revision != first.Revision || int64(len(part.chunk.Data)) != expected {
+			log.Printf("节点 %s 文件下载中断 %s: %v", nodeID, file, part.err)
 			return
 		}
-		chunk, err := readChunk()
-		if err != nil || chunk.Size != first.Size || chunk.Revision != first.Revision || len(chunk.Data) == 0 {
-			log.Printf("节点 %s 文件下载中断 %s: %v", nodeID, file, err)
-			return
+		pending[part.offset] = part.chunk
+		for {
+			chunk, ok := pending[next]
+			if !ok {
+				break
+			}
+			if _, err := w.Write(chunk.Data); err != nil {
+				return
+			}
+			delete(pending, next)
+			next += int64(len(chunk.Data))
 		}
-		if _, err := w.Write(chunk.Data); err != nil {
-			return
-		}
-		request.Offset += int64(len(chunk.Data))
 	}
 }

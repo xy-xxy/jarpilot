@@ -23,7 +23,7 @@ func listJavaProcessCandidates() ([]JavaProcess, error) {
 			continue
 		}
 		exe, err := os.Readlink(filepath.Join("/proc", entry.Name(), "exe"))
-		if err != nil || managedProcessKind(exe, "") == "" {
+		if err != nil || managedProcessKind(exe, "") == "" && javaProcessName(exe) == "" {
 			continue
 		}
 		item := JavaProcess{PID: pid, Name: exe}
@@ -34,6 +34,15 @@ func listJavaProcessCandidates() ([]JavaProcess, error) {
 				args[i] = string(parts[i])
 			}
 			item.Jar, _ = javaJarArgument(args)
+			if isTomcatCommand(args) {
+				item.Kind = "tomcat"
+			}
+		}
+		if item.Kind == "" {
+			item.Kind = managedProcessKind(exe, item.Jar)
+		}
+		if item.Kind == "" {
+			continue
 		}
 		result = append(result, item)
 	}

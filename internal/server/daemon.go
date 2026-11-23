@@ -54,6 +54,9 @@ func (p *Program) setup() error {
 	if err := p.paths.EnsureDirs(); err != nil {
 		return err
 	}
+	if _, err := ApplyPendingRestore(p.dataDir); err != nil {
+		log.Printf("应用暂存的控制端备份恢复失败，已改名为 %s.failed，继续使用现有数据: %v", pendingRestoreName, err)
+	}
 	cfg, err := LoadOrInitConfig(p.paths.Config())
 	if err != nil {
 		return err
@@ -120,6 +123,9 @@ func (p *Program) setup() error {
 func (p *Program) serve() {
 	if h, ok := p.httpSrv.Handler.(*handlerWithConsoles); ok {
 		defer h.consoles.api.dbProxy.Close()
+		stopBackground := make(chan struct{})
+		defer close(stopBackground)
+		h.consoles.api.startBackground(stopBackground)
 	}
 	log.Printf("jarpilot-server 启动，监听 %s，数据目录 %s", p.cfg.ListenAddr, p.dataDir)
 	if isExternallyBound(p.cfg.ListenAddr) && p.cfg.TLSCertFile == "" {

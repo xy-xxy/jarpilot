@@ -36,8 +36,11 @@ cleanup() {
 trap cleanup EXIT
 
 say "== 构建 =="
-"$GO" build -o "$WORK/server" ./cmd/jarpilot-server || { say "构建失败"; exit 1; }
-"$GO" build -o "$WORK/agent" ./cmd/jarpilot-agent || { say "构建失败"; exit 1; }
+# E2E_SERVER_BIN / E2E_AGENT_BIN run prebuilt binaries instead, e.g. an older
+# release against the current one to check mixed-version compatibility.
+if [ -n "${E2E_SERVER_BIN:-}" ]; then cp "$E2E_SERVER_BIN" "$WORK/server"; else "$GO" build -o "$WORK/server" ./cmd/jarpilot-server || { say "构建失败"; exit 1; }; fi
+if [ -n "${E2E_AGENT_BIN:-}" ]; then cp "$E2E_AGENT_BIN" "$WORK/agent"; else "$GO" build -o "$WORK/agent" ./cmd/jarpilot-agent || { say "构建失败"; exit 1; }; fi
+say "server: $("$WORK/server" --version 2>/dev/null)  agent: $("$WORK/agent" --version 2>/dev/null)"
 
 say "== 启动 server + 2 agents =="
 mkdir -p "$WORK/sd" "$WORK/a1/services" "$WORK/a2/services" "$WORK/apps1" "$WORK/apps2"

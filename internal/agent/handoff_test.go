@@ -17,15 +17,6 @@ import (
 	"time"
 )
 
-func newHandoffManager(t *testing.T) *Manager {
-	t.Helper()
-	paths := NewPaths(t.TempDir())
-	if err := paths.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	return NewManager(&AgentConfig{}, paths)
-}
-
 func addHandoffService(t *testing.T, m *Manager, name string, auto bool) *Supervisor {
 	t.Helper()
 	spec := &ServiceSpec{Name: name, Exec: []string{"/bin/sleep", "60"}, AutoStart: auto, Restart: RestartPolicy{Enabled: true, BackoffSeconds: 1}}

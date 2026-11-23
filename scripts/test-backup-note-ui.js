@@ -1,7 +1,7 @@
 // Run: node scripts/test-backup-note-ui.js
 const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 const { spawn } = require('child_process');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => fs.existsSync(p));
 if (!browser) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
@@ -45,6 +45,7 @@ const run = `<script>
 (async () => {
   const assert = (ok, msg) => { if (!ok) throw new Error(msg); };
   const sleep = () => new Promise(resolve => setTimeout(resolve, 0));
+  const motion=document.createElement('style');motion.textContent='.drawer{transition:none!important}';document.head.appendChild(motion);
   uploadWithProgress = async (url, data) => { noteTest.uploads.push({ url, data }); return { results: [{ ok: true }], extracted: 1 }; };
   await refresh(); await sleep(); selNode('n1'); await openUpdate('app');
   assert(document.getElementById('jarBackupTable').textContent.includes('旧版 JAR'), 'JAR note not shown');
@@ -59,6 +60,14 @@ const run = `<script>
     assert(button.closest('tr').lastElementChild.querySelector('button').textContent.trim() === '回滚', 'rollback is not the primary row action');
     more.open = true;
   }
+  openDrawer('updDrawer');
+  for (const kind of ['jar','web']) {
+    const more=document.querySelector((kind==='jar'?'#jarBackupTable':'#webBackupTable')+' .backup-more'),row=more.closest('tr'),height=row.getBoundingClientRect().height;
+    more.scrollIntoView({block:'center'});await sleep();
+    more.open=true;await sleep();
+    const popup=more.querySelector('.backup-more-actions').getBoundingClientRect();
+    assert(Math.abs(row.getBoundingClientRect().height-height)<2&&getComputedStyle(more.querySelector('.backup-more-actions')).position==='fixed'&&popup.width>=140&&popup.left>=0&&popup.right<=innerWidth+1&&popup.top>=0&&popup.bottom<=innerHeight+1,'backup More menu expanded its table row or escaped viewport: '+kind);
+  }
   const transfer = new DataTransfer(); transfer.items.add(new File(['jar bytes'], 'app.jar'));
   const stableJarInput = document.getElementById('u_jar');
   let pickerClicks = 0; stableJarInput.click = () => { pickerClicks++; };
@@ -71,7 +80,7 @@ const run = `<script>
   renderUpd();
   assert(document.getElementById('u_jar') === stableJarInput && stableJarInput.files[0].name === 'app.jar', 'selected JAR was lost on redraw');
   await deployJar();
-  const jarUpload = noteTest.uploads.find(item => item.url.endsWith('/jar?restart=1'));
+  const jarUpload = noteTest.uploads.find(item => item.url.endsWith('/jar?restart=1&verify=0'));
   assert(jarUpload && !jarUpload.data.has('note'), 'JAR update still sends note from standalone field');
   webUploadSelections.files = { ...currentWebTarget(), zipMode: false };
   await webUploadFiles([new File(['new'], 'index.html')], false);

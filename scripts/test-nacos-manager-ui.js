@@ -3,7 +3,7 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const { execFile } = require('child_process');
 const chrome = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(fs.existsSync);
 if (!chrome) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 const setup = `<script>
 window.nacosTest={calls:[],namespaces:[{id:'public',name:'public',desc:'',config_count:1},{id:'test',name:'Testing',desc:'demo',config_count:1}],configs:[{data_id:'app.yml',group:'DEFAULT_GROUP',type:'yaml',md5:'12345678901234567890123456789012'}],opened:''};
 window.open=()=>({opener:null,location:{replace:url=>nacosTest.opened=url},close:()=>{}});

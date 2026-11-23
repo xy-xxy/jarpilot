@@ -56,6 +56,45 @@ func TestJarDeploymentRestoresPreviousVersionAfterHealthFailure(t *testing.T) {
 	}
 }
 
+func TestJarDeploymentCanAcknowledgeRestartWithoutHealthWait(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a shell-based service stub")
+	}
+	root := t.TempDir()
+	jar := filepath.Join(root, "app.jar")
+	if err := os.WriteFile(jar, []byte("good"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "service.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer health.Close()
+	spec := &ServiceSpec{Name: "app", JarPath: jar, Exec: []string{script}, HealthCheck: &HealthCheck{Type: "http", Target: health.URL}, DeployTimeoutSeconds: 8}
+	c := testConnector(t, spec)
+	sup, _ := c.mgr.Get("app")
+	if err := sup.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sup.Stop() })
+	waitState(t, sup, StateRunning, 3*time.Second)
+	started := time.Now()
+	result, err := c.UpdateJar("app", proto.UpdateJarPayload{TransferID: "test", Restart: true, SkipHealthWait: true}, func(_, dst, _ string, _ int64, _ string) error { return os.WriteFile(dst, []byte("new"), 0o644) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(started) >= 4*time.Second {
+		t.Fatal("JAR update still waited for health verification")
+	}
+	if result["restarted"] != true || result["verified"] != false {
+		t.Fatalf("wrong restart receipt: %+v", result)
+	}
+	if content, err := os.ReadFile(jar); err != nil || string(content) != "new" {
+		t.Fatalf("new JAR was rolled back: %q %v", content, err)
+	}
+}
+
 func TestJarDeploymentRestoresPreviousVersionAfterProcessFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a shell-based service stub")

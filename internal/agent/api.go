@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"jarpilot/internal/logfile"
 	"net"
 	"net/http"
 	"os"
@@ -142,7 +143,7 @@ func (a *apiServer) handleService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n, _ := strconv.Atoi(r.URL.Query().Get("lines"))
-		lines, err := ReadLastLines(a.mgr.Paths().ServiceLog(name), n)
+		lines, err := logfile.ReadLastLines(a.mgr.Paths().ServiceLog(name), n)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return

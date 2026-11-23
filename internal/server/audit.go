@@ -2,14 +2,13 @@ package server
 
 import (
 	"encoding/json"
+	"jarpilot/internal/logfile"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
-
-	"jarpilot/internal/agent"
 )
 
 const auditMaxSize = 10 << 20
@@ -39,12 +38,12 @@ func (a *Auditor) Clear() error {
 	defer a.mu.Unlock()
 	base, file := filepath.Dir(a.path), filepath.Base(a.path)
 	for _, name := range []string{file, file + ".1"} {
-		if _, err := agent.ResolveLogFile(base, name); err != nil {
+		if _, err := logfile.Resolve(base, name); err != nil {
 			return err
 		}
 	}
 	for _, name := range []string{file, file + ".1"} {
-		if err := agent.TruncateLogFile(base, name); err != nil {
+		if err := logfile.Truncate(base, name); err != nil {
 			return err
 		}
 	}
@@ -97,7 +96,7 @@ func (a *Auditor) ReadLast(n int) []AuditEntry {
 	if n <= 0 || n > 1000 {
 		n = 200
 	}
-	lines, err := agent.ReadLastLines(a.path, n)
+	lines, err := logfile.ReadLastLines(a.path, n)
 	if err != nil {
 		return []AuditEntry{}
 	}

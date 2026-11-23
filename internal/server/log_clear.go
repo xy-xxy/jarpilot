@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"jarpilot/internal/logfile"
 	"net/http"
 	"strconv"
 
-	"jarpilot/internal/agent"
 	"jarpilot/internal/proto"
 )
 
@@ -64,7 +64,7 @@ func (a *apiServer) handleServerLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	path, err := agent.ResolveLogFile(a.paths.LogsDir(), file)
+	path, err := logfile.Resolve(a.paths.LogsDir(), file)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -73,12 +73,12 @@ func (a *apiServer) handleServerLogs(w http.ResponseWriter, r *http.Request) {
 	if n > 10000 {
 		n = 10000
 	}
-	lines, err := agent.ReadLastLines(path, n)
+	lines, err := logfile.ReadLastLines(path, n)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	agent.DecodeLogLines(lines, r.URL.Query().Get("encoding"))
+	logfile.Decode(lines, r.URL.Query().Get("encoding"))
 	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
 }
 
@@ -97,7 +97,7 @@ func (a *apiServer) handleServerLogsClear(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := agent.TruncateLogFile(a.paths.LogsDir(), file); err != nil {
+	if err := logfile.Truncate(a.paths.LogsDir(), file); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

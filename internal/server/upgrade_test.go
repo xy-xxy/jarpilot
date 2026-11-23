@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jarpilot/internal/version"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"jarpilot/internal/agent"
 )
 
 func TestCopyUpgradeChecksIntegrityAndPreservesSource(t *testing.T) {
@@ -233,7 +232,7 @@ func TestUpgradeReadyHasCurrentIdentity(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.RunID != "nonce" || got.Version != agent.Version || got.PID != os.Getpid() {
+	if got.RunID != "nonce" || got.Version != version.Version || got.PID != os.Getpid() {
 		t.Fatalf("wrong ready marker: %+v", got)
 	}
 }

@@ -12,16 +12,26 @@ type runningNginxProcess struct {
 	PID        int
 	Executable string
 	Args       []string
+	WorkDir    string
 }
 
-// NginxDiscovery contains only values observed from a live nginx process or
-// existing configuration paths. Discovery never saves or starts anything.
+// NginxDiscovery contains only values observed from a live nginx/Crest process
+// or existing configuration paths. Discovery never saves or starts anything.
 type NginxDiscovery struct {
 	PID      int    `json:"pid"`
+	Type     string `json:"type"`
 	Bin      string `json:"bin"`
 	Prefix   string `json:"prefix,omitempty"`
 	ConfDir  string `json:"conf_dir,omitempty"`
 	ConfFile string `json:"conf_file,omitempty"`
+}
+
+func proxyExecutableName(name string) bool {
+	switch strings.ToLower(name) {
+	case "nginx", "nginx.exe", "crest", "crest.exe":
+		return true
+	}
+	return false
 }
 
 func nginxLaunchArgs(args []string) []string {
@@ -50,14 +60,41 @@ func nginxFlagValue(args []string, flag string) string {
 }
 
 func nginxDiscoveryFromProcess(p runningNginxProcess) (NginxDiscovery, bool) {
-	if p.PID <= 0 || !filepath.IsAbs(p.Executable) || !strings.EqualFold(filepath.Base(p.Executable), "nginx") && !strings.EqualFold(filepath.Base(p.Executable), "nginx.exe") {
+	if p.PID <= 0 || !filepath.IsAbs(p.Executable) {
+		return NginxDiscovery{}, false
+	}
+	base := strings.ToLower(filepath.Base(p.Executable))
+	proxyType := "nginx"
+	if base == "crest" || base == "crest.exe" {
+		proxyType = "crest"
+	} else if !proxyExecutableName(base) {
 		return NginxDiscovery{}, false
 	}
 	args := nginxLaunchArgs(p.Args)
 	if len(args) == 0 {
 		return NginxDiscovery{}, false
 	}
-	out := NginxDiscovery{PID: p.PID, Bin: p.Executable}
+	out := NginxDiscovery{PID: p.PID, Type: proxyType, Bin: p.Executable}
+	if proxyType == "crest" {
+		if conf := nginxFlagValue(args, "-c"); conf != "" {
+			// A relative -c is safe to resolve only when the running process's
+			// actual working directory was available from the OS.
+			if !filepath.IsAbs(conf) && filepath.IsAbs(p.WorkDir) {
+				conf = filepath.Join(p.WorkDir, conf)
+			}
+			if filepath.IsAbs(conf) {
+				out.ConfFile = filepath.Clean(conf)
+				out.ConfDir = filepath.Dir(out.ConfFile)
+			}
+		} else {
+			defaultConf := filepath.Join(filepath.Dir(out.Bin), "crest.yml")
+			if info, err := os.Stat(defaultConf); err == nil && info.Mode().IsRegular() {
+				out.ConfFile = defaultConf
+				out.ConfDir = filepath.Dir(defaultConf)
+			}
+		}
+		return out, true
+	}
 	if prefix := nginxFlagValue(args, "-p"); filepath.IsAbs(prefix) {
 		out.Prefix = filepath.Clean(prefix)
 	}
@@ -85,7 +122,7 @@ func nginxDiscoveryFromProcess(p runningNginxProcess) (NginxDiscovery, bool) {
 	return out, true
 }
 
-func DiscoverRunningNginx() ([]NginxDiscovery, error) {
+func DiscoverRunningProxy() ([]NginxDiscovery, error) {
 	processes, err := listRunningNginxProcesses()
 	if err != nil {
 		return nil, err
@@ -98,7 +135,7 @@ func DiscoverRunningNginx() ([]NginxDiscovery, error) {
 		if !ok {
 			continue
 		}
-		key := candidate.Bin + "\x00" + candidate.Prefix + "\x00" + candidate.ConfFile
+		key := candidate.Type + "\x00" + candidate.Bin + "\x00" + candidate.Prefix + "\x00" + candidate.ConfFile
 		if seen[key] {
 			continue
 		}

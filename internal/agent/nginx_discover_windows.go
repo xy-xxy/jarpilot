@@ -21,12 +21,12 @@ func listRunningNginxProcesses() ([]runningNginxProcess, error) {
 		return nil, err
 	}
 	powershell := filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe")
-	script := "$ErrorActionPreference='Stop';Get-WmiObject Win32_Process -Filter \"Name='nginx.exe'\" | ForEach-Object { [string]$_.ProcessId + '|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.ExecutablePath)) + '|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.CommandLine)) }"
+	script := "$ErrorActionPreference='Stop';Get-WmiObject Win32_Process -Filter \"Name='nginx.exe' OR Name='crest.exe'\" | ForEach-Object { [string]$_.ProcessId + '|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.ExecutablePath)) + '|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.CommandLine)) }"
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	raw, err := exec.CommandContext(ctx, powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script).Output()
 	if err != nil {
-		return nil, fmt.Errorf("读取运行中的 nginx 失败: %w", err)
+		return nil, fmt.Errorf("读取运行中的 nginx/Crest 失败: %w", err)
 	}
 	out := make([]runningNginxProcess, 0)
 	scan := bufio.NewScanner(bytes.NewReader(raw))

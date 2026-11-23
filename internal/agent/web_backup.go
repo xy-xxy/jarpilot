@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"jarpilot/internal/proto"
 )
 
 const webBackupTTL = time.Hour
@@ -229,6 +231,106 @@ func (c *Connector) ensureWebBackupLocked(name, scope, id string, sup *Superviso
 	}
 	c.mgr.webBackupReceipts[id] = r
 	return r.result(id), root, nil
+}
+
+// replaceWebDirectory applies a complete frontend build after its old root has
+// been backed up. Extraction is staged outside the public root, so stale hashed
+// assets and prior per-file .bak copies cannot enter the next backup.
+func (c *Connector) replaceWebDirectory(root string, p proto.PutFilePayload, downloaders ...fileDownloader) (map[string]any, error) {
+	parent := filepath.Dir(root)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return nil, fmt.Errorf("创建前端父目录失败: %w", err)
+	}
+	archive, err := os.CreateTemp(c.paths.Base, ".jarpilot-web-upload-*.zip")
+	if err != nil {
+		return nil, err
+	}
+	archivePath := archive.Name()
+	if err := archive.Close(); err != nil {
+		_ = os.Remove(archivePath)
+		return nil, err
+	}
+	defer os.Remove(archivePath)
+	if err := c.downloadPayload(p.FileID, archivePath, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...); err != nil {
+		return nil, err
+	}
+	reader, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return nil, fmt.Errorf("前端 ZIP 无效: %w", err)
+	}
+	defer reader.Close()
+	stage, err := os.MkdirTemp(parent, ".jarpilot-web-next-*")
+	if err != nil {
+		return nil, err
+	}
+	removeStage := true
+	defer func() {
+		if removeStage {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	count, err := extractWebRollbackZip(&reader.Reader, stage)
+	if err != nil {
+		return nil, fmt.Errorf("校验或解压新前端失败，旧目录未修改: %w", err)
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("新前端 ZIP 没有文件，拒绝清空旧目录")
+	}
+	c.mgr.opMu.Lock()
+	defer c.mgr.opMu.Unlock()
+	current, statErr := os.Lstat(root)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return nil, statErr
+	}
+	if statErr == nil && (!current.IsDir() || current.Mode()&os.ModeSymlink != 0) {
+		return nil, fmt.Errorf("前端根目录已变成非普通目录，已取消更新")
+	}
+	mode := os.FileMode(0o755)
+	if statErr == nil {
+		mode = current.Mode().Perm()
+	}
+	if err := os.Chmod(stage, mode); err != nil {
+		return nil, err
+	}
+	displaced := ""
+	if statErr == nil {
+		var random [8]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return nil, err
+		}
+		displaced = root + ".jarpilot-old-" + hex.EncodeToString(random[:])
+		if _, err := os.Lstat(displaced); !os.IsNotExist(err) {
+			return nil, fmt.Errorf("旧前端临时目录名称冲突或无法检查")
+		}
+		if now, err := os.Lstat(root); err != nil || !os.SameFile(current, now) {
+			return nil, fmt.Errorf("前端根目录在更新期间发生变化")
+		}
+		if err := os.Rename(root, displaced); err != nil {
+			return nil, fmt.Errorf("暂存旧前端目录失败: %w", err)
+		}
+	}
+	if err := os.Rename(stage, root); err != nil {
+		if displaced != "" {
+			if restoreErr := os.Rename(displaced, root); restoreErr != nil {
+				removeStage = false
+				return nil, fmt.Errorf("应用新前端失败: %v；恢复旧目录也失败: %v；旧目录保留在 %s，新目录保留在 %s", err, restoreErr, displaced, stage)
+			}
+		}
+		return nil, fmt.Errorf("应用新前端失败，旧目录已保留: %w", err)
+	}
+	removeStage = false
+	for id, receipt := range c.mgr.webBackupReceipts {
+		if webPathKey(receipt.root) == webPathKey(root) {
+			delete(c.mgr.webBackupReceipts, id)
+		}
+	}
+	result := map[string]any{"result": "ok", "path": root, "extracted": count, "replaced": true}
+	if displaced != "" {
+		if err := os.RemoveAll(displaced); err != nil {
+			result["warning"] = "新前端已生效，但清理旧目录失败: " + err.Error()
+		}
+	}
+	return result, nil
 }
 
 func writeWebBackupZip(root, dir string, stamp time.Time, suffix []byte) (webBackupInfo, os.FileInfo, error) {

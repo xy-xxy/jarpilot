@@ -154,3 +154,43 @@ func TestWebBackupReceiptSurvivesBothUploadTransports(t *testing.T) {
 		}
 	}
 }
+
+func TestWebFolderSyncRequiresNewAgentAndVerifiedBackup(t *testing.T) {
+	hub, handler, calls := webBackupTestServer(t, false)
+	request := func(scope, receipt string) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		for key, value := range map[string]string{"scope": scope, "web_backup_id": receipt, "extract": "1", "sync_directory": "1"} {
+			_ = writer.WriteField(key, value)
+		}
+		file, err := writer.CreateFormFile("file", "frontend.zip")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = file.Write([]byte("zip content"))
+		_ = writer.Close()
+		r := httptest.NewRequest(http.MethodPost, "/api/nodes/n/services/app/file", &body)
+		r.Header.Set("Content-Type", writer.FormDataContentType())
+		r.SetBasicAuth("u", "admin")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := request("web:0", "receipt"); w.Code != http.StatusConflict || len(*calls) != 0 {
+		t.Fatalf("old Agent silently overlaid folder: %d %s", w.Code, w.Body.String())
+	}
+	hub.nodes["n"].info.WebDirectorySync = true
+	if w := request("web:0", ""); w.Code != http.StatusBadRequest || len(*calls) != 0 {
+		t.Fatalf("folder sync without backup accepted: %d %s", w.Code, w.Body.String())
+	}
+	if w := request("", "receipt"); w.Code != http.StatusBadRequest || len(*calls) != 0 {
+		t.Fatalf("non-web folder sync accepted: %d %s", w.Code, w.Body.String())
+	}
+	if w := request("web:0", "receipt"); w.Code != http.StatusOK || len(*calls) != 1 {
+		t.Fatalf("new Agent folder sync failed: %d %s", w.Code, w.Body.String())
+	}
+	var payload proto.PutFilePayload
+	if err := json.Unmarshal((*calls)[0].Payload, &payload); err != nil || !payload.SyncDirectory || !payload.Extract || payload.WebBackupID != "receipt" {
+		t.Fatalf("sync payload lost: %+v %v", payload, err)
+	}
+}

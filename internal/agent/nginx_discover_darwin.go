@@ -25,7 +25,7 @@ func listRunningNginxProcesses() ([]runningNginxProcess, error) {
 	scan := bufio.NewScanner(bytes.NewReader(raw))
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
-		if len(fields) < 2 || filepath.Base(fields[1]) != "nginx" {
+		if len(fields) < 2 || !proxyExecutableName(filepath.Base(fields[1])) {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])

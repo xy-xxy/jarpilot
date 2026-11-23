@@ -78,6 +78,40 @@ func TestControlFileDownload(t *testing.T) {
 	}
 }
 
+func TestControlFileDownloadRequestsChunksConcurrently(t *testing.T) {
+	content := bytes.Repeat([]byte("x"), 5*proto.FileChunkSize+7)
+	var client *controlFileClient
+	var active, peak int32
+	client = newControlFileClient(func(req *proto.Message) error {
+		response := chunkResponse(t, req, content)
+		current := atomic.AddInt32(&active, 1)
+		for {
+			old := atomic.LoadInt32(&peak)
+			if current <= old || atomic.CompareAndSwapInt32(&peak, old, current) {
+				break
+			}
+		}
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			atomic.AddInt32(&active, -1)
+			client.deliver(response)
+		}()
+		return nil
+	})
+	defer client.close()
+	dst := filepath.Join(t.TempDir(), "parallel")
+	if err := client.download(testControlFileID, dst, controlSHA(content), int64(len(content)), "transfer"); err != nil {
+		t.Fatal(err)
+	}
+	if peak < 4 {
+		t.Fatalf("chunks were serialized: peak=%d", peak)
+	}
+	stored, err := os.ReadFile(dst)
+	if err != nil || !bytes.Equal(stored, content) {
+		t.Fatalf("parallel download differs: %v", err)
+	}
+}
+
 func TestControlFileRejectsInvalidChunks(t *testing.T) {
 	content := []byte("abc")
 	for _, tt := range []struct {
@@ -167,11 +201,14 @@ func TestControlFileFailureCleanup(t *testing.T) {
 			if mode == "chunk timeout" {
 				client.chunkTimeout = time.Millisecond
 			}
-			if mode == "total timeout" {
-				client.totalTimeout = time.Millisecond
-			}
 			dst := filepath.Join(t.TempDir(), "file")
-			if err := client.download(testControlFileID, dst, controlSHA([]byte("a")), 1, "transfer"); err == nil {
+			var err error
+			if mode == "total timeout" {
+				err = client.downloadWithTimeout(testControlFileID, dst, controlSHA([]byte("a")), 1, "transfer", time.Millisecond, client.chunkTimeout, 0)
+			} else {
+				err = client.download(testControlFileID, dst, controlSHA([]byte("a")), 1, "transfer")
+			}
+			if err == nil {
 				t.Fatal("failed transfer succeeded")
 			}
 			if late != nil {

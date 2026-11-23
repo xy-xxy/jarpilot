@@ -5,13 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"jarpilot/internal/spec"
 	"log"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 
-	"jarpilot/internal/agent"
 	"jarpilot/internal/proto"
 	"jarpilot/internal/securefile"
 )
@@ -206,11 +206,11 @@ func (a *apiServer) handleRemoteWeb(w http.ResponseWriter, r *http.Request, part
 		}
 		link.TargetService = managedWebName(input.TargetNode, input.Path)
 		link.Path, link.Scope, link.Managed = input.Path, "web:0", true
-		site := agent.ServiceSpec{Name: link.TargetService, Label: sourceService + " 前端资源", FrontendOnly: true, WorkDir: input.Path, WebDirs: []string{input.Path}}
+		site := spec.ServiceSpec{Name: link.TargetService, Label: sourceService + " 前端资源", FrontendOnly: true, WorkDir: input.Path, WebDirs: []string{input.Path}}
 		if _, err := a.hub.Call(input.TargetNode, proto.ActionAdd, "", site); err != nil {
 			data, lookupErr := a.hub.Call(input.TargetNode, proto.ActionGet, link.TargetService, nil)
 			var existing struct {
-				Spec agent.ServiceSpec `json:"spec"`
+				Spec spec.ServiceSpec `json:"spec"`
 			}
 			if lookupErr != nil || json.Unmarshal(data, &existing) != nil || !existing.Spec.FrontendOnly || len(existing.Spec.WebDirs) != 1 || existing.Spec.WebDirs[0] != input.Path {
 				writeErr(w, http.StatusBadGateway, fmt.Errorf("在目标机器登记前端目录失败: %w", err))
@@ -232,7 +232,7 @@ func (a *apiServer) handleRemoteWeb(w http.ResponseWriter, r *http.Request, part
 			return
 		}
 		var existing struct {
-			Spec agent.ServiceSpec `json:"spec"`
+			Spec spec.ServiceSpec `json:"spec"`
 		}
 		if err := json.Unmarshal(data, &existing); err != nil || index >= len(existing.Spec.WebDirs) || existing.Spec.WebDirs[index] == "" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("目标服务没有该前端目录"))

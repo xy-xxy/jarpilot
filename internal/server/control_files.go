@@ -16,17 +16,22 @@ import (
 // A grant belongs to one upload operation on one authenticated connection.
 // File IDs alone do not authorize reads. Reconnects do not inherit grants.
 type fileGrant struct {
-	file       *os.File
-	fileID     string
-	size       int64
-	expires    time.Time
-	progress   func(int64)
-	chunkLimit int64
+	file             *os.File
+	fileID           string
+	size             int64
+	expires          time.Time
+	progress         func(int64) bool
+	workers          func(int)
+	lastWorkers      int
+	lastWorkersEpoch uint64
+	chunkLimit       int64
+	readBytes        int64
+	readChunks       map[int64]bool
 }
 
 func controlWriteTimeout(m *proto.Message) time.Duration {
 	if m != nil && m.Type == proto.TypeFileResponse {
-		return 2 * time.Minute
+		return 4 * time.Minute
 	}
 	return 10 * time.Second
 }
@@ -39,7 +44,15 @@ func (c *agentConn) setFileChunkLimit(id string, limit int64) {
 	}
 }
 
-func (c *agentConn) allowFile(dir, fileID string, size int64, timeout time.Duration, progress ...func(int64)) (string, func(), error) {
+func (c *agentConn) setFileWorkerReporter(id string, report func(int)) {
+	c.fileMu.Lock()
+	defer c.fileMu.Unlock()
+	if grant := c.files[id]; grant != nil {
+		grant.workers = report
+	}
+}
+
+func (c *agentConn) allowFile(dir, fileID string, size int64, timeout time.Duration, progress ...func(int64) bool) (string, func(), error) {
 	if !fileIDRe.MatchString(fileID) || size < 0 || size > proto.MaxFileSize {
 		return "", nil, fmt.Errorf("非法文件传输参数")
 	}
@@ -67,7 +80,7 @@ func (c *agentConn) allowFile(dir, fileID string, size int64, timeout time.Durat
 	if c.files == nil {
 		c.files = map[string]*fileGrant{}
 	}
-	var report func(int64)
+	var report func(int64) bool
 	if len(progress) > 0 {
 		report = progress[0]
 	}
@@ -106,8 +119,21 @@ func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
 		out.Error = "文件传输授权不存在或已过期"
 		return out
 	}
+	if g.workers != nil && p.Concurrency >= 1 && p.Concurrency <= 64 && (p.ConcurrencyEpoch > g.lastWorkersEpoch || g.lastWorkers == 0) {
+		g.lastWorkers = p.Concurrency
+		g.lastWorkersEpoch = p.ConcurrencyEpoch
+		g.workers(p.Concurrency)
+	}
 	if p.Offset < 0 || p.Offset > g.size {
 		out.Error = "文件读取偏移无效"
+		return out
+	}
+	step := int64(proto.FileChunkSize)
+	if g.chunkLimit > 0 {
+		step = g.chunkLimit
+	}
+	if p.Offset%step != 0 {
+		out.Error = "文件读取偏移未按分块对齐"
 		return out
 	}
 	size := g.size - p.Offset
@@ -123,10 +149,20 @@ func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
 		out.Error = "读取暂存文件失败"
 		return out
 	}
+	if g.progress != nil {
+		if g.readChunks == nil {
+			g.readChunks = make(map[int64]bool)
+		}
+		if !g.readChunks[p.Offset] {
+			g.readChunks[p.Offset] = true
+			g.readBytes += int64(n)
+			if !g.progress(g.readBytes) {
+				out.Error = "文件传输已终止"
+				return out
+			}
+		}
+	}
 	out.Data, _ = json.Marshal(proto.FileChunk{TransferID: p.TransferID, FileID: p.FileID, Offset: p.Offset, Data: buf[:n], EOF: p.Offset+int64(n) == g.size})
 	out.OK = true
-	if g.progress != nil {
-		g.progress(p.Offset + int64(n))
-	}
 	return out
 }

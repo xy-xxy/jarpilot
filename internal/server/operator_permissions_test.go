@@ -41,8 +41,8 @@ func TestOperatorPermissionAllowlist(t *testing.T) {
 		{http.MethodPost, "/api/nodes/n/db", false},
 		{http.MethodPost, "/api/node-groups", false},
 	} {
-		if got := operatorMayMutate(tc.method, tc.path); got != tc.want {
-			t.Errorf("operatorMayMutate(%q,%q)=%v, want %v", tc.method, tc.path, got, tc.want)
+		if got := roleMayMutate("operator", tc.method, tc.path); got != tc.want {
+			t.Errorf("roleMayMutate(operator,%q,%q)=%v, want %v", tc.method, tc.path, got, tc.want)
 		}
 	}
 }

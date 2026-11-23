@@ -2,7 +2,7 @@
 // Exercises the real sidebar in a resizable frame with a mock API, without npm packages.
 const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 const { spawn } = require('child_process');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => fs.existsSync(p));
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
@@ -68,6 +68,7 @@ const run = `<script>
   const noInjection = () => assert(!window.groupInjected && !document.querySelector('#nodeList img') && !document.querySelector('#nodeGroupEditor img'), 'group/node text became executable markup');
   const motion = document.createElement('style'); motion.textContent = '* { transition:none !important; animation:none !important; }'; document.head.appendChild(motion);
   await refresh(); await sleep(0); await settled();
+  assert(getComputedStyle(el('nodeSidebar')).scrollbarWidth === 'thin', 'machine sidebar scrollbar is not thin');
   if (parent.groupTestScenario === 'unavailable') {
     assert(document.querySelectorAll('#nodeList .node').length === 4 && section('').querySelectorAll('.node').length === 4, 'initial group API failure hid grouped machines');
     assert(!el('nodeGroupError').hidden && el('summary').textContent.includes('在线'), 'group API failure replaced node connectivity status');
@@ -78,6 +79,8 @@ const run = `<script>
     assert(section('').querySelectorAll('.node').length === 2 && section('g1').querySelectorAll('.node').length === 2, 'root/group membership was rendered incorrectly');
     assert(!groupAction('', 'rename') && !groupAction('', 'delete'), 'implicit root can be renamed/deleted');
     assert(section('g2').textContent.includes(groupTest.groups[1].name), 'group name was not rendered as literal text'); noInjection();
+    const groupHead = section('g2').querySelector('.node-group-head').getBoundingClientRect(), groupToggle = section('g2').querySelector('.node-group-toggle').getBoundingClientRect(), groupActions = section('g2').querySelector('.node-group-actions').getBoundingClientRect();
+    assert(groupHead.height < 50 && groupToggle.height < 45 && groupActions.right <= groupHead.right + 1 && getComputedStyle(section('g2').querySelector('.node-group-name')).whiteSpace === 'nowrap', 'group header wrapped or squeezed its title');
     node('n1').click();
     groupAction('g1', 'toggle').click();
     assert(section('g1').querySelector('.node-group-body').hidden && selId === 'n1', 'folding group changed selected node');

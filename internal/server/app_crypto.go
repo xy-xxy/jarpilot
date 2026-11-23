@@ -221,9 +221,15 @@ func (a *apiServer) handleNaclScript(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *apiServer) handleAppCryptoClientScript(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet { w.WriteHeader(http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	data, err := appCryptoClientFS.ReadFile("web/app-crypto.js")
-	if err != nil { http.Error(w, "crypto client unavailable", http.StatusInternalServerError); return }
+	if err != nil {
+		http.Error(w, "crypto client unavailable", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(data)

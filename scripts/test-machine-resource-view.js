@@ -5,7 +5,7 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 const fn = name => {
   const match = html.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`));
   assert(match, `missing function ${name}`);

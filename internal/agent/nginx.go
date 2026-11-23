@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"jarpilot/internal/logfile"
 	"os"
 	"os/exec"
 	"path"
@@ -37,18 +38,46 @@ func (c *Connector) nginxResolved() (NginxConfig, error) {
 	return ng, nil
 }
 
+func nginxBinaryDirectoryError(bin string) error {
+	if strings.HasSuffix(bin, "/") || strings.HasSuffix(bin, "\\") {
+		return fmt.Errorf("可执行文件路径 %q 是目录；请填写具体程序文件，如 /app/nginx/sbin/nginx 或 /app/crest/crest", bin)
+	}
+	if strings.ContainsAny(bin, `/\`) {
+		if info, err := os.Stat(bin); err == nil && info.IsDir() {
+			return fmt.Errorf("可执行文件路径 %q 是目录；请填写具体程序文件，如 /app/nginx/sbin/nginx 或 /app/crest/crest", bin)
+		}
+	}
+	return nil
+}
+
+func validateNginxBinary(bin string) error {
+	if err := nginxBinaryDirectoryError(bin); err != nil {
+		return err
+	}
+	if !strings.ContainsAny(bin, `/\`) {
+		if _, err := exec.LookPath(bin); err != nil {
+			return fmt.Errorf("找不到反向代理可执行文件 %q: %w", bin, err)
+		}
+		return nil
+	}
+	info, err := os.Stat(bin)
+	if err != nil {
+		return fmt.Errorf("无法读取反向代理可执行文件 %q: %w", bin, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("反向代理可执行文件 %q 不是普通文件", bin)
+	}
+	if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+		return fmt.Errorf("反向代理可执行文件 %q 没有执行权限", bin)
+	}
+	return nil
+}
+
 func (c *Connector) NginxGet() (map[string]any, error) {
 	cur := c.nginxCfg()
 	ng := cur.Resolved()
 	configured := cur != nil
-	binOK := false
-	if strings.ContainsAny(ng.Bin, `/\`) {
-		if _, err := os.Stat(ng.Bin); err == nil {
-			binOK = true
-		}
-	} else if _, err := exec.LookPath(ng.Bin); err == nil {
-		binOK = true
-	}
+	binOK := validateNginxBinary(ng.Bin) == nil
 	confOK := false
 	if ng.ConfDir != "" {
 		if fi, err := os.Stat(ng.ConfDir); err == nil && fi.IsDir() {
@@ -233,11 +262,11 @@ func (c *Connector) NginxLogTail(p proto.LogsPayload) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines, err := ReadLastLines(target, p.Lines)
+	lines, err := logfile.ReadLastLines(target, p.Lines)
 	if err != nil {
 		return nil, err
 	}
-	DecodeLogLines(lines, p.Encoding)
+	logfile.Decode(lines, p.Encoding)
 	return map[string]any{"lines": lines}, nil
 }
 
@@ -361,6 +390,11 @@ func (c *Connector) NginxSet(p NginxConfig) (map[string]any, error) {
 	t := strings.TrimSpace(p.Type)
 	if t != "" && t != "nginx" && t != "crest" {
 		return nil, fmt.Errorf("未知反向代理类型 %q", t)
+	}
+	if bin := strings.TrimSpace(p.Bin); bin != "" {
+		if err := nginxBinaryDirectoryError(bin); err != nil {
+			return nil, err
+		}
 	}
 	consoleURL := strings.TrimSpace(p.ConsoleURL)
 	if t == "crest" && consoleURL != "" {
@@ -593,6 +627,9 @@ func (c *Connector) NginxWrite(p proto.WriteFilePayload) (map[string]any, error)
 func (c *Connector) NginxExec(p proto.NginxExecPayload) (map[string]any, error) {
 	ng, err := c.nginxResolved()
 	if err != nil {
+		return nil, err
+	}
+	if err := validateNginxBinary(ng.Bin); err != nil {
 		return nil, err
 	}
 	// start：后台拉起反代进程（不占用 agent 生命周期）

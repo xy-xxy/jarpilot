@@ -186,6 +186,11 @@ func (c *Connector) JdkCertImport(p proto.JdkCertImportPayload, downloaders ...f
 		return nil, fmt.Errorf("信任库密码无效")
 	}
 	root := filepath.Join(c.paths.JDKDir(), p.Name)
+	if external, err := c.externalJDKPath(p.Name); err != nil {
+		return nil, err
+	} else if external != "" {
+		root = external
+	}
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("已安装的 JDK %q 不存在", p.Name)
 	}

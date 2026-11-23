@@ -28,6 +28,10 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 	if c.mgr.UpgradeInProgress() {
 		return nil, fmt.Errorf("Agent 已在交接进程，请等待重新上线")
 	}
+	if err := c.mgr.BeginUpgradePending(); err != nil {
+		return nil, err
+	}
+	defer c.mgr.EndUpgradePending()
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -54,15 +58,29 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 			_ = os.Remove(helper)
 		}
 	}()
+	if p.Format != "" && p.Format != "zip" && p.Format != "tgz" && p.Format != "gzip" {
+		return nil, fmt.Errorf("不支持的 Agent 升级格式")
+	}
+	downloadPath := newPath
+	if p.Format != "" {
+		downloadPath = newPath + ".archive"
+		defer os.Remove(downloadPath)
+	}
 	var downloadErr error
 	if p.TransferID == "" {
-		downloadErr = c.downloadFileWithTimeout(p.FileID, newPath, p.SHA256, proto.AgentUpgradeTimeout(p.Size), p.DownloadBaseURL)
+		downloadErr = c.downloadFileWithTimeout(p.FileID, downloadPath, p.SHA256, proto.FileTransferTimeout(p.Size), p.DownloadBaseURL)
 	} else {
-		downloadErr = c.downloadPayload(p.FileID, newPath, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...)
+		downloadErr = c.downloadPayload(p.FileID, downloadPath, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...)
 	}
 	if downloadErr != nil {
 		_ = os.Remove(newPath)
 		return nil, downloadErr
+	}
+	if p.Format != "" {
+		expected := "jarpilot-agent" + suffix
+		if err := extractAgentUpgrade(downloadPath, newPath, p.Format, expected); err != nil {
+			return nil, fmt.Errorf("解压 Agent 升级包失败: %w", err)
+		}
 	}
 	if err := os.Chmod(newPath, 0o755); err != nil {
 		_ = os.Remove(newPath)

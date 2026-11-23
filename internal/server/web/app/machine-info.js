@@ -1,0 +1,237 @@
+// ---- 机器信息栏（节点页常驻，默认 3 秒采集）----
+let siTimer = null, siBusyNode = '', siRequest = 0, machineRefreshNode = '', machineRefreshSeq = 0;
+
+async function refreshSelectedMachine() {
+  if (!selId || machineRefreshNode === selId) return;
+  const nodeId = selId, button = document.getElementById('siRefreshBtn'), ticket = ++machineRefreshSeq;
+  machineRefreshNode = nodeId;
+  if (button) { button.disabled = true; button.textContent = '刷新中…'; }
+  try {
+    const [services] = await Promise.allSettled([
+      api('GET', `/api/nodes/${encodeURIComponent(nodeId)}/services`),
+      pollSysInfo(),
+    ]);
+    if (services.status === 'rejected') { toast('刷新服务状态失败: ' + services.reason.message, true); return; }
+    if (selId !== nodeId) return;
+    const node = nodes.find(item => item.id === nodeId);
+    if (node) node.services = services.value;
+    renderNodes(); renderMain();
+    await refresh(true);
+  } finally {
+    if (ticket === machineRefreshSeq) machineRefreshNode = '';
+    if (selId === nodeId && button === document.getElementById('siRefreshBtn')) {
+      button.disabled = false; button.textContent = '刷新';
+    }
+  }
+}
+
+function fmtGB(n) {
+  if (!n) return '-';
+  if (n >= 1099511627776) return (n / 1099511627776).toFixed(1) + ' TB';
+  if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
+  return (n / 1048576).toFixed(0) + ' MB';
+}
+
+function fmtUpDays(sec) {
+  if (sec == null || sec < 0) return '-';
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分';
+}
+
+function siMs() {
+  try {
+    const v = localStorage.getItem('jp_si_ms');
+    return v === null ? 3000 : (parseInt(v, 10) || 0);
+  } catch (e) { return 3000; }
+}
+
+function applySiTimer() {
+  if (siTimer) { clearInterval(siTimer); siTimer = null; }
+  const ms = siMs();
+  if (ms > 0) siTimer = setInterval(pollSysInfo, ms);
+}
+
+function siChanged() {
+  const ms = parseInt(document.getElementById('siSel').value, 10);
+  try { localStorage.setItem('jp_si_ms', ms); } catch (e) {}
+  applySiTimer();
+  if (ms > 0) pollSysInfo();
+}
+
+function initSiBar() {
+  const sel = document.getElementById('siSel');
+  if (!sel) return;
+  const ms = siMs();
+  if ([...sel.options].some(o => parseInt(o.value, 10) === ms)) sel.value = String(ms);
+  applySiTimer();
+  pollSysInfo();
+}
+
+// 阈值语义色：≥90% 红、≥75% 琥珀、其余主题蓝；数字常显，颜色只是辅助通道
+function meterColor(p) { return p >= 90 ? 'var(--bad)' : p >= 75 ? 'var(--warn)' : 'var(--accent)'; }
+
+function siTile(label, valueHtml, pct, extraClass = '') {
+  const meter = pct == null ? '' :
+    `<div class="sit-m"><span style="width:${Math.min(100, Math.max(0, pct)).toFixed(0)}%;background:${meterColor(pct)}"></span></div>`;
+  return `<div class="sit ${extraClass}"><div class="sit-l">${label}</div><div class="sit-v">${valueHtml}</div>${meter}</div>`;
+}
+
+function cpuCoreBars(info) {
+  const cores = Array.isArray(info.cpu_cores) ? info.cpu_cores : [];
+  if (!cores.length) return '<span class="cpu-core-note">每核数据不可用</span>';
+  const width = Math.max(120, cores.length * 3), step = width / cores.length, barWidth = Math.max(.7, step - .8);
+  const bars = cores.map((value, index) => {
+    const percent = Math.max(0, Math.min(100, Number(value) || 0));
+    const height = Math.max(1, percent / 100 * 37);
+    return `<rect x="${(index * step).toFixed(2)}" y="${(39-height).toFixed(2)}" width="${barWidth.toFixed(2)}" height="${height.toFixed(2)}" rx=".5" fill="${meterColor(percent)}"><title>核心 ${index}: ${percent.toFixed(1)}%</title></rect>`;
+  }).join('');
+  return `<svg class="cpu-core-chart" viewBox="0 0 ${width} 40" preserveAspectRatio="none" role="img" aria-label="${cores.length} 个逻辑核心的 CPU 使用率柱图">${bars}</svg>`;
+}
+
+function memoryMiniView(info) {
+  if (!info.mem_total) return '<b>内存容量不可用</b>';
+  const used = Math.max(0, Math.min(info.mem_total, info.mem_used || 0));
+  const percent = used / info.mem_total * 100;
+  return `<b>${percent.toFixed(1)}%</b><div class="memory-inline"><div class="memory-ring" style="--memory-used:${percent.toFixed(1)}%" role="img" aria-label="内存已使用 ${percent.toFixed(1)}%"><span></span></div><div class="memory-amounts"><span>已用：${fmtGB(used)}</span><span>总计：${fmtGB(info.mem_total)}</span></div></div>`;
+}
+
+function physicalDisksInline(info) {
+  const disks = Array.isArray(info.physical_disks) ? info.physical_disks.filter(item => item && item.size > 0) : [];
+  if (!disks.length) return '<span class="cpu-core-note">物理磁盘数据不可用</span>';
+  return `<div class="physical-disks-inline" title="蓝色表示已用空间占物理盘总容量的比例；仅统计能明确归属到此盘的文件系统"><div class="physical-disk-items">${disks.map(item => {
+    const known = typeof item.used === 'number' && Number.isFinite(item.used) && item.used >= 0;
+    const used = known ? Math.min(item.used, item.size) : 0;
+    return `<div class="physical-disk-row"><div class="physical-disk-row-head"><strong title="${esc(item.name)}">${esc(item.name)}</strong><span title="已用 / 总容量">${known ? item.used === 0 ? '0 B' : fmtGB(item.used) : '已用不可用'} / ${fmtGB(item.size)}</span></div><div class="physical-disk-track"><span style="width:${(used/item.size*100).toFixed(1)}%"></span></div></div>`;
+  }).join('')}</div></div>`;
+}
+
+function systemInfoTile(info) {
+  const name = info.os_name || ({windows:'Windows',linux:'Linux',darwin:'macOS'}[info.os] || info.os || '系统信息');
+  const version = info.os_version ? '版本 ' + info.os_version : '';
+  const bits = info.os_bits ? info.os_bits + ' 位' : '';
+  const detail = [version, bits].filter(Boolean).join(' · ');
+  const kernel = info.kernel_version ? '内核 ' + info.kernel_version : '';
+  const title = [name, detail, kernel].filter(Boolean).join(' · ');
+  return `<div class="system-card" title="${esc(title)}"><span class="system-name">${esc(name)}</span>${detail ? `<span class="system-detail">${esc(detail)}</span>` : ''}${kernel ? `<span class="system-detail">${esc(kernel)}</span>` : ''}<span class="system-uptime">运行 ${esc(fmtUpDays(info.uptime_sec))}</span></div>`;
+}
+
+const serviceMetricHistory = new Map();
+const machineMetricHistory = new Map();
+function rememberMachineMetrics(nodeID, info) {
+  if (!nodeID) return;
+  let samples = machineMetricHistory.get(nodeID);
+  if (!samples) { samples = []; machineMetricHistory.set(nodeID, samples); }
+  samples.push({
+    diskRead: info.disk_io?.sampled ? info.disk_io.read_bps : null,
+    diskWrite: info.disk_io?.sampled ? info.disk_io.write_bps : null,
+    netReceive: info.network_io?.sampled ? info.network_io.receive_bps : null,
+    netSend: info.network_io?.sampled ? info.network_io.send_bps : null
+  });
+  if (samples.length > 20) samples.shift();
+  if (machineMetricHistory.size > 100) machineMetricHistory.delete(machineMetricHistory.keys().next().value);
+}
+
+function metricPairSpark(points, first, second, secondColor, label) {
+  const values = (points || []).filter(point => Number.isFinite(point[first]) && Number.isFinite(point[second]));
+  if (values.length < 2) return '<span class="metric-mini-placeholder">积累趋势中…</span>';
+  const max = Math.max(1, ...values.flatMap(point => [point[first], point[second]]));
+  const line = field => values.map((point, index) => `${(index * 90 / (values.length - 1)).toFixed(1)},${(19 - Math.max(0, point[field]) / max * 17).toFixed(1)}`).join(' ');
+  return `<svg class="metric-mini-chart" viewBox="0 0 92 21" preserveAspectRatio="none" role="img" aria-label="${label}最近采样趋势"><polyline points="${line(first)}" fill="none" stroke="var(--accent)" stroke-width="1.7" stroke-linejoin="round"/><polyline points="${line(second)}" fill="none" stroke="${secondColor}" stroke-width="1.7" stroke-linejoin="round"/></svg>`;
+}
+function rememberServiceMetrics(nodeList) {
+  for (const node of nodeList || []) {
+    if (!node.online) continue;
+    const stamp = node.last_seen || Date.now();
+    for (const service of node.services || []) {
+      if (!service.pid) continue;
+      const key = node.id + '\u0000' + service.name;
+      let history = serviceMetricHistory.get(key);
+      if (!history || history.pid !== service.pid) history = {pid:service.pid, stamp:null, points:[]};
+      if (history.stamp !== stamp) {
+        history.stamp = stamp;
+        history.points.push({cpu:Number.isFinite(service.cpu_percent) ? service.cpu_percent : null, mem:service.mem_rss || 0});
+        if (history.points.length > 20) history.points.shift();
+      }
+      serviceMetricHistory.set(key, history);
+    }
+  }
+}
+
+function metricSpark(points, field, color) {
+  const values = points.map(point => point[field]).filter(value => Number.isFinite(value));
+  if (values.length < 2) return '';
+  const min = field === 'cpu' ? 0 : Math.min(...values), max = Math.max(...values, min + 1);
+  const data = values.map((value, index) => `${(index * 58 / Math.max(1, values.length - 1)).toFixed(1)},${(16 - (value - min) / (max - min) * 14).toFixed(1)}`).join(' ');
+  return `<svg class="metric-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${data}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+function renderServiceMetrics(node) {
+  const box = document.getElementById('serviceMetricList');
+  if (!box) return;
+  if (!node.online) { box.textContent = '节点离线'; return; }
+  const running = (node.services || []).filter(service => service.pid).sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0) || (b.mem_rss || 0) - (a.mem_rss || 0));
+  if (!running.length) { box.textContent = '暂无运行中的受管服务'; return; }
+  box.innerHTML = '<div class="service-metric-line metric-header"><span>服务</span><span>CPU</span><span>常驻内存</span></div>' + running.map(service => {
+    const history = serviceMetricHistory.get(node.id + '\u0000' + service.name)?.points || [];
+    const cpu = Number.isFinite(service.cpu_percent) ? service.cpu_percent.toFixed(1) + '%' : '采样中';
+    return `<div class="service-metric-line"><span class="metric-name" title="${esc(service.name)}">${esc(service.label || service.name)}</span><span class="metric-value" title="CPU 占用：按单个核心计算，可能超过 100%"><span class="metric-number">${cpu}</span>${metricSpark(history, 'cpu', 'var(--accent)')}</span><span class="metric-value"><span class="metric-number">${fmtGB(service.mem_rss)}</span>${metricSpark(history, 'mem', 'var(--ok)')}</span></div>`;
+  }).join('');
+}
+
+function serviceMetricTile(node) {
+  const running = (node?.services || []).filter(service => service.pid);
+  const top = running.slice().sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0))[0];
+  const note = top ? `<span class="lbl" title="CPU 最高的服务：${esc(top.name)}">最高 CPU ${Number.isFinite(top.cpu_percent) ? top.cpu_percent.toFixed(1) + '%' : '采样中'} · 内存 ${fmtGB(top.mem_rss)}</span>` : '';
+  const samples = top ? serviceMetricHistory.get(node.id + '\u0000' + top.name)?.points || [] : [];
+  const chart = metricSpark(samples, 'cpu', 'var(--accent)') || '<span class="metric-mini-placeholder">积累趋势中…</span>';
+  return `<div id="serviceTrendTile" class="sit sit-extra"><div class="sit-l">受管服务</div><div class="sit-v"><button class="metric-count-link" type="button" onclick="openServiceMetrics()" title="查看受管服务 CPU / 内存趋势">${running.length} 个运行中</button><br>${note}<span class="metric-tile-footer">${chart}</span></div></div>`;
+}
+
+function openServiceMetrics() {
+  const node = nodes.find(item => item.id === selId);
+  if (!node) return;
+  document.getElementById('serviceMetricsTitle').textContent = '受管服务 CPU / 内存趋势 · ' + (node.label || node.name);
+  openDrawer('serviceMetricsDrawer');
+  renderServiceMetrics(node);
+}
+
+function machineIOTiles(info, nodeID) {
+  const unavailable = !info ? '节点离线' : info.error ? '采集失败' : '不可用';
+  const io = info?.disk_io, net = info?.network_io;
+  const samples = machineMetricHistory.get(nodeID) || [];
+  const pressure = io?.pressure_some >= 0 ? ` · 压力 ${io.pressure_some.toFixed(1)}%` : '';
+  const diskValue = !io ? `<b>${unavailable}</b>` : !io.device ? `<b>读写不可用</b><br><span class="lbl">I/O 压力 ${io.pressure_some.toFixed(1)}%</span>` : !io.sampled ? '<b>采样中…</b>' :
+    `<span class="metric-main"><b style="color:var(--accent)">读 ${fmtSize(io.read_bps)}/s</b><br><b style="color:var(--warn)">写 ${fmtSize(io.write_bps)}/s</b><br><span class="lbl">延迟 ${io.operations_ps > 0 ? io.latency_ms.toFixed(1) + ' ms' : '—'}${pressure}</span></span><span class="metric-tile-footer">${metricPairSpark(samples, 'diskRead', 'diskWrite', 'var(--warn)', '磁盘读写')}</span>`;
+  const netValue = !net ? `<b>${unavailable}</b>` : !net.sampled ? '<b>采样中…</b>' :
+    `<span class="metric-main"><b style="color:var(--accent)">↓ ${fmtSize(net.receive_bps)}/s</b><br><b style="color:var(--ok)">↑ ${fmtSize(net.send_bps)}/s</b><br><span class="lbl" title="网卡累计计数">错误 ${net.receive_errors + net.send_errors}${net.drops_available ? ' · 丢弃 ' + (net.receive_drops + net.send_drops) : ''}</span></span><span class="metric-tile-footer">${metricPairSpark(samples, 'netReceive', 'netSend', 'var(--ok)', '网络收发')}</span>`;
+  return siTile('磁盘 I/O', diskValue, null, 'sit-extra') + siTile('网络', netValue, null, 'sit-extra');
+}
+
+async function pollSysInfo() {
+  const box = document.getElementById('siData');
+  if (!box || !selId || !roleMenuAllowed('monitoring') || siBusyNode === selId) return;
+  const n = nodes.find(x => x.id === selId);
+  if (!n) return;
+  if (!n.online) { box.innerHTML = '<span class="lbl">节点离线，无法采集机器信息</span>'; return; }
+  const nodeId = selId, ticket = ++siRequest;
+  siBusyNode = nodeId;
+  try {
+    const d = await api('GET', `/api/nodes/${encodeURIComponent(nodeId)}/sysinfo`);
+    if (ticket !== siRequest || selId !== nodeId || box !== document.getElementById('siData')) return;
+    const cpuOk = d.cpu_percent != null && d.cpu_percent >= 0;
+    rememberMachineMetrics(nodeId, d);
+    box.innerHTML =
+      siTile('CPU', `<span class="cpu-summary"><b>${cpuOk ? d.cpu_percent.toFixed(1) + '%' : '-'}</b><span class="lbl">${d.num_cpu} 核</span></span>${cpuCoreBars(d)}`, null) +
+      siTile('内存', memoryMiniView(d), null) +
+      siTile('物理磁盘', physicalDisksInline(d), null) +
+      machineIOTiles(d, nodeId) + serviceMetricTile(n) +
+      siTile('系统信息', systemInfoTile(d), null);
+  } catch (e) {
+    if (ticket === siRequest && selId === nodeId && box === document.getElementById('siData'))
+      box.innerHTML = '<span class="lbl">机器信息采集失败: ' + esc(e.message) + '</span>';
+  } finally {
+    if (ticket === siRequest) {
+      siBusyNode = '';
+    }
+  }
+}

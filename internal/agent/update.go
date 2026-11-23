@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -65,7 +68,7 @@ func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders
 	tmp := spec.JarPath + ".jptmp"
 	var downloadErr error
 	if p.TransferID == "" {
-		downloadErr = c.downloadFileWithTimeout(p.FileID, tmp, p.SHA256, proto.AgentUpgradeTimeout(p.Size), p.DownloadBaseURL)
+		downloadErr = c.downloadFileWithTimeout(p.FileID, tmp, p.SHA256, proto.FileTransferTimeout(p.Size), p.DownloadBaseURL)
 	} else {
 		downloadErr = c.downloadPayload(p.FileID, tmp, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...)
 	}
@@ -125,17 +128,21 @@ func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders
 	}
 
 	restarted := false
+	verified := false
 	if wasRunning || p.Restart {
 		previousRestarts := sup.Status().Restarts
 		if err := sup.deploymentStart(); err != nil {
 			return nil, c.failJarDeployment(sup, spec, backup, wasRunning, fmt.Errorf("新 JAR 启动失败: %w", err))
 		}
-		if err := waitForDeployment(sup, spec, previousRestarts); err != nil {
-			return nil, c.failJarDeployment(sup, spec, backup, wasRunning, fmt.Errorf("新 JAR 验收失败: %w", err))
+		if !p.SkipHealthWait {
+			if err := waitForDeployment(sup, spec, previousRestarts); err != nil {
+				return nil, c.failJarDeployment(sup, spec, backup, wasRunning, fmt.Errorf("新 JAR 验收失败: %w", err))
+			}
+			verified = true
 		}
 		restarted = true
 	}
-	return map[string]any{"result": "ok", "backup": backup, "restarted": restarted, "verified": restarted, "java_preflight": preflight}, nil
+	return map[string]any{"result": "ok", "backup": backup, "restarted": restarted, "restart_requested": restarted, "verified": verified, "java_preflight": preflight}, nil
 }
 
 func (c *Connector) failJarDeployment(sup *Supervisor, spec *ServiceSpec, backup string, wasRunning bool, cause error) error {
@@ -199,7 +206,7 @@ func chmodExecutables(dir string) {
 }
 
 func (c *Connector) downloadFile(fileID, dst, wantSHA string, baseURLs ...string) error {
-	return c.downloadFileWithTimeout(fileID, dst, wantSHA, 10*time.Minute, baseURLs...)
+	return c.downloadFileWithTimeout(fileID, dst, wantSHA, proto.FileTransferTimeout(0), baseURLs...)
 }
 
 func (c *Connector) downloadFileWithTimeout(fileID, dst, wantSHA string, timeout time.Duration, baseURLs ...string) error {
@@ -218,13 +225,7 @@ func (c *Connector) downloadFileWithTimeout(fileID, dst, wantSHA string, timeout
 		return fmt.Errorf("非法下载文件 ID")
 	}
 	url := base + "/api/files/" + fileID
-	req, err := http.NewRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("X-JarPilot-Token", c.cfg.Token)
 	client := &http.Client{
-		Timeout: timeout,
 		// Never forward the control token to a redirect destination.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -236,31 +237,157 @@ func (c *Connector) downloadFileWithTimeout(fileID, dst, wantSHA string, timeout
 		client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
 	}
 	defer client.CloseIdleConnections()
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("从控制端下载失败: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("从控制端下载失败: HTTP %d", resp.StatusCode)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return resumableDownload(ctx, client, url, c.cfg.Token, dst, wantSHA)
+}
+
+const downloadMaxRetries = 5
+
+var (
+	downloadStallTimeout = 60 * time.Second
+	downloadRetryDelay   = time.Second
+)
+
+// resumableDownload fetches url into dst, resuming with HTTP Range requests
+// after interruptions or stalls. Retries reset whenever an attempt makes
+// progress; the overall deadline comes from ctx.
+func resumableDownload(ctx context.Context, client *http.Client, url, token, dst, wantSHA string) error {
 	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
-	closeErr := f.Close()
+	var offset int64
+	failures := 0
+	var lastErr error
+	for {
+		if ctx.Err() != nil {
+			f.Close()
+			if lastErr != nil {
+				return fmt.Errorf("下载中断: %w", lastErr)
+			}
+			return fmt.Errorf("从控制端下载超时: %w", ctx.Err())
+		}
+		written, done, err := downloadAttempt(ctx, client, url, token, f, offset)
+		if done {
+			break
+		}
+		if written > 0 {
+			failures = 0
+		}
+		offset += written
+		var status httpStatusError
+		if errors.As(err, &status) && status.code != http.StatusRequestedRangeNotSatisfiable {
+			f.Close()
+			return fmt.Errorf("从控制端下载失败: HTTP %d", status.code)
+		}
+		if errors.As(err, &status) {
+			// The server no longer accepts our offset; start over.
+			offset = 0
+			if err := f.Truncate(0); err != nil {
+				f.Close()
+				return err
+			}
+		}
+		lastErr = err
+		failures++
+		if failures > downloadMaxRetries {
+			f.Close()
+			return fmt.Errorf("下载中断: %w", err)
+		}
+		log.Printf("文件下载中断（已收到 %d 字节），%s 后续传: %v", offset, downloadRetryDelay*time.Duration(failures), err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(downloadRetryDelay * time.Duration(failures)):
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if wantSHA == "" {
+		return nil
+	}
+	in, err := os.Open(dst)
 	if err != nil {
-		return fmt.Errorf("下载中断: %w", err)
+		return err
 	}
-	if closeErr != nil {
-		return closeErr
+	h := sha256.New()
+	_, err = io.Copy(h, in)
+	in.Close()
+	if err != nil {
+		return err
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); wantSHA != "" && got != wantSHA {
+	if got := hex.EncodeToString(h.Sum(nil)); got != wantSHA {
 		return fmt.Errorf("文件校验失败: sha256 %s != %s", got, wantSHA)
 	}
 	return nil
+}
+
+type httpStatusError struct{ code int }
+
+func (e httpStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.code) }
+
+// downloadAttempt writes the response body at offset. It reports done=true
+// only after the full body arrived; otherwise written counts the bytes kept.
+func downloadAttempt(ctx context.Context, client *http.Client, url, token string, f *os.File, offset int64) (int64, bool, error) {
+	attemptCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	req.Header.Set("X-JarPilot-Token", token)
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, false, err
+	}
+	defer resp.Body.Close()
+	switch {
+	case offset > 0 && resp.StatusCode == http.StatusPartialContent:
+		if !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", offset)) {
+			return 0, false, fmt.Errorf("续传响应范围不匹配: %q", resp.Header.Get("Content-Range"))
+		}
+	case resp.StatusCode == http.StatusOK:
+		if offset > 0 {
+			// Range unsupported: the body restarts at byte zero.
+			if err := f.Truncate(0); err != nil {
+				return 0, false, err
+			}
+			written, done, err := copyWithStall(cancel, f, 0, resp.Body)
+			return written - offset, done, err
+		}
+	default:
+		return 0, false, httpStatusError{resp.StatusCode}
+	}
+	return copyWithStall(cancel, f, offset, resp.Body)
+}
+
+// copyWithStall copies body into f at offset and cancels the request when no
+// data arrives for downloadStallTimeout.
+func copyWithStall(cancel context.CancelFunc, f *os.File, offset int64, body io.Reader) (int64, bool, error) {
+	stall := time.AfterFunc(downloadStallTimeout, cancel)
+	defer stall.Stop()
+	buf := make([]byte, 256<<10)
+	var written int64
+	for {
+		n, readErr := body.Read(buf)
+		if n > 0 {
+			stall.Reset(downloadStallTimeout)
+			if _, err := f.WriteAt(buf[:n], offset+written); err != nil {
+				return written, false, err
+			}
+			written += int64(n)
+		}
+		if readErr == io.EOF {
+			return written, true, nil
+		}
+		if readErr != nil {
+			return written, false, readErr
+		}
+	}
 }
 
 // PutFile 推送文件到目标路径（配置文件等）；已存在的旧文件先复制为 .bak
@@ -276,6 +403,9 @@ func (c *Connector) PutFile(name string, p proto.PutFilePayload, downloaders ...
 	if p.WebBackupID != "" && !web {
 		return nil, fmt.Errorf("前端备份凭据只能用于前端目录上传")
 	}
+	if p.SyncDirectory && (!web || !p.Extract || p.Path != "" || p.WebBackupID == "") {
+		return nil, fmt.Errorf("整目录替换仅支持已完成备份的前端文件夹 ZIP 上传")
+	}
 	if web {
 		c.mgr.webFilesMu.Lock()
 		defer c.mgr.webFilesMu.Unlock()
@@ -285,6 +415,7 @@ func (c *Connector) PutFile(name string, p proto.PutFilePayload, downloaders ...
 		return nil, err
 	}
 	var backup map[string]any
+	var webRoot string
 	if web {
 		// Resolve once, then pin the actual write to that canonical directory even
 		// if another request edits the service's WebDirs while data is in flight.
@@ -294,9 +425,15 @@ func (c *Connector) PutFile(name string, p proto.PutFilePayload, downloaders ...
 			return nil, err
 		}
 		sup = &Supervisor{spec: &ServiceSpec{WebDirs: []string{root}}}
+		webRoot = root
 		p.Scope = "web"
 	}
-	out, err := c.putFileIntoScope(sup, p, downloaders...)
+	var out map[string]any
+	if p.SyncDirectory {
+		out, err = c.replaceWebDirectory(webRoot, p, downloaders...)
+	} else {
+		out, err = c.putFileIntoScope(sup, p, downloaders...)
+	}
 	if err == nil && web {
 		out["web_backup"] = backup
 	}
@@ -326,10 +463,6 @@ func (c *Connector) putFileIntoScope(sup *Supervisor, p proto.PutFilePayload, do
 	if err != nil {
 		return nil, err
 	}
-	backup, err := c.resolveFilePath(sup, p.Path+".bak", p.Scope)
-	if err != nil {
-		return nil, err
-	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return nil, fmt.Errorf("创建目录失败: %w", err)
 	}
@@ -338,12 +471,19 @@ func (c *Connector) putFileIntoScope(sup *Supervisor, p proto.PutFilePayload, do
 		return nil, err
 	}
 	backedUp := false
-	if _, err := os.Stat(target); err == nil {
-		if err := copyFile(target, backup); err != nil {
+	if !isWebScope(p.Scope) {
+		backup, err := c.resolveFilePath(sup, p.Path+".bak", p.Scope)
+		if err != nil {
 			_ = os.Remove(tmp)
-			return nil, fmt.Errorf("备份旧文件失败: %w", err)
+			return nil, err
 		}
-		backedUp = true
+		if _, err := os.Stat(target); err == nil {
+			if err := copyFile(target, backup); err != nil {
+				_ = os.Remove(tmp)
+				return nil, fmt.Errorf("备份旧文件失败: %w", err)
+			}
+			backedUp = true
+		}
 	}
 	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 		_ = os.Remove(tmp)

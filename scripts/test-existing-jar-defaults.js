@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 const source = html.match(/function existingJarDefaults\([\s\S]*?\n}\n(?=\nasync function inspectExistingService)/);
 if (!source) throw new Error('existingJarDefaults was not found');
 const context = vm.createContext({});

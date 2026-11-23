@@ -6,17 +6,18 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"jarpilot/internal/spec"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"jarpilot/internal/agent"
 	"jarpilot/internal/proto"
 )
 
@@ -26,10 +27,58 @@ type handlerWithConsoles struct {
 }
 
 type consolePortal struct {
-	server *http.Server
-	listen net.Listener
-	port   int
+	server    *http.Server
+	transport *http.Transport
+	listen    net.Listener
+	port      int
+	timer     *time.Timer
+	idleTimer *time.Timer
+	idleAt    time.Time
+	clients   map[net.Conn]struct{}
+	expires   time.Time
+	path      string
 }
+
+type portalTrackedConn struct {
+	net.Conn
+	onClose func()
+	once    sync.Once
+}
+
+func (c *portalTrackedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.onClose)
+	return err
+}
+
+type portalTrackedListener struct {
+	net.Listener
+	onClose func(net.Conn)
+}
+
+func (l *portalTrackedListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tracked := &portalTrackedConn{Conn: conn}
+	tracked.onClose = func() { l.onClose(tracked) }
+	return tracked, nil
+}
+
+type machineWebPortalView struct {
+	Host      string    `json:"host"`
+	Port      int       `json:"port"`
+	ProxyPort int       `json:"proxy_port"`
+	Path      string    `json:"path"`
+	ExpiresAt time.Time `json:"expires_at"`
+	IdleAt    time.Time `json:"idle_at,omitempty"`
+	Clients   int       `json:"clients"`
+}
+
+const machineWebIdle = 10 * time.Minute
+const machineWebMax = 2 * time.Hour
+const machineWebMaxClients = 64
 
 type consolePortals struct {
 	mu       sync.Mutex
@@ -74,13 +123,140 @@ func newConsolePortals(a *apiServer) *consolePortals {
 func (p *consolePortals) Close() {
 	p.mu.Lock()
 	p.closed = true
-	for _, item := range p.items {
-		_ = item.server.Close()
-	}
+	items := p.items
 	p.items = nil
 	p.tickets = nil
 	p.sessions = nil
 	p.mu.Unlock()
+	for _, item := range items {
+		if item.timer != nil {
+			item.timer.Stop()
+		}
+		if item.idleTimer != nil {
+			item.idleTimer.Stop()
+		}
+		for conn := range item.clients {
+			_ = conn.Close()
+		}
+		_ = item.server.Close()
+		if item.transport != nil {
+			item.transport.CloseIdleConnections()
+		}
+	}
+}
+
+func (p *consolePortals) closePortal(key string) bool {
+	p.mu.Lock()
+	item := p.items[key]
+	if item != nil {
+		delete(p.items, key)
+		if item.timer != nil {
+			item.timer.Stop()
+		}
+		if item.idleTimer != nil {
+			item.idleTimer.Stop()
+		}
+		parts := strings.SplitN(key, "\x00", 2)
+		if len(parts) == 2 {
+			for ticket, access := range p.tickets {
+				if access.nodeID == parts[0] && access.service == parts[1] {
+					delete(p.tickets, ticket)
+				}
+			}
+			for session, access := range p.sessions {
+				if access.nodeID == parts[0] && access.service == parts[1] {
+					delete(p.sessions, session)
+				}
+			}
+		}
+	}
+	p.mu.Unlock()
+	if item == nil {
+		return false
+	}
+	for conn := range item.clients {
+		_ = conn.Close()
+	}
+	_ = item.server.Close()
+	if item.transport != nil {
+		item.transport.CloseIdleConnections()
+	}
+	return true
+}
+
+func (p *consolePortals) webConnState(key string, conn net.Conn, state http.ConnState) {
+	p.mu.Lock()
+	item := p.items[key]
+	if item == nil || item.idleTimer == nil {
+		p.mu.Unlock()
+		return
+	}
+	reject := false
+	switch state {
+	case http.StateNew:
+		if len(item.clients) >= machineWebMaxClients {
+			reject = true
+		} else {
+			item.clients[conn] = struct{}{}
+			item.idleAt = time.Time{}
+			item.idleTimer.Stop()
+		}
+	case http.StateClosed:
+		delete(item.clients, conn)
+		if len(item.clients) == 0 {
+			item.idleAt = time.Now().Add(machineWebIdle)
+			item.idleTimer.Reset(machineWebIdle)
+		}
+	case http.StateHijacked:
+		// A live WebSocket remains counted until this portal is closed.
+	}
+	p.mu.Unlock()
+	if reject {
+		_ = conn.Close()
+	}
+}
+
+func (p *consolePortals) setWebPortalPath(nodeID, service, path string) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if item := p.items[nodeID+"\x00"+service]; item != nil {
+		item.path = path
+		return item.expires
+	}
+	return time.Time{}
+}
+
+func (p *consolePortals) machineWebPortals(nodeID string) []machineWebPortalView {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := []machineWebPortalView{}
+	prefix := nodeID + "\x00@web:"
+	for key, item := range p.items {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		host, rawPort, err := net.SplitHostPort(strings.TrimPrefix(key, prefix))
+		if err != nil {
+			continue
+		}
+		port, err := strconv.Atoi(rawPort)
+		if err != nil {
+			continue
+		}
+		out = append(out, machineWebPortalView{Host: host, Port: port, ProxyPort: item.port, Path: item.path, ExpiresAt: item.expires, IdleAt: item.idleAt, Clients: len(item.clients)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ProxyPort < out[j].ProxyPort })
+	return out
+}
+
+func (p *consolePortals) consoleAllowed(principal principal, service string) bool {
+	if strings.HasPrefix(service, "@web:") {
+		return p.api.machineWebAllowedPrincipal(principal)
+	}
+	if service == "@crest" {
+		return canManageProxy(principal.Role)
+	}
+	return canAddService(principal.Role)
 }
 
 func (a *apiServer) handleServiceConsole(w http.ResponseWriter, r *http.Request, nodeID, service string) {
@@ -98,8 +274,8 @@ func (a *apiServer) handleServiceConsole(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var result struct {
-		Spec   agent.ServiceSpec `json:"spec"`
-		Status agent.Status      `json:"status"`
+		Spec   spec.ServiceSpec    `json:"spec"`
+		Status proto.ServiceStatus `json:"status"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
 		writeErr(w, http.StatusBadGateway, err)
@@ -109,7 +285,7 @@ func (a *apiServer) handleServiceConsole(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("该服务没有原生 Web 控制台"))
 		return
 	}
-	if result.Status.State != agent.StateRunning {
+	if result.Status.State != proto.StateRunning {
 		writeErr(w, http.StatusConflict, fmt.Errorf("请先启动该服务"))
 		return
 	}
@@ -321,10 +497,7 @@ func (p *consolePortals) exchangeTicket(w http.ResponseWriter, r *http.Request, 
 	check.Header = r.Header.Clone()
 	check.Header.Set("Cookie", sessionCookieName+"="+access.session)
 	principal, valid := p.api.sessions.lookup(check, p.api.accounts)
-	allowed := canAddService(principal.Role)
-	if service == "@crest" {
-		allowed = canManageProxy(principal.Role)
-	}
+	allowed := p.consoleAllowed(principal, service)
 	if !valid || !allowed || !p.api.canViewNode(principal, nodeID) {
 		http.Error(w, "登录会话已失效或权限不足", http.StatusUnauthorized)
 		return
@@ -354,6 +527,17 @@ func (p *consolePortals) open(nodeID, service string) (int, error) {
 	if item := p.items[key]; item != nil {
 		return item.port, nil
 	}
+	if strings.HasPrefix(service, "@web:") {
+		webCount := 0
+		for name := range p.items {
+			if strings.Contains(name, "\x00@web:") {
+				webCount++
+			}
+		}
+		if webCount >= 8 {
+			return 0, fmt.Errorf("同时最多开启 8 条机器网页代理")
+		}
+	}
 	if len(p.items) >= 64 {
 		return 0, fmt.Errorf("原生控制台端口已用完")
 	}
@@ -378,18 +562,35 @@ func (p *consolePortals) open(nodeID, service string) (int, error) {
 	if listener == nil || port == 0 {
 		return 0, fmt.Errorf("无法监听控制台端口 %d–%d: %w", start, start+63, err)
 	}
+	var cert tls.Certificate
 	if p.api.cfg.TLSCertFile != "" {
-		if _, err := tls.LoadX509KeyPair(p.api.cfg.TLSCertFile, p.api.cfg.TLSKeyFile); err != nil {
+		cert, err = tls.LoadX509KeyPair(p.api.cfg.TLSCertFile, p.api.cfg.TLSKeyFile)
+		if err != nil {
 			_ = listener.Close()
 			return 0, fmt.Errorf("控制台 TLS 证书无效: %w", err)
 		}
 	}
-	proxy := p.proxy(nodeID, service)
+	proxy, transport := p.proxy(nodeID, service)
 	srv := &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
-	p.items[key] = &consolePortal{server: srv, listen: listener, port: port}
+	item := &consolePortal{server: srv, transport: transport, listen: listener, port: port}
+	if strings.HasPrefix(service, "@web:") {
+		item.clients = make(map[net.Conn]struct{})
+		item.expires = time.Now().Add(machineWebMax)
+		item.idleAt = time.Now().Add(machineWebIdle)
+		item.timer = time.AfterFunc(machineWebMax, func() { p.closePortal(key) })
+		item.idleTimer = time.AfterFunc(machineWebIdle, func() { p.closePortal(key) })
+		srv.ConnState = func(conn net.Conn, state http.ConnState) { p.webConnState(key, conn, state) }
+	}
+	p.items[key] = item
 	go func() {
 		var serveErr error
-		if p.api.cfg.TLSCertFile != "" {
+		if strings.HasPrefix(service, "@web:") {
+			var webListener net.Listener = listener
+			if p.api.cfg.TLSCertFile != "" {
+				webListener = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+			}
+			serveErr = srv.Serve(&portalTrackedListener{Listener: webListener, onClose: func(conn net.Conn) { p.webConnState(key, conn, http.StateClosed) }})
+		} else if p.api.cfg.TLSCertFile != "" {
 			serveErr = srv.ServeTLS(listener, p.api.cfg.TLSCertFile, p.api.cfg.TLSKeyFile)
 		} else {
 			serveErr = srv.Serve(listener)
@@ -401,16 +602,31 @@ func (p *consolePortals) open(nodeID, service string) (int, error) {
 	return port, nil
 }
 
-func (p *consolePortals) proxy(nodeID, service string) http.Handler {
+func (p *consolePortals) proxy(nodeID, service string) (http.Handler, *http.Transport) {
 	transport := &http.Transport{
-		DisableKeepAlives: true,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     20 * time.Second,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return newServiceConsoleConn(p.api.hub, nodeID, service)
+			conn, err := newServiceConsoleConn(p.api.hub, nodeID, service)
+			if err != nil {
+				return nil, err
+			}
+			if ctx.Err() != nil {
+				_ = conn.Close()
+				return nil, ctx.Err()
+			}
+			return conn, nil
 		},
 	}
 	target := &url.URL{Scheme: "http", Host: "agent.invalid"}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = transport
+	if strings.HasPrefix(service, "@web:") {
+		director := proxy.Director
+		upstream := strings.TrimPrefix(service, "@web:")
+		proxy.Director = func(req *http.Request) { director(req); req.Host = upstream }
+	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		log.Printf("中间件控制台 %s/%s 转发失败: %v", nodeID, service, err)
 		http.Error(w, "中间件控制台暂不可用", http.StatusBadGateway)
@@ -423,10 +639,7 @@ func (p *consolePortals) proxy(nodeID, service string) http.Handler {
 			return
 		}
 		principal, ok := p.consolePrincipal(r, nodeID, service)
-		allowed := canAddService(principal.Role)
-		if service == "@crest" {
-			allowed = canManageProxy(principal.Role)
-		}
+		allowed := p.consoleAllowed(principal, service)
 		if !ok || !allowed || !p.api.canViewNode(principal, nodeID) {
 			http.Error(w, "请先登录 JarPilot 并使用有权限的账号", http.StatusUnauthorized)
 			return
@@ -452,5 +665,5 @@ func (p *consolePortals) proxy(nodeID, service string) http.Handler {
 		r.Header.Del("X-Forwarded-Proto")
 		r.Header.Del("Forwarded")
 		proxy.ServeHTTP(w, r)
-	})
+	}), transport
 }

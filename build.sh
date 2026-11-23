@@ -12,8 +12,8 @@ if ! command -v "$GO" >/dev/null 2>&1; then
   fi
 fi
 
-VERSION=${VERSION:-0.62.0}
-LDFLAGS="-s -w -X jarpilot/internal/agent.Version=$VERSION"
+VERSION=${VERSION:-0.63.0}
+LDFLAGS="-s -w -X jarpilot/internal/version.Version=$VERSION"
 mkdir -p dist
 
 build() {

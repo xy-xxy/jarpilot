@@ -1,7 +1,7 @@
 // Run with node scripts/test-web-file-tree-ui.js; optional BROWSER_BIN selects Chromium.
 const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 const { spawn } = require('child_process');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(file => fs.existsSync(file));
 if (!browser) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
@@ -113,6 +113,10 @@ const run = `<script>
   let request = treeTest.posts[treeTest.posts.length - 1];
   assert(request.url === '/api/nodes/n1/services/app/files/read' && request.body.path === "assets/quote'file.js" && request.body.scope === 'web:0', 'edit changed node, scope, or quoted relative path');
   assert(editPath === "assets/quote'file.js" && el('cfgEd'), 'nested file editor did not open');
+  const editorInput=el('cfgEd_t'),editorHighlight=el('cfgEd_h');
+  editorInput.value=Array.from({length:80},(_,i)=>i===0?'key: '+ 'x'.repeat(350):'line: value').join('\\n');
+  editorInput.dispatchEvent(new Event('input'));editorInput.scrollLeft=220;editorInput.scrollTop=140;editorInput.dispatchEvent(new Event('scroll'));await sleep(0);
+  assert(editorInput.scrollWidth>editorInput.clientWidth&&editorInput.scrollHeight>editorInput.clientHeight&&editorHighlight.clientWidth===editorInput.clientWidth&&editorHighlight.clientHeight===editorInput.clientHeight&&editorHighlight.scrollLeft===editorInput.scrollLeft&&editorHighlight.scrollTop===editorInput.scrollTop,'editor highlight and caret viewport diverged after scrollbars appeared');
   [...el('updBody').querySelectorAll('button')].find(button => button.textContent === '返回').click();
   await click('assets/nested/app.js', 'delete');
   request = treeTest.posts[treeTest.posts.length - 1];

@@ -2,7 +2,7 @@
 // JARPILOT_DB_UI_PREVIEW optionally exports a mock-backed visual preview HTML.
 const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 const { spawn } = require('child_process');
-const html = fs.readFileSync(path.join(__dirname, '../internal/server/web/index.html'), 'utf8');
+const html = require('./lib/ui-page').indexHtml();
 for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script);
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => fs.existsSync(p));
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
@@ -59,7 +59,7 @@ const applyWrite=request=>{
 window.confirm=text=>{dbTest.prompts.push(text);return dbTest.confirm;};
 window.fetch=async(url,options={})=>{
   const request={url,method:options.method||'GET',body:options.body?JSON.parse(options.body):undefined};dbTest.calls.push(request);
-  if(url==='/api/me')return response({role:'admin'});
+  if(url==='/api/me')return response({role:'admin',username:'admin'});
   if(url==='/api/nodes')return response(dbTest.nodes);
   if(url==='/api/node-groups')return response({groups:[]});
   if(url==='/api/server/info')return response({version:'0.21.0',sysinfo:{},upgrade:{supported:false}});
@@ -78,6 +78,14 @@ window.fetch=async(url,options={})=>{
     if(dbTest.failConfig)return response({error:'config disk full'},400);
     const b=request.body,at=dbTest.conns[node].findIndex(c=>c.name===b.name);
     if(at>=0)dbTest.conns[node][at]={...b,revision:'changed-'+(++dbTest.serial)};else dbTest.conns[node].push({...b,revision:'created-'+(++dbTest.serial)});
+    return response({result:'ok'});
+  }
+  if(action==='rename'&&request.method==='POST'){
+    if(dbTest.failConfig)return response({error:'config disk full'},400);
+    const at=dbTest.conns[node].findIndex(c=>c.name===name);
+    if(at<0||dbTest.conns[node][at].revision!==request.body.revision)return response({error:'connection revision changed'},409);
+    if(dbTest.conns[node].some(c=>c.name===request.body.name))return response({error:'duplicate name'},409);
+    dbTest.conns[node][at]={...request.body,revision:'renamed-'+(++dbTest.serial)};
     return response({result:'ok'});
   }
   if(request.method==='DELETE'){dbTest.conns[node]=dbTest.conns[node].filter(c=>c.name!==name);return response({result:'ok'});}
@@ -142,6 +150,10 @@ const run = String.raw`<script>
   assert(writes().at(-1).body.revision==='sql-v1','connection edit omitted expected revision');closeDBEditor();
   el('dbAddConnectionBtn').click();change('db_name','new-connection');change('db_host','new-host');await saveDB();await sleep(0);
   assert(writes().find(call=>call.body&&call.body.name==='new-connection').body.create_only===true,'new connection may overwrite an existing name');
+  editDB('new-connection');assert(!el('db_name').readOnly,'connection name cannot be edited');
+  change('db_name','renamed-connection');await saveDB();await sleep(0);
+  assert(dbTest.conns.n1.some(c=>c.name==='renamed-connection')&&!dbTest.conns.n1.some(c=>c.name==='new-connection'),'rename left duplicate or lost connection');
+  assert(writes().some(call=>call.url.endsWith('/db/new-connection/rename')&&call.body.name==='renamed-connection'&&call.body.revision),'rename omitted original name or revision');
 
   stage('sql');await open('n1',sqlName);
   assert(el('dbTablesNote').textContent.includes('1000')&&el('dbDataTable').textContent.includes('9007199254740993')&&el('dbDataTable').textContent.includes('NULL'),'SQL table metadata/large integer/NULL missing');
@@ -198,6 +210,10 @@ const run = String.raw`<script>
   await open('n1',sqlName);el('dbConsoleTab').click();change('dbQ','SELECT 1\nFROM dual');let prompts=dbTest.prompts.length;
   el('dbQ').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));await sleep(0);
   assert(dbTest.prompts.length===prompts&&el('dbResult').textContent.includes('耗时'),'ordinary SELECT prompted or omitted timing');
+  assert(readCommandHistory('sql',sqlHistoryScope(dbContext))[0]==='SELECT 1\nFROM dual'&&el('dbQueryHistoryList').textContent.includes('SELECT 1'),'executed SQL was not retained');
+  assert(!localStorage.getItem(commandHistoryKey('sql',sqlHistoryScope(dbContext))).includes('9007199254740993'),'SQL result was saved with command history');
+  change('dbQ','');restoreSQLHistory(0);assert(el('dbQ').value==='SELECT 1\nFROM dual','SQL history did not restore statement');
+  assert(dbQueryNeedsConfirmation('mysql',"SELECT 1 INTO OUTFILE '/tmp/a'")&&dbQueryNeedsConfirmation('mysql','SELECT value INTO @target FROM items')&&dbQueryNeedsConfirmation('mysql','EXPLAIN ANALYZE UPDATE users SET active=1')&&!dbQueryNeedsConfirmation('mysql','SELECT 1'),'non-query SQL confirmation classification is wrong');
   assert(dbTest.calls.filter(call=>call.url.endsWith('/query')).at(-1).body.expected==='sql-v1','raw SQL omitted connection revision');
   [...el('dbResult').querySelectorAll('button')].find(b=>b.textContent.includes('复制')).click();await sleep(0);
   assert(dbTest.clipboard.at(-1).includes("' =")||dbTest.clipboard.at(-1).includes("' \t=CMD()"),'CSV copy did not neutralize whitespace-prefixed formula');
@@ -206,6 +222,8 @@ const run = String.raw`<script>
   dbTest.holdNextRows=true;const readBeforeCommand=dbReloadSQLRows();await sleep(0);const oldCommandRead=dbTest.rows.shift();
   change('dbQ','UPDATE items SET name=\'updated\' WHERE id=1');prompts=dbTest.prompts.length;el('dbQueryRun').click();await sleep(0);
   assert(dbTest.prompts.length===prompts+1&&el('dbResult').textContent.includes('影响 1 行'),'raw write lacked confirmation/affected count');
+  assert(el('dbResult').querySelector('.output-copy'),'text SQL result has no copy icon');el('dbResult').querySelector('.output-copy').click();await sleep(0);
+  assert(dbTest.clipboard.at(-1)===el('dbResult').querySelector('[data-copy-source]').textContent,'SQL text output copy changed content');
   assert(dbSplitSQL("UPDATE items SET name='a;b'; /* note; */ SELECT name FROM items;").length===2,'SQL splitter broke quoted or commented semicolons');
   assert(dbSplitSQL('UPDATE items SET name=1; --comment;\nSELECT name FROM items;').length===2,'SQL splitter broke line comments');
   change('dbQ',"UPDATE items SET name='a;b'; SELECT name FROM items;");prompts=dbTest.prompts.length;el('dbQueryRun').click();await sleep(0);
@@ -215,6 +233,16 @@ const run = String.raw`<script>
   assert(el('dbResult').textContent.includes('已回滚'),'failed SQL transaction did not show rollback');
   oldCommandRead.resolve(response(oldCommandRead.data));await readBeforeCommand;
   assert(!el('dbDataTable').querySelector('button')&&el('dbDataTable').textContent.includes('刷新'),'raw write allowed an earlier GET to revive old row tokens');
+  dbTest.holdQuery=true;
+  change('dbQ','SELECT parallel_first');el('dbQueryRun').click();await sleep(0);
+  change('dbQ','SELECT parallel_second');el('dbQueryRun').click();await sleep(0);
+  assert(dbTest.queries.length===2&&!el('dbQueryRun').disabled&&el('dbReadActive').textContent.includes('2/64'),'read-only SQL was serialized in the browser');
+  const parallelFirst=dbTest.queries.shift(),parallelSecond=dbTest.queries.shift();
+  change('dbQ','UPDATE items SET name=2');const beforeBlocked=dbTest.calls.filter(call=>call.url.endsWith('/query')).length;el('dbQueryRun').click();await sleep(0);
+  assert(dbTest.calls.filter(call=>call.url.endsWith('/query')).length===beforeBlocked,'write ran while parallel reads were active');
+  parallelSecond.resolve(response({columns:['value'],rows:[['second']]}));parallelFirst.resolve(response({columns:['value'],rows:[['first']]}));await sleep(0);
+  assert(el('dbResult').textContent.includes('first')&&el('dbResult').textContent.includes('second')&&el('dbReadActive').textContent.includes('0/64'),'parallel SQL results were lost');
+  dbTest.holdQuery=false;
   dbTest.holdQuery=true;change('dbQ','SELECT delayed');el('dbQueryRun').click();await sleep(0);const query=dbTest.queries.shift();
   await open('n2',sqlName);assert(!el('dbResult').textContent.includes('delayed'),'new connection inherited old query');
   dbTest.holdQuery=false;query.resolve(response({columns:['stale'],rows:[['WRONG NODE']]}));await sleep(0);
@@ -304,6 +332,7 @@ const run = String.raw`<script>
   // Viewer reads only dedicated GET data and never raw query/ping/write POSTs.
   stage('viewer');
   myRole='viewer';const beforeViewer=dbTest.calls.length;await open('n1',sqlName);
+  assert(el('dbConnectionRows').textContent.includes('连通')&&[...document.querySelectorAll('[data-db-action="ping"]')].length>0,'database viewer cannot query connection status');
   assert(el('dbDataTable')&&!el('dbConsoleTab')&&!el('dbQ')&&!el('dbDataTable').querySelector('button'),'viewer has raw/write controls');
   await runDBQuery();await pingDB(sqlName);await dbDeleteSQLRow(0);dbOpenRowEditor(-1);
   assert(dbTest.calls.slice(beforeViewer).every(call=>call.method==='GET'),'viewer dispatched forbidden POST');

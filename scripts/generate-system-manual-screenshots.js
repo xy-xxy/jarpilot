@@ -3,7 +3,7 @@
 const fs=require('fs'),os=require('os'),path=require('path');
 const {spawnSync}=require('child_process');
 const root=path.join(__dirname,'..');
-const html=fs.readFileSync(path.join(root,'internal/server/web/index.html'),'utf8');
+const html=require('./lib/ui-page').indexHtml();
 const browser=process.env.BROWSER_BIN||['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome','/usr/bin/chromium'].find(fs.existsSync);
 if(!browser)throw new Error('Chrome or Chromium required');
 const output=path.join(root,'docs/images/manual');fs.mkdirSync(output,{recursive:true});

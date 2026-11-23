@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jarpilot/internal/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,6 @@ import (
 	"time"
 
 	"github.com/kardianos/service"
-	"jarpilot/internal/agent"
 )
 
 var errUpgradeBusy = errors.New("控制端正在升级，请等待当前任务完成")
@@ -61,7 +61,7 @@ type UpgradeProbe struct {
 }
 
 func CurrentUpgradeProbe() UpgradeProbe {
-	return UpgradeProbe{Product: "jarpilot-server", Version: agent.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Protocol: 1}
+	return UpgradeProbe{Product: "jarpilot-server", Version: version.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Protocol: 1}
 }
 
 type UpgradeInfo struct {
@@ -182,7 +182,7 @@ func (u *ServerUpdater) prepare(src, wantSHA string, size int64, requester ...st
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
 	}
-	p := &UpgradePlan{ID: id, State: "preparing", Message: "文件已验证，准备重启控制端", PreviousVersion: agent.Version,
+	p := &UpgradePlan{ID: id, State: "preparing", Message: "文件已验证，准备重启控制端", PreviousVersion: version.Version,
 		Target: u.exe, Staged: u.exe + ".new-" + id + suffix, Backup: u.exe + ".old-" + id,
 		Helper: u.exe + ".upgrade-helper-" + id + suffix, DataDir: u.dataDir, WorkDir: workDir, Mode: u.mode, ParentPID: os.Getpid(), SHA256: wantSHA}
 	if len(requester) > 0 {
@@ -247,7 +247,7 @@ func (u *ServerUpdater) MarkReady() error {
 	if (p.State != "restarting" && p.State != "rolling_back") || p.Target != u.exe || p.RunID == "" {
 		return nil
 	}
-	data, err := json.Marshal(upgradeReady{RunID: p.RunID, Version: agent.Version, PID: os.Getpid()})
+	data, err := json.Marshal(upgradeReady{RunID: p.RunID, Version: version.Version, PID: os.Getpid()})
 	if err != nil {
 		return err
 	}

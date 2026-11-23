@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -352,5 +353,37 @@ func TestNginxSetSuccessPublishesPersistedConfiguration(t *testing.T) {
 	}
 	if c.nginxCfg().ConfDir != root || persisted.Nginx == nil || persisted.Nginx.ConfDir != root {
 		t.Fatal("successful proxy configuration was not normalized and persisted")
+	}
+}
+
+func TestNginxExecutablePathRejectsDirectory(t *testing.T) {
+	root := t.TempDir()
+	c := testConnector(t, nil)
+	if _, err := c.NginxSet(NginxConfig{Type: "nginx", Bin: root, Prefix: root, ConfDir: root}); err == nil || !strings.Contains(err.Error(), "是目录") {
+		t.Fatalf("saved a directory as nginx executable: %v", err)
+	}
+	if c.nginxCfg() != nil {
+		t.Fatal("invalid nginx path changed configuration")
+	}
+	c.cfg.Nginx = &NginxConfig{Type: "nginx", Bin: root, Prefix: root, ConfDir: root}
+	info, err := c.NginxGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info["bin_ok"] != false {
+		t.Fatalf("directory was reported executable: %+v", info)
+	}
+	if _, err := c.NginxExec(proto.NginxExecPayload{Op: "test"}); err == nil || !strings.Contains(err.Error(), "是目录") {
+		t.Fatalf("executed a directory or hid the path error: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		file := filepath.Join(root, "nginx")
+		if err := os.WriteFile(file, []byte("binary"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c.cfg.Nginx.Bin = file
+		if _, err := c.NginxExec(proto.NginxExecPayload{Op: "test"}); err == nil || !strings.Contains(err.Error(), "没有执行权限") {
+			t.Fatalf("non-executable file was accepted: %v", err)
+		}
 	}
 }

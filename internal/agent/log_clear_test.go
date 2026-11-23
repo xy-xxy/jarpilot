@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"jarpilot/internal/logfile"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,7 +43,7 @@ func TestTruncateLogPreservesOpenAppendDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := TruncateLogFile(dir, "app.log"); err != nil {
+	if err := logfile.Truncate(dir, "app.log"); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(path)
@@ -56,7 +57,7 @@ func TestTruncateLogPreservesOpenAppendDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertLogClearContent(t, path, "after\n")
-	if err := TruncateLogFile(dir, "missing/log.log"); err != nil {
+	if err := logfile.Truncate(dir, "missing/log.log"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "missing")); !os.IsNotExist(err) {
@@ -118,7 +119,7 @@ func TestClearLogRejectsSymlinksAndDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"outside.log", "linked.log", "escape/secret.log", "directory.log"} {
-		if err := TruncateLogFile(dir, name); err == nil {
+		if err := logfile.Truncate(dir, name); err == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}
@@ -135,11 +136,11 @@ func TestClearLogRejectsHardLinkedConfigWithoutRestrictingReads(t *testing.T) {
 	if err := os.Link(config, filepath.Join(dir, "alias.log")); err != nil {
 		t.Skipf("hard links unavailable: %v", err)
 	}
-	path, err := ResolveLogFile(dir, "alias.log")
+	path, err := logfile.Resolve(dir, "alias.log")
 	if err != nil {
 		t.Fatalf("hard-link restriction affected reads: %v", err)
 	}
-	if lines, err := ReadLastLines(path, 10); err != nil || len(lines) != 1 || lines[0] != "configuration" {
+	if lines, err := logfile.ReadLastLines(path, 10); err != nil || len(lines) != 1 || lines[0] != "configuration" {
 		t.Fatalf("hard-linked log read failed: %v %v", lines, err)
 	}
 	if err := c.ClearLogs(spec.Name, proto.LogsPayload{File: "alias.log"}); err == nil {

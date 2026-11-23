@@ -12,12 +12,11 @@ const FileChunkSize = 256 << 10
 const MaxFileSize int64 = 2 << 30
 const AgentUpgradeChunkSize int64 = 32 << 10
 
-// AgentUpgradeTimeout allows roughly 8 KiB/s plus setup time, bounded so a
-// disconnected peer is eventually reported. Per-chunk idle timeouts still
-// detect stalled transfers much earlier.
+// AgentUpgradeTimeout allows roughly 8 KiB/s plus setup time. Large uploads
+// may take hours on a weak link; per-chunk idle deadlines detect stalls sooner.
 func AgentUpgradeTimeout(size int64) time.Duration {
 	const minimum = 10 * time.Minute
-	const maximum = 2 * time.Hour
+	const maximum = 12 * time.Hour
 	if size <= 0 {
 		return minimum
 	}
@@ -32,10 +31,22 @@ func AgentUpgradeTimeout(size int64) time.Duration {
 	return limit
 }
 
+// FileTransferTimeout is shared by all uploads. Small files get enough time
+// for repeated short network interruptions, while large files scale by size.
+func FileTransferTimeout(size int64) time.Duration {
+	const minimum = 30 * time.Minute
+	if timeout := AgentUpgradeTimeout(size); timeout > minimum {
+		return timeout
+	}
+	return minimum
+}
+
 type FileChunkRequest struct {
-	TransferID string `json:"transfer_id"`
-	FileID     string `json:"file_id"`
-	Offset     int64  `json:"offset"`
+	TransferID       string `json:"transfer_id"`
+	FileID           string `json:"file_id"`
+	Offset           int64  `json:"offset"`
+	Concurrency      int    `json:"concurrency,omitempty"`
+	ConcurrencyEpoch uint64 `json:"concurrency_epoch,omitempty"`
 }
 
 type FileChunk struct {

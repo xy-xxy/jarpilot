@@ -3,8 +3,10 @@ package server
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"sort"
 	"strings"
@@ -14,10 +16,10 @@ import (
 
 const (
 	databaseProxyIdle            = 10 * time.Minute
-	databaseProxyLifetime        = 30 * time.Minute
-	databaseProxyMaxClients      = 16
+	databaseProxyLifetime        = 2 * time.Hour
+	databaseProxyMaxClients      = 64
 	databaseProxyMaxSessions     = 16
-	databaseProxyMaxTotalClients = 48
+	databaseProxyMaxTotalClients = 192
 )
 
 type databaseProxyView struct {
@@ -258,12 +260,13 @@ func (m *databaseProxyManager) forward(s *databaseProxySession, client net.Conn)
 	defer func() { _ = client.Close(); m.mu.Lock(); delete(s.clients, client); m.activeClients--; m.mu.Unlock() }()
 	remote, err := newDatabaseProxyConn(m.hub, s.view.NodeID, s.view.Connection)
 	if err != nil {
+		log.Printf("数据库代理 %s/%s 建立 Agent 连接失败: %v", s.view.NodeID, s.view.Connection, err)
 		return
 	}
 	defer remote.Close()
 	var once sync.Once
 	copyBytes := func(dst io.Writer, src io.Reader) {
-		buf := make([]byte, 32*1024)
+		buf := make([]byte, 64*1024)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
@@ -272,10 +275,16 @@ func (m *databaseProxyManager) forward(s *databaseProxySession, client net.Conn)
 					m.touch(s)
 				}
 				if werr != nil || written != n {
+					if werr != nil && !errors.Is(werr, net.ErrClosed) && !errors.Is(werr, io.EOF) {
+						log.Printf("数据库代理 %s/%s 转发写入中断: %v", s.view.NodeID, s.view.Connection, werr)
+					}
 					break
 				}
 			}
 			if err != nil {
+				if !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
+					log.Printf("数据库代理 %s/%s 转发读取中断: %v", s.view.NodeID, s.view.Connection, err)
+				}
 				break
 			}
 		}

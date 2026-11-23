@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jarpilot/internal/sysinfo"
+	"jarpilot/internal/version"
 	"log"
 	"mime/multipart"
 	"net/http"
@@ -21,13 +23,12 @@ import (
 	"sync"
 	"time"
 
-	"jarpilot/internal/agent"
 	"jarpilot/internal/proto"
 )
 
 const (
-	maxUploadSize    = 2 << 30 // 2GB
-	updateJarTimeout = 10 * time.Minute
+	maxUploadSize    = 2 << 30          // 2GB
+	updateJarTimeout = 10 * time.Minute // non-upload web backup operations
 )
 
 //go:embed web/index.html
@@ -41,6 +42,13 @@ var naclFS embed.FS
 
 //go:embed web/app-crypto.js
 var appCryptoClientFS embed.FS
+
+// Console application scripts, referenced in order by web/index.html.
+//
+//go:embed web/app/*.js
+var appScriptFS embed.FS
+
+var appScriptNameRe = regexp.MustCompile(`^[a-z][a-z-]*\.js$`)
 
 type apiServer struct {
 	hub         *Hub
@@ -59,6 +67,11 @@ type apiServer struct {
 	consoles    *consolePortals
 	dbProxy     *databaseProxyManager
 	cryptoState appCryptoState
+	uploadMu    sync.Mutex
+	uploads     map[string]*stagedUpload
+	events      *eventStore
+	metrics     *metricsStore
+	releases    *releaseStore
 }
 
 func NewHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, updaters ...*ServerUpdater) http.Handler {
@@ -70,12 +83,16 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 		audit: NewAuditor(paths.AuditLog()), dialer: dialer, loginLimit: newAuthLimiter(), accounts: accounts, sessions: newSessionStore(), operations: newOperationTracker()}
 	a.consoles = newConsolePortals(a)
 	a.dbProxy = newDatabaseProxyManager(hub)
+	a.events = newEventStore(filepath.Join(paths.Base, "events.json"))
+	a.metrics = newMetricsStore(filepath.Join(paths.Base, "metrics"))
+	a.releases = newReleaseStore(filepath.Join(paths.Base, "releases.json"))
 	if len(updaters) > 0 {
 		a.updater = updaters[0]
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/assets/nacl-fast.min.js", a.handleNaclScript)
 	mux.HandleFunc("/assets/app-crypto.js", a.handleAppCryptoClientScript)
+	mux.HandleFunc("/assets/app/", a.handleAppScript)
 	mux.HandleFunc("/api/crypto/key", a.handleAppCryptoKey)
 	mux.HandleFunc("/ws/agent", hub.HandleAgentWS)
 	mux.HandleFunc("/api/files/", a.handleFileDownload)
@@ -92,6 +109,7 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/audit/clear", a.auth(a.handleAuditClear))
 	mux.HandleFunc("/api/operations", a.auth(a.handleOperations))
 	mux.HandleFunc("/api/operations/mine", a.auth(a.handleOwnOperations))
+	mux.HandleFunc("/api/operations/mine/cancel", a.auth(a.handleOwnOperationCancel))
 	mux.HandleFunc("/api/operations/", a.auth(a.handleOperationCancel))
 	mux.HandleFunc("/api/agents/upgrade", a.auth(a.handleAgentsUpgrade))
 	mux.HandleFunc("/api/dial", a.auth(a.handleDial))
@@ -105,6 +123,12 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/server/logs/clear", a.auth(a.handleServerLogsClear))
 	mux.HandleFunc("/api/server/upgrade", a.auth(a.handleServerUpgrade))
 	mux.HandleFunc("/api/server/upgrade/status", a.auth(a.handleServerUpgradeStatus))
+	mux.HandleFunc("/api/events", a.auth(a.handleEvents))
+	mux.HandleFunc("/api/events/ack", a.auth(a.handleEvents))
+	mux.HandleFunc("/api/releases", a.auth(a.handleReleases))
+	mux.HandleFunc("/api/releases/", a.auth(a.handleReleases))
+	mux.HandleFunc("/api/server/backup", a.auth(a.handleServerBackup))
+	mux.HandleFunc("/api/server/restore", a.auth(a.handleServerBackup))
 	mux.HandleFunc("/api/nodes", a.auth(a.handleNodes))
 	mux.HandleFunc("/api/node-groups", a.auth(a.handleNodeGroups))
 	mux.HandleFunc("/api/node-groups/", a.auth(a.handleNodeGroups))
@@ -145,7 +169,12 @@ func (a *apiServer) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.operations != nil && r.Method == http.MethodGet {
-		w = &transferResponseWriter{ResponseWriter: w, report: func(bytes int64) { a.operations.fileProgress(id, bytes) }}
+		// A resumed Agent download continues from its Range offset.
+		var start int64
+		if value := strings.TrimPrefix(r.Header.Get("Range"), "bytes="); strings.HasSuffix(value, "-") {
+			start, _ = strconv.ParseInt(strings.TrimSuffix(value, "-"), 10, 64)
+		}
+		w = &transferResponseWriter{ResponseWriter: w, bytes: start, report: func(bytes int64) { _ = a.operations.fileProgress(id, bytes) }}
 	}
 	http.ServeFile(w, r, filepath.Join(a.paths.UploadsDir(), id))
 }
@@ -296,7 +325,16 @@ func (a *apiServer) handleAgentsUpgrade(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size}
+	format := agentUpgradeFormat(fields["filename"])
+	if format != "" {
+		for _, target := range targets {
+			if !a.supportsCompressedAgentUpgrade(target) {
+				writeErr(w, http.StatusConflict, fmt.Errorf("节点 %s 的 Agent 尚不支持压缩包升级，请先上传原始二进制", target))
+				return
+			}
+		}
+	}
+	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size, Format: format}
 	results := make([]map[string]any, 0, len(targets))
 	blocked := make(map[string]bool)
 	for i, nid := range targets {
@@ -314,21 +352,40 @@ func (a *apiServer) handleAgentsUpgrade(w http.ResponseWriter, r *http.Request) 
 			if err := a.requirePreservingAgent(nid); err != nil {
 				entry["ok"], entry["error"] = false, err.Error()
 			} else {
-				previous := a.agentUpgradeConnection(nid)
-				data, err := a.callFile(nid, proto.ActionAgentUpdate, "", payload, proto.AgentUpgradeTimeout(size)+2*time.Minute)
-				if err != nil {
-					entry["ok"], entry["error"] = false, err.Error()
+				release, reserveErr := a.hub.reserveNodeUpgrade(nid)
+				if reserveErr != nil {
+					entry["ok"], entry["error"] = false, reserveErr.Error()
 				} else {
-					entry["ok"] = true
-					var d map[string]any
-					if json.Unmarshal(data, &d) == nil {
-						entry["new_version"] = d["new_version"]
-					}
-					if via[nid] != "" {
+					previous := a.agentUpgradeConnection(nid)
+					data, err := a.callFile(nid, proto.ActionAgentUpdate, "", payload, proto.FileTransferTimeout(size)+10*time.Minute)
+					if err != nil {
+						entry["ok"], entry["error"] = false, err.Error()
+						release()
+					} else {
+						entry["ok"] = true
+						var d map[string]any
+						if json.Unmarshal(data, &d) == nil {
+							entry["new_version"] = d["new_version"]
+						}
 						version, _ := entry["new_version"].(string)
-						a.operationPhase(r, "等待下级 Agent 重新上线："+a.hub.NodeLabel(nid), i, len(targets))
-						if err := a.waitAgentUpgradeReconnect(nid, previous, version, func() bool { return a.operationCancelled(r) }); err != nil {
-							entry["ok"], entry["error"] = false, err.Error()
+						if version != "" {
+							a.hub.expectUpgradedAgent(nid, version, previous)
+						}
+						if via[nid] != "" {
+							a.operationPhase(r, "等待下级 Agent 重新上线："+a.hub.NodeLabel(nid), i, len(targets))
+							if err := a.waitAgentUpgradeReconnect(nid, previous, version, func() bool { return a.operationCancelled(r) }); err != nil {
+								entry["ok"], entry["error"] = false, err.Error()
+							}
+							release()
+						} else if version != "" {
+							go func(node, version string, old *agentConn, done func()) {
+								defer done()
+								if err := a.waitAgentUpgradeReconnect(node, old, version, func() bool { return false }); err != nil {
+									log.Printf("等待 Agent %s 升级后重连失败: %v", node, err)
+								}
+							}(nid, version, previous, release)
+						} else {
+							release()
 						}
 					}
 				}
@@ -351,18 +408,49 @@ func (a *apiServer) handleAgentUpdate(w http.ResponseWriter, r *http.Request, no
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	id, sha, size, _, err := a.receiveUpload(w, r, ".bin")
+	release, err := a.hub.reserveNodeUpgrade(nodeID)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	previous := a.agentUpgradeConnection(nodeID)
+	id, sha, size, fields, err := a.receiveUpload(w, r, ".bin")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	// agent 会在回复后才重启，此时已完成下载，暂存可删
 	defer os.Remove(filepath.Join(a.paths.UploadsDir(), id))
-	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size}
-	data, err := a.callFile(nodeID, proto.ActionAgentUpdate, "", payload, proto.AgentUpgradeTimeout(size)+2*time.Minute)
+	format := agentUpgradeFormat(fields["filename"])
+	if format != "" && !a.supportsCompressedAgentUpgrade(nodeID) {
+		writeErr(w, http.StatusConflict, fmt.Errorf("该 Agent 尚不支持压缩包升级，请先上传原始二进制"))
+		return
+	}
+	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size, Format: format}
+	data, err := a.callFile(nodeID, proto.ActionAgentUpdate, "", payload, proto.FileTransferTimeout(size)+10*time.Minute)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
+	}
+	var result struct {
+		NewVersion string `json:"new_version"`
+	}
+	_ = json.Unmarshal(data, &result)
+	if result.NewVersion != "" {
+		a.hub.expectUpgradedAgent(nodeID, result.NewVersion, previous)
+		done := release
+		release = nil
+		go func() {
+			defer done()
+			if err := a.waitAgentUpgradeReconnect(nodeID, previous, result.NewVersion, func() bool { return false }); err != nil {
+				log.Printf("等待 Agent %s 升级后重连失败: %v", nodeID, err)
+			}
+		}()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(data)
@@ -416,7 +504,28 @@ func (a *apiServer) handleJdks(w http.ResponseWriter, r *http.Request, parts []s
 			return
 		}
 		payload := proto.JdkInstallPayload{FileID: id, SHA256: sha, Size: size, Name: name, Format: format}
-		data, err := a.callFile(nodeID, proto.ActionJdkInstall, "", payload, 15*time.Minute)
+		data, err := a.callFile(nodeID, proto.ActionJdkInstall, "", payload, proto.FileTransferTimeout(size)+15*time.Minute)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+	case len(parts) == 3 && parts[2] == "register" && r.Method == http.MethodPost:
+		var payload proto.JdkRegisterPayload
+		if err := decodeDBJSON(r, &payload); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		data, err := a.hub.Call(nodeID, proto.ActionJdkRegister, "", payload)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+	case len(parts) == 4 && parts[3] == "registration" && r.Method == http.MethodDelete:
+		data, err := a.hub.Call(nodeID, proto.ActionJdkUnregister, "", proto.JdkNamePayload{Name: parts[2]})
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
@@ -456,7 +565,7 @@ func (a *apiServer) handleJdks(w http.ResponseWriter, r *http.Request, parts []s
 			return
 		}
 		p := proto.JdkCertImportPayload{FileID: id, SHA256: sha, Size: size, Name: parts[2], Alias: strings.TrimSpace(fields["alias"]), StorePassword: fields["store_password"]}
-		data, err := a.callFile(nodeID, proto.ActionJdkCertImport, "", p, time.Minute)
+		data, err := a.callFile(nodeID, proto.ActionJdkCertImport, "", p, proto.FileTransferTimeout(size)+5*time.Minute)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
@@ -487,7 +596,7 @@ func (a *apiServer) handleNginxUpload(w http.ResponseWriter, r *http.Request, no
 		return
 	}
 	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size, Path: path, Dest: fields["dest"], Extract: extract}
-	data, err := a.callFile(nodeID, proto.ActionNginxPutFile, "", payload, 10*time.Minute)
+	data, err := a.callFile(nodeID, proto.ActionNginxPutFile, "", payload, proto.FileTransferTimeout(size)+10*time.Minute)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
@@ -499,6 +608,20 @@ func (a *apiServer) handleNginxUpload(w http.ResponseWriter, r *http.Request, no
 // receiveUpload 流式接收 multipart 上传，暂存到 uploads/ 并返回 id、sha256、大小
 // 及 file 之前出现的表单字段；调用方负责删除暂存文件
 func (a *apiServer) receiveUpload(w http.ResponseWriter, r *http.Request, ext string) (id, sha string, size int64, fields map[string]string, err error) {
+	if stagedID := r.Header.Get("X-JarPilot-Staged-Upload"); stagedID != "" {
+		id, sha, size, fields, err = a.takeStagedUpload(r, stagedID, ext)
+		if err != nil {
+			return "", "", 0, nil, err
+		}
+		if a.operations != nil && !a.operations.completeUpload(r, "文件已接收，正在执行") {
+			_ = os.Remove(filepath.Join(a.paths.UploadsDir(), id))
+			return "", "", 0, nil, errOperationCancelled
+		}
+		if a.operations != nil {
+			a.operations.registerFile(r, id)
+		}
+		return id, sha, size, fields, nil
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
 	mr, err := r.MultipartReader()
 	if err != nil {
@@ -584,11 +707,12 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 	}
 
 	payload := proto.UpdateJarPayload{
-		FileID:  id,
-		SHA256:  sha,
-		Size:    size,
-		Restart: r.URL.Query().Get("restart") == "1",
-		Note:    note,
+		FileID:         id,
+		SHA256:         sha,
+		Size:           size,
+		Restart:        r.URL.Query().Get("restart") == "1",
+		SkipHealthWait: r.URL.Query().Get("verify") != "1",
+		Note:           note,
 	}
 
 	// 批量分发：targets 为逗号分隔的额外节点 id（各节点上的同名服务），暂存文件复用一次上传
@@ -627,12 +751,12 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 		a.operationPhase(r, "正在部署 JAR："+a.hub.NodeLabel(nid), i, len(targets))
 		entry := map[string]any{"node": nid, "node_name": a.hub.NodeLabel(nid)}
 		if failed {
-			entry["ok"], entry["skipped"], entry["error"] = false, true, "前一台机器发布或验收失败，已停止后续批量部署"
+			entry["ok"], entry["skipped"], entry["error"] = false, true, "前一台机器发布失败，已停止后续批量部署"
 			results = append(results, entry)
 			a.operationPhase(r, "已跳过 JAR："+a.hub.NodeLabel(nid), i+1, len(targets))
 			continue
 		}
-		data, err := a.callFile(nid, proto.ActionUpdateJar, svcName, payload, proto.AgentUpgradeTimeout(size)+15*time.Minute)
+		data, err := a.callFile(nid, proto.ActionUpdateJar, svcName, payload, proto.FileTransferTimeout(size)+15*time.Minute)
 		if err != nil {
 			entry["ok"] = false
 			entry["error"] = err.Error()
@@ -643,6 +767,7 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 			if json.Unmarshal(data, &d) == nil {
 				entry["backup"] = d["backup"]
 				entry["restarted"] = d["restarted"]
+				entry["restart_requested"] = d["restart_requested"]
 				entry["verified"] = d["verified"]
 			}
 			a.hub.RefreshServices(nid)
@@ -650,7 +775,20 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 		results = append(results, entry)
 		a.operationPhase(r, "已处理 JAR："+a.hub.NodeLabel(nid), i+1, len(targets))
 	}
+	a.recordRelease(r, svcName, fields["filename"], sha, note, size, results)
 	writeJSON(w, http.StatusOK, map[string]any{"results": results, "cancelled": a.operationCancelled(r)})
+}
+
+// startBackground enables monitoring: alert events from hub changes and the
+// per-minute resource sampler. Only the running server calls it.
+func (a *apiServer) startBackground(stop <-chan struct{}) {
+	a.events.online = a.hub.NodeOnline
+	a.hub.setObserver(a.events)
+	go a.runSampler(stop)
+	go func() {
+		<-stop
+		_ = a.events.flush()
+	}()
 }
 
 func (a *apiServer) requireSafeDeploy(nodeID string) error {
@@ -692,6 +830,15 @@ func (a *apiServer) handleFilePush(w http.ResponseWriter, r *http.Request, nodeI
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("前端备份仅可用于 web 或 web:N 上传范围"))
 		return
 	}
+	syncDirectory := fields["sync_directory"] == "1"
+	if syncDirectory && (!webUpload || !extract || path != "" || fields["web_backup_id"] == "") {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("整目录替换仅支持已完成备份的前端文件夹 ZIP 上传"))
+		return
+	}
+	if syncDirectory && !a.nodeHasWebDirectorySync(nodeID) {
+		writeErr(w, http.StatusConflict, fmt.Errorf("目标 Agent 尚不支持前端整目录替换，请先升级后重试"))
+		return
+	}
 	note, err := proto.NormalizeBackupNote(fields["note"])
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -701,8 +848,8 @@ func (a *apiServer) handleFilePush(w http.ResponseWriter, r *http.Request, nodeI
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("备份备注仅支持已升级 Agent 的前端目录更新"))
 		return
 	}
-	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size, Path: path, Scope: fields["scope"], Extract: extract, WebBackupID: fields["web_backup_id"], Note: note}
-	data, err := a.callFile(nodeID, proto.ActionPutFile, svcName, payload, updateJarTimeout)
+	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size, Path: path, Scope: fields["scope"], Extract: extract, SyncDirectory: syncDirectory, WebBackupID: fields["web_backup_id"], Note: note}
+	data, err := a.callFile(nodeID, proto.ActionPutFile, svcName, payload, proto.FileTransferTimeout(size)+10*time.Minute)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
@@ -815,6 +962,10 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 				}
 				return
 			}
+			if nodeID != "" && uploadRequest(r) && !strings.HasSuffix(r.URL.Path, "/agent") && a.hub != nil && a.hub.nodeUpgrading(nodeID) {
+				writeErr(w, http.StatusConflict, fmt.Errorf("该机器 Agent 正在升级，暂不能上传或更新程序"))
+				return
+			}
 		}
 		if p.Session && !safeMethod(r.Method) && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-JarPilot-CSRF")), []byte(p.CSRF)) != 1 {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("请求校验失败，请刷新页面重试"))
@@ -831,6 +982,10 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 			if !safeMethod(r.Method) {
 				a.audit.LogUser(p.Role, p.Username, r, code)
 			}
+			return
+		}
+		if r.URL.Query().Get("upload_stage") != "" {
+			a.handleStagedUpload(w, r, p)
 			return
 		}
 		// 变更操作记审计（GET 只读不记）
@@ -883,6 +1038,29 @@ func (a *apiServer) handleAudit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": visible})
+}
+
+// handleAppScript serves the static console scripts. Like index.html they hold
+// no data; every API call they make is authenticated separately. no-store keeps
+// a browser from mixing scripts across a controller upgrade.
+func (a *apiServer) handleAppScript(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/assets/app/")
+	if !appScriptNameRe.MatchString(name) {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := appScriptFS.ReadFile("web/app/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
 }
 
 func (a *apiServer) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -948,8 +1126,8 @@ func (a *apiServer) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sysinfo":     agent.CollectSysInfo(a.paths.Base),
-		"version":     agent.Version,
+		"sysinfo":     sysinfo.Collect(a.paths.Base),
+		"version":     version.Version,
 		"listen_addr": a.cfg.ListenAddr,
 		"data_dir":    a.paths.Base,
 		"nodes":       len(nodes),
@@ -1004,358 +1182,6 @@ func (a *apiServer) rebootAllowed(nodeID string) bool {
 }
 
 // /api/nodes/{id}/services[...]
-func (a *apiServer) handleNode(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/api/nodes/")
-	parts := strings.Split(strings.Trim(rest, "/"), "/")
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "terminal" {
-		a.handleTerminalExec(w, r, parts[0])
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "system-time" {
-		a.handleSystemTime(w, r, parts[0])
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "machine-env" {
-		a.handleMachineEnv(w, r, parts[0])
-		return
-	}
-	if len(parts) >= 4 && parts[0] != "" && parts[1] == "services" && parts[2] != "" && parts[3] == "remote-web" {
-		a.handleRemoteWeb(w, r, parts)
-		return
-	}
-	if len(parts) == 4 && parts[0] != "" && parts[1] == "services" && parts[2] != "" && parts[3] == "nacos" {
-		a.handleNacosManage(w, r, parts[0], parts[2])
-		return
-	}
-	if len(parts) == 4 && parts[0] != "" && parts[1] == "services" && parts[2] != "" && parts[3] == "console" {
-		a.handleServiceConsole(w, r, parts[0], parts[2])
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "group" {
-		a.handleNodeGroupAssignment(w, r, parts[0])
-		return
-	}
-	if len(parts) == 1 && parts[0] != "" && r.Method == http.MethodDelete {
-		if err := a.hub.RemoveNode(parts[0]); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"result": "ok"})
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "label" && r.Method == http.MethodPost {
-		var p struct {
-			Label string `json:"label"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&p)
-		if err := a.hub.SetNodeLabel(parts[0], p.Label); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"result": "ok"})
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "reboot" && r.Method == http.MethodGet {
-		data, err := a.hub.Call(parts[0], proto.ActionMachineRebootStatus, "", nil)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "reboot" && r.Method == http.MethodPost {
-		if !canRebootMachine(a.roleOf(r)) {
-			writeErr(w, http.StatusForbidden, fmt.Errorf("仅超级管理员或管理员可重启机器"))
-			return
-		}
-		if !a.rebootAllowed(parts[0]) {
-			writeErr(w, http.StatusForbidden, fmt.Errorf("请先在主动连接节点中开启“可重启机器”，或升级目标 Agent"))
-			return
-		}
-		data, err := a.hub.CallT(parts[0], proto.ActionMachineReboot, "", nil, 20*time.Second)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write(data)
-		return
-	}
-	if len(parts) == 3 && parts[0] != "" && parts[1] == "reboot" && parts[2] == "cancel" && r.Method == http.MethodPost {
-		if !canRebootMachine(a.roleOf(r)) {
-			writeErr(w, http.StatusForbidden, fmt.Errorf("仅超级管理员或管理员可取消机器重启"))
-			return
-		}
-		data, err := a.hub.CallT(parts[0], proto.ActionMachineRebootCancel, "", nil, 20*time.Second)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "sysinfo" && r.Method == http.MethodGet {
-		data, err := a.hub.Call(parts[0], proto.ActionSysInfo, "", nil)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
-		return
-	}
-	if len(parts) >= 2 && parts[0] != "" && parts[1] == "nginx" {
-		a.handleNginx(w, r, parts)
-		return
-	}
-	if len(parts) >= 2 && parts[0] != "" && parts[1] == "existing-service" {
-		a.handleExistingService(w, r, parts)
-		return
-	}
-	if len(parts) >= 2 && parts[0] != "" && parts[1] == "db" {
-		a.handleDB(w, r, parts)
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "tomcat" && r.Method == http.MethodPost {
-		a.handleTomcat(w, r, parts[0])
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "nacos" && r.Method == http.MethodPost {
-		a.handleNacosInstall(w, r, parts[0])
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "binary-service" && r.Method == http.MethodPost {
-		a.handleBinaryServiceInstall(w, r, parts[0])
-		return
-	}
-	if len(parts) >= 2 && parts[0] != "" && parts[1] == "jdks" {
-		a.handleJdks(w, r, parts)
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "agent" && r.Method == http.MethodPost {
-		a.handleAgentUpdate(w, r, parts[0])
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "jar-preflight" && r.Method == http.MethodPost {
-		var spec agent.ServiceSpec
-		if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		data, err := a.hub.Call(parts[0], proto.ActionJarPreflight, "", spec)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "agentlog" && r.Method == http.MethodGet {
-		n, _ := strconv.Atoi(r.URL.Query().Get("lines"))
-		data, err := a.hub.Call(parts[0], proto.ActionAgentLog, "",
-			proto.LogsPayload{Lines: n, Prev: r.URL.Query().Get("prev") == "1", File: r.URL.Query().Get("file"), Encoding: r.URL.Query().Get("encoding")})
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
-		return
-	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "export" && r.Method == http.MethodGet {
-		data, err := a.hub.Call(parts[0], proto.ActionExportSpecs, "", nil)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Disposition", "attachment; filename=jarpilot-services.json")
-		_, _ = w.Write(data)
-		return
-	}
-	if len(parts) == 3 && parts[0] != "" && parts[1] == "agentlog" && parts[2] == "clear" {
-		a.handleRemoteLogClear(w, r, parts[0], proto.ActionAgentLogClear, "")
-		return
-	}
-	if len(parts) < 2 || parts[0] == "" || parts[1] != "services" {
-		writeErr(w, http.StatusNotFound, fmt.Errorf("未知路径"))
-		return
-	}
-	nodeID := parts[0]
-
-	var data json.RawMessage
-	var err error
-	mutating := false
-	switch {
-	case len(parts) == 5 && parts[3] == "logs" && parts[4] == "clear":
-		a.handleRemoteLogClear(w, r, nodeID, proto.ActionClearLogs, parts[2])
-		return
-	case len(parts) == 2 && r.Method == http.MethodGet:
-		data, err = a.hub.FetchServices(nodeID)
-	case len(parts) == 2 && r.Method == http.MethodPost:
-		mutating = true
-		var spec json.RawMessage
-		if spec, err = io.ReadAll(r.Body); err == nil {
-			if err = a.requireServiceCapabilities(nodeID, spec, false); err != nil {
-				writeErr(w, http.StatusBadRequest, err)
-				return
-			}
-			data, err = a.hub.Call(nodeID, proto.ActionAdd, "", spec)
-		}
-	case len(parts) == 3 && r.Method == http.MethodGet:
-		data, err = a.hub.Call(nodeID, proto.ActionGet, parts[2], nil)
-	case len(parts) == 3 && r.Method == http.MethodPut:
-		mutating = true
-		var spec json.RawMessage
-		if spec, err = io.ReadAll(r.Body); err == nil {
-			if err = a.requireServiceCapabilities(nodeID, spec, false); err != nil {
-				writeErr(w, http.StatusBadRequest, err)
-				return
-			}
-			data, err = a.hub.Call(nodeID, proto.ActionUpsert, parts[2], spec)
-		}
-	case len(parts) == 3 && r.Method == http.MethodDelete:
-		mutating = true
-		linked, linkErr := a.remoteWebTargetLinked(nodeID, parts[2])
-		if linkErr != nil {
-			writeErr(w, http.StatusInternalServerError, linkErr)
-			return
-		}
-		if linked {
-			writeErr(w, http.StatusConflict, fmt.Errorf("该服务的前端目录正被其他机器关联，请先解除关联"))
-			return
-		}
-		data, err = a.hub.Call(nodeID, proto.ActionRemove, parts[2], nil)
-		if err == nil {
-			if cleanupErr := a.removeRemoteWebSource(nodeID, parts[2]); cleanupErr != nil {
-				log.Printf("清理服务 %s/%s 的远程前端关联失败: %v", nodeID, parts[2], cleanupErr)
-			}
-		}
-	case len(parts) == 4 && r.Method == http.MethodPost &&
-		(parts[3] == "start" || parts[3] == "stop" || parts[3] == "restart"):
-		mutating = true
-		if parts[3] == "stop" {
-			data, err = a.hub.Call(nodeID, parts[3], parts[2], nil)
-		} else {
-			data, err = a.hub.CallT(nodeID, parts[3], parts[2], nil, 10*time.Minute)
-		}
-	case len(parts) == 4 && r.Method == http.MethodGet && parts[3] == "logs":
-		n, _ := strconv.Atoi(r.URL.Query().Get("lines"))
-		data, err = a.hub.Call(nodeID, proto.ActionLogs, parts[2],
-			proto.LogsPayload{Lines: n, Prev: r.URL.Query().Get("prev") == "1",
-				Encoding: r.URL.Query().Get("encoding"),
-				File:     r.URL.Query().Get("file")})
-	case len(parts) == 4 && r.Method == http.MethodPost && parts[3] == "jar":
-		a.handleJarUpload(w, r, nodeID, parts[2])
-		return
-	case len(parts) == 4 && r.Method == http.MethodPost && parts[3] == "file":
-		a.handleFilePush(w, r, nodeID, parts[2])
-		return
-	case len(parts) == 4 && r.Method == http.MethodGet && parts[3] == "files":
-		var payload proto.FilePathPayload
-		payload, err = parseFileListQuery(r)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		data, err = a.hub.Call(nodeID, proto.ActionListFiles, parts[2], payload)
-	case len(parts) == 5 && parts[3] == "backups" && parts[4] == "delete":
-		a.handleDeleteBackup(w, r, nodeID, parts[2], false)
-		return
-	case len(parts) == 5 && parts[3] == "backups" && parts[4] == "note":
-		a.handleBackupNote(w, r, nodeID, parts[2], false)
-		return
-	case len(parts) == 6 && parts[3] == "webdir" && parts[4] == "backups" && parts[5] == "delete":
-		a.handleDeleteBackup(w, r, nodeID, parts[2], true)
-		return
-	case len(parts) == 6 && parts[3] == "webdir" && parts[4] == "backups" && parts[5] == "note":
-		a.handleBackupNote(w, r, nodeID, parts[2], true)
-		return
-	case len(parts) == 5 && parts[3] == "webdir" && parts[4] == "rollback":
-		a.handleWebRollback(w, r, nodeID, parts[2])
-		return
-	case len(parts) == 5 && parts[3] == "webdir" && (parts[4] == "backup" || parts[4] == "backups"):
-		a.handleWebBackup(w, r, nodeID, parts[2], parts[4])
-		return
-	case len(parts) == 5 && r.Method == http.MethodPost && parts[3] == "webdir" && parts[4] == "rename":
-		mutating = true
-		var body json.RawMessage
-		if body, err = io.ReadAll(r.Body); err == nil {
-			data, err = a.hub.Call(nodeID, proto.ActionRenameDir, parts[2], body)
-		}
-	case len(parts) == 5 && r.Method == http.MethodPost && parts[3] == "files" && parts[4] == "read":
-		var body json.RawMessage
-		if body, err = io.ReadAll(r.Body); err == nil {
-			data, err = a.hub.Call(nodeID, proto.ActionReadFile, parts[2], body)
-		}
-	case len(parts) == 5 && parts[3] == "files" && parts[4] == "download":
-		a.streamAgentFile(w, r, nodeID, parts[2], proto.ActionReadFileChunk, r.URL.Query().Get("scope"))
-		return
-	case len(parts) == 5 && r.Method == http.MethodPost && parts[3] == "files" && parts[4] == "rename":
-		var body json.RawMessage
-		if body, err = io.ReadAll(r.Body); err == nil {
-			data, err = a.hub.Call(nodeID, proto.ActionRenameFile, parts[2], body)
-		}
-	case len(parts) == 5 && r.Method == http.MethodPost && parts[3] == "files" && parts[4] == "mkdir":
-		var body json.RawMessage
-		if body, err = io.ReadAll(r.Body); err == nil {
-			data, err = a.hub.Call(nodeID, proto.ActionCreateDir, parts[2], body)
-		}
-	case len(parts) == 5 && r.Method == http.MethodPost && parts[3] == "files" && parts[4] == "move":
-		var body json.RawMessage
-		if body, err = io.ReadAll(r.Body); err == nil {
-			data, err = a.hub.Call(nodeID, proto.ActionMoveFile, parts[2], body)
-		}
-	case len(parts) == 5 && r.Method == http.MethodPost && parts[3] == "files" && parts[4] == "delete":
-		var body json.RawMessage
-		if body, err = io.ReadAll(r.Body); err == nil {
-			data, err = a.hub.Call(nodeID, proto.ActionDeleteFile, parts[2], body)
-		}
-	case len(parts) == 5 && r.Method == http.MethodPost && parts[3] == "files" && parts[4] == "write":
-		var body json.RawMessage
-		if body, err = io.ReadAll(r.Body); err == nil {
-			data, err = a.hub.Call(nodeID, proto.ActionWriteFile, parts[2], body)
-		}
-	case len(parts) == 4 && r.Method == http.MethodGet && parts[3] == "backups":
-		data, err = a.hub.Call(nodeID, proto.ActionBackups, parts[2], nil)
-	case len(parts) == 4 && r.Method == http.MethodPost && parts[3] == "rollback":
-		mutating = true
-		var p proto.RollbackPayload
-		if err = json.NewDecoder(r.Body).Decode(&p); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if p.Note != "" {
-			if !a.nodeHasBackupNotes(nodeID) {
-				writeErr(w, http.StatusBadRequest, fmt.Errorf("请先升级目标 Agent，再使用备份备注"))
-				return
-			}
-			if p.Note, err = proto.NormalizeBackupNote(p.Note); err != nil {
-				writeErr(w, http.StatusBadRequest, err)
-				return
-			}
-		}
-		data, err = a.hub.CallT(nodeID, proto.ActionRollback, parts[2], p, 3*time.Minute)
-	default:
-		writeErr(w, http.StatusNotFound, fmt.Errorf("未知路径或方法"))
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	if mutating {
-		a.hub.RefreshServices(nodeID)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(data)
-}
-
 // /api/nodes/{id}/db[...]：数据库连接管理与查询
 func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []string) {
 	nodeID := parts[0]
@@ -1367,7 +1193,8 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 	role := a.roleOf(r)
 	developerSQL := role == "developer" && r.Method == http.MethodPost && len(parts) == 4 && parts[3] == "query"
 	developerSet := role == "developer" && r.Method == http.MethodPost && len(parts) == 2
-	if r.Method != http.MethodGet && !canManage(role) && !developerSQL && !developerSet {
+	developerRename := role == "developer" && r.Method == http.MethodPost && len(parts) == 4 && parts[3] == "rename"
+	if r.Method != http.MethodGet && !canManage(role) && !developerSQL && !developerSet && !developerRename {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可管理数据库连接或执行命令"))
 		return
 	}
@@ -1445,15 +1272,38 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 			}
 		}
 		data, err = a.hub.Call(nodeID, proto.ActionDBSet, "", body)
+	case len(parts) == 4 && r.Method == http.MethodPost && parts[3] == "rename":
+		var body proto.DBConn
+		if err = decodeDBJSON(r, &body); err != nil {
+			writeErr(w, requestErrorStatus(http.StatusBadRequest, err), fmt.Errorf("连接参数无效: %w", err))
+			return
+		}
+		if body.Name == parts[2] || body.Revision == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("请提供新连接名和原连接版本"))
+			return
+		}
+		if a.dbProxy != nil {
+			for _, proxy := range a.dbProxy.Status() {
+				if proxy.NodeID == nodeID && proxy.Connection == parts[2] {
+					writeErr(w, http.StatusConflict, fmt.Errorf("请先关闭此连接的临时端口代理，再修改连接名"))
+					return
+				}
+			}
+		}
+		data, err = a.hub.Call(nodeID, proto.ActionDBRename, "", proto.DBRenamePayload{OldName: parts[2], Conn: body})
 	case len(parts) == 3 && r.Method == http.MethodDelete:
 		data, err = a.hub.Call(nodeID, proto.ActionDBRemove, "", proto.DBNamePayload{Name: parts[2], Expected: r.URL.Query().Get("expected")})
-	case len(parts) == 4 && r.Method == http.MethodPost && parts[3] == "ping":
+	case len(parts) == 4 && (r.Method == http.MethodGet || r.Method == http.MethodPost) && parts[3] == "ping":
 		var body struct {
 			Expected string `json:"expected"`
 		}
-		if err = decodeDBJSON(r, &body); err != nil && err != io.EOF {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("探测参数无效"))
-			return
+		if r.Method == http.MethodGet {
+			body.Expected = r.URL.Query().Get("expected")
+		} else {
+			if err = decodeDBJSON(r, &body); err != nil && err != io.EOF {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("探测参数无效"))
+				return
+			}
 		}
 		data, err = a.hub.CallT(nodeID, proto.ActionDBPing, "", proto.DBNamePayload{Name: parts[2], Expected: body.Expected}, 30*time.Second)
 	case len(parts) == 4 && r.Method == http.MethodPost && parts[3] == "query":
@@ -1597,7 +1447,7 @@ func (a *apiServer) handleNacosInstall(w http.ResponseWriter, r *http.Request, n
 		AuthConfigured: fields["auth_configured"] == "1", AuthEnabled: fields["auth_enabled"] == "1",
 		TokenSecret: strings.TrimSpace(fields["token_secret"]), IdentityKey: strings.TrimSpace(fields["identity_key"]), IdentityValue: strings.TrimSpace(fields["identity_value"]),
 	}
-	data, err := a.callFile(nodeID, proto.ActionNacosInstall, "", p, 15*time.Minute)
+	data, err := a.callFile(nodeID, proto.ActionNacosInstall, "", p, proto.FileTransferTimeout(size)+15*time.Minute)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
@@ -1676,7 +1526,7 @@ func (a *apiServer) handleBinaryServiceInstall(w http.ResponseWriter, r *http.Re
 		DataDir: strings.TrimSpace(fields["data_dir"]), Username: fields["username"], Password: fields["password"],
 		AutoStart: fields["auto_start"] == "1", Start: fields["start"] == "1",
 	}
-	data, err := a.callFile(nodeID, proto.ActionBinaryServiceInstall, "", p, 10*time.Minute)
+	data, err := a.callFile(nodeID, proto.ActionBinaryServiceInstall, "", p, proto.FileTransferTimeout(size)+10*time.Minute)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return

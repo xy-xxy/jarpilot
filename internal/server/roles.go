@@ -46,6 +46,8 @@ var roleActionCatalog = []roleCapability{
 	{ID: "machine.env", Label: "修改机器环境变量", Method: http.MethodPut, Path: "/api/nodes/n/machine-env"},
 	{ID: "machine.time", Label: "同步时间与时区", Method: http.MethodPost, Path: "/api/nodes/n/system-time"},
 	{ID: "machine.terminal", Label: "执行终端命令", Method: http.MethodPost, Path: "/api/nodes/n/terminal"},
+	{ID: "machine.files", Label: "查看与管理机器文件", Method: http.MethodPost, Path: "/api/nodes/n/machine-files"},
+	{ID: "machine.web", Label: "代理机器本机网页", Method: http.MethodPost, Path: "/api/nodes/n/web-proxy"},
 	{ID: "agent.upgrade", Label: "升级 Agent", Method: http.MethodPost, Path: "/api/nodes/n/agent"},
 	{ID: "service.add", Label: "添加服务", Method: http.MethodPost, Path: "/api/nodes/n/services"},
 	{ID: "service.edit", Label: "修改与删除服务", Method: http.MethodPut, Path: "/api/nodes/n/services/app"},
@@ -275,155 +277,10 @@ func (s *accountStore) deleteRole(roleID string) error {
 	return nil
 }
 
-func roleActionForRoute(method, path string) string {
-	if path == "/api/db-proxy" {
-		return "database.proxy"
-	}
-	if path == "/api/logout" || path == "/api/users/password" {
-		return ""
-	}
-	if strings.HasPrefix(path, "/api/users") {
-		return "accounts.manage"
-	}
-	if strings.HasPrefix(path, "/api/operations/") {
-		return "operations.cancel"
-	}
-	if path == "/api/dial" || path == "/api/dial/cert" || path == "/api/dial/reconnect" {
-		return "machine.add"
-	}
-	if path == "/api/dial/reboot" {
-		return "machine.reboot"
-	}
-	if strings.HasPrefix(path, "/api/dial/") {
-		return "machine.remove"
-	}
-	if strings.HasPrefix(path, "/api/node-groups") {
-		return "machine.group"
-	}
-	if path == "/api/agents/upgrade" {
-		return "agent.upgrade"
-	}
-	if !strings.HasPrefix(path, "/api/nodes/") {
-		return ""
-	}
-	parts := strings.Split(strings.Trim(strings.TrimPrefix(path, "/api/nodes/"), "/"), "/")
-	if len(parts) < 2 {
-		return "machine.remove"
-	}
-	switch parts[1] {
-	case "reboot":
-		return "machine.reboot"
-	case "machine-env":
-		return "machine.env"
-	case "system-time":
-		return "machine.time"
-	case "terminal":
-		return "machine.terminal"
-	case "agent":
-		return "agent.upgrade"
-	case "group":
-		return "machine.group"
-	case "label":
-		return "machine.add"
-	case "nginx":
-		return "proxy.manage"
-	case "db":
-		if len(parts) >= 4 && parts[3] == "query" {
-			return "database.query"
-		}
-		return "database.manage"
-	case "jdks":
-		return "jdk.manage"
-	case "agentlog":
-		return "service.logs"
-	case "jar-preflight":
-		return "service.jar"
-	case "tomcat", "nacos", "binary-service", "existing-service":
-		return "service.add"
-	case "services":
-		if len(parts) == 2 {
-			return "service.add"
-		}
-		if len(parts) == 3 {
-			return "service.edit"
-		}
-		if len(parts) >= 4 {
-			switch parts[3] {
-			case "start", "stop", "restart":
-				return "service.control"
-			case "jar":
-				return "service.jar"
-			case "rollback", "backups":
-				return "service.backup"
-			case "logs":
-				return "service.logs"
-			case "console":
-				return "service.console"
-			case "webdir":
-				if len(parts) >= 5 && (parts[4] == "backup" || parts[4] == "rollback" || parts[4] == "backups") {
-					return "service.backup"
-				}
-				return "service.file"
-			case "file", "files", "remote-web":
-				return "service.file"
-			case "nacos":
-				return "service.edit"
-			}
-		}
-	}
-	_ = method
-	return ""
-}
-
-func roleMenuForRoute(path string) string {
-	if path == "/api/db-proxy" {
-		return "database"
-	}
-	if path == "/api/dial" {
-		return "machines"
-	}
-	if path == "/api/operations/mine" {
-		return ""
-	}
-	if strings.HasPrefix(path, "/api/users") || strings.HasPrefix(path, "/api/roles") {
-		return "accounts"
-	}
-	if strings.HasPrefix(path, "/api/audit") || strings.HasPrefix(path, "/api/operations") {
-		return "operations"
-	}
-	if strings.HasPrefix(path, "/api/server/logs") {
-		return "logs"
-	}
-	if !strings.HasPrefix(path, "/api/nodes/") {
-		return ""
-	}
-	parts := strings.Split(strings.Trim(strings.TrimPrefix(path, "/api/nodes/"), "/"), "/")
-	if len(parts) < 2 {
-		return ""
-	}
-	switch parts[1] {
-	case "db":
-		return "database"
-	case "nginx":
-		return "proxy"
-	case "jdks":
-		return "jdk"
-	case "agentlog":
-		return "logs"
-	case "sysinfo":
-		return "monitoring"
-	case "services":
-		if len(parts) >= 4 && parts[3] == "logs" {
-			return "logs"
-		}
-		if len(parts) >= 4 && (parts[3] == "files" || parts[3] == "backups" || parts[3] == "webdir") {
-			return "files"
-		}
-	}
-	return ""
-}
-
 func (s *accountStore) actionAllowed(roleID, method, path string) bool {
+	if routeOpenToAll(method, path) {
+		return true // handler only permits cancelling the caller's own upload
+	}
 	if roleID == "admin" {
 		return true
 	}
