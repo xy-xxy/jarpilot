@@ -1,7 +1,13 @@
 // ---- 批量升级 Agent（主页，版本与控制端不一致的在线节点）----
 let batchUpTargets = [];
 
-let batchUpOpen = false;
+let batchUpOpen = (() => { try { return localStorage.getItem('jp_batch_open') === '1'; } catch (_) { return false; } })();
+
+function toggleBatchUp() {
+  batchUpOpen = !batchUpOpen;
+  try { localStorage.setItem('jp_batch_open', batchUpOpen ? '1' : '0'); } catch (_) {}
+  renderBatchUp();
+}
 
 function renderBatchUp() {
   const w = document.getElementById('batchUpWrap');
@@ -14,10 +20,10 @@ function renderBatchUp() {
   const scrollPositions = new Map([...w.querySelectorAll('.batch-node-list')].map(list => [list.dataset.plat, list.scrollTop]));
   const focusedID = w.contains(document.activeElement) && document.activeElement.matches('.bu') ? document.activeElement.value : '';
   const saved = [...w.querySelectorAll('.bu:checked')].map(x => x.value);
-  const head = `<h2 style="cursor:pointer" onclick="batchUpOpen=!batchUpOpen;renderBatchUp()">
+  const head = `<h2 style="cursor:pointer" onclick="toggleBatchUp()">
       批量升级 Agent <span id="buArrow">${batchUpOpen ? '▾' : '▸'}</span>
       <span style="font-weight:400;color:var(--muted);font-size:12px">
-        控制端 ${esc(svVersion || '?')} · 在线 ${online.length} 台${misCount ? ` · <span style="color:var(--warn)">${misCount} 台版本不一致</span>` : ''}
+        ${svVersion ? '控制端 ' + esc(svVersion) + ' · ' : ''}在线 ${online.length} 台${misCount ? ` · <span style="color:var(--warn)">${misCount} 台版本不一致</span>` : ''}
       </span></h2>`;
   if (!batchUpOpen) { w.innerHTML = `<div class="card home-section-card">${head}</div>`; w.dataset.batchSignature = signature; return; }
   if (!online.length) { w.innerHTML = `<div class="card home-section-card">${head}<div class="d-note">没有在线机器</div></div>`; w.dataset.batchSignature = signature; return; }

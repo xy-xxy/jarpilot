@@ -14,15 +14,25 @@ import (
 	"jarpilot/internal/proto"
 )
 
-// BinaryServiceInstall registers a foreground Redis, MinIO or RustFS process.
+const maxLicenseSize = 32 << 10
+
+// BinaryServiceInstall registers a foreground Redis, CDM, MinIO or RustFS
+// process. The upload is either the program itself or a package containing it.
 // The executable and configuration are separate from persistent data so an
 // ordinary service-file operation cannot accidentally erase object data.
 func (c *Connector) BinaryServiceInstall(p proto.BinaryServiceInstallPayload, downloaders ...fileDownloader) (map[string]any, error) {
 	if len(p.Name) > 128 || !nameRe.MatchString(p.Name) {
 		return nil, fmt.Errorf("无效的服务名")
 	}
-	if p.Kind != "redis" && p.Kind != "minio" && p.Kind != "rustfs" {
+	cache := p.Kind == "redis" || p.Kind == "cdm"
+	if !cache && p.Kind != "minio" && p.Kind != "rustfs" {
 		return nil, fmt.Errorf("未知服务类型 %q", p.Kind)
+	}
+	if p.Kind == "cdm" && installOS != "linux" {
+		return nil, fmt.Errorf("达梦新云缓存数据库（CDM）只支持 Linux")
+	}
+	if len(p.License) > 0 && p.Kind != "cdm" || len(p.License) > maxLicenseSize {
+		return nil, fmt.Errorf("授权文件仅用于 CDM，且不能超过 32 KB")
 	}
 	if ip := net.ParseIP(p.Bind); ip == nil || ip.To4() == nil {
 		return nil, fmt.Errorf("监听地址必须是 IPv4 地址")
@@ -30,11 +40,11 @@ func (c *Connector) BinaryServiceInstall(p proto.BinaryServiceInstallPayload, do
 	if p.Port < 1 || p.Port > 65535 {
 		return nil, fmt.Errorf("服务端口必须是 1–65535")
 	}
-	if p.Kind != "redis" && (p.ConsolePort < 1 || p.ConsolePort > 65535 || p.ConsolePort == p.Port) {
+	if !cache && (p.ConsolePort < 1 || p.ConsolePort > 65535 || p.ConsolePort == p.Port) {
 		return nil, fmt.Errorf("控制台端口必须与 API 端口不同，且为 1–65535")
 	}
 	if p.Size <= 0 || p.Size > 1<<30 {
-		return nil, fmt.Errorf("可执行文件大小必须为 1 字节至 1 GB")
+		return nil, fmt.Errorf("上传文件大小必须为 1 字节至 1 GB")
 	}
 	if p.DataDir != "" && (!filepath.IsAbs(p.DataDir) || filepath.Dir(filepath.Clean(p.DataDir)) == filepath.Clean(p.DataDir)) {
 		return nil, fmt.Errorf("数据目录必须是非根目录的绝对路径")
@@ -55,10 +65,18 @@ func (c *Connector) BinaryServiceInstall(p proto.BinaryServiceInstallPayload, do
 	dataDir := p.DataDir
 	if dataDir == "" {
 		root := "storage"
-		if p.Kind == "redis" {
+		if cache {
 			root = "cache"
 		}
 		dataDir = filepath.Join(c.paths.Base, root, p.Name)
+	}
+	if p.Kind == "cdm" {
+		// CDM's handling of quoted values is undocumented, so paths are written bare.
+		for _, path := range []string{appDir, dataDir} {
+			if strings.ContainsAny(path, " \t\r\n\"'#") {
+				return nil, fmt.Errorf("CDM 的程序和数据目录不能包含空格、引号或 #: %s", path)
+			}
+		}
 	}
 	if err := os.MkdirAll(c.paths.AppsDir(), 0o755); err != nil {
 		return nil, err
@@ -67,21 +85,41 @@ func (c *Connector) BinaryServiceInstall(p proto.BinaryServiceInstallPayload, do
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(staging)
-	binName := p.Kind + exeSuffix()
-	stagedBin := filepath.Join(staging, "bin", binName)
-	if err := os.MkdirAll(filepath.Dir(stagedBin), 0o755); err != nil {
+	defer retryWindows(func() error { return os.RemoveAll(staging) })
+	upload, stagedApp := filepath.Join(staging, "upload"), filepath.Join(staging, "app")
+	if err := c.downloadPayload(p.FileID, upload, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...); err != nil {
 		return nil, err
 	}
-	if err := c.downloadPayload(p.FileID, stagedBin, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...); err != nil {
+	if err := os.Mkdir(stagedApp, 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(stagedBin, 0o755); err != nil {
+	program := filepath.Join(stagedApp, "bin", p.Kind+exeSuffix())
+	switch p.Kind {
+	case "cdm":
+		home := filepath.Join(stagedApp, "cdm")
+		program = filepath.Join(home, "bin", cdmProgram)
+		if err := stageCDM(upload, staging, home, p.License); err != nil {
+			return nil, err
+		}
+		sample, err := cdmSample(home)
+		if err != nil {
+			return nil, err
+		}
+		config := cdmConfig(sample, filepath.Join(appDir, "cdm"), p.Bind, p.Port, dataDir, password)
+		if err := os.WriteFile(filepath.Join(stagedApp, "cdm_server.ini"), config, 0o600); err != nil {
+			return nil, err
+		}
+	default:
+		if err := stageProgram(p.Kind, upload, staging, program); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.trialRun(p.Kind, program, staging); err != nil {
 		return nil, err
 	}
 	if p.Kind == "redis" {
 		config := fmt.Sprintf("bind %s\nport %d\ndaemonize no\ndir %s\nappendonly yes\nrequirepass %s\n", p.Bind, p.Port, strconv.Quote(dataDir), password)
-		if err := os.WriteFile(filepath.Join(staging, "redis.conf"), []byte(config), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(stagedApp, "redis.conf"), []byte(config), 0o600); err != nil {
 			return nil, err
 		}
 	}
@@ -92,18 +130,8 @@ func (c *Connector) BinaryServiceInstall(p proto.BinaryServiceInstallPayload, do
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
-	if err := os.Mkdir(appDir, 0o755); err != nil {
-		return nil, fmt.Errorf("创建程序目录失败: %w", err)
-	}
-	if err := os.Rename(filepath.Join(staging, "bin"), filepath.Join(appDir, "bin")); err != nil {
-		_ = os.Remove(appDir)
-		return nil, fmt.Errorf("安装可执行文件失败: %w", err)
-	}
-	if p.Kind == "redis" {
-		if err := os.Rename(filepath.Join(staging, "redis.conf"), filepath.Join(appDir, "redis.conf")); err != nil {
-			_ = os.RemoveAll(appDir)
-			return nil, fmt.Errorf("安装 Redis 配置失败: %w", err)
-		}
+	if err := retryWindows(func() error { return os.Rename(stagedApp, appDir) }); err != nil {
+		return nil, fmt.Errorf("安装程序目录失败: %w", err)
 	}
 	if err := c.mgr.Add(spec); err != nil {
 		_ = os.RemoveAll(appDir)
@@ -130,8 +158,14 @@ func binaryServiceSpec(p proto.BinaryServiceInstallPayload, appDir, dataDir, use
 	if p.Bind == "0.0.0.0" {
 		healthTarget = net.JoinHostPort("127.0.0.1", strconv.Itoa(p.Port))
 	}
+	// CDM speaks the Redis protocol and is stored as a "redis" service: older
+	// Agents skip services of an unknown kind, so a downgrade would lose it.
+	kind := p.Kind
+	if kind == "cdm" {
+		kind = "redis"
+	}
 	spec := &ServiceSpec{
-		Name: p.Name, Kind: p.Kind, Label: map[string]string{"redis": "Redis", "minio": "MinIO", "rustfs": "RustFS"}[p.Kind],
+		Name: p.Name, Kind: kind, Label: map[string]string{"redis": "Redis", "cdm": "达梦新云 CDM", "minio": "MinIO", "rustfs": "RustFS"}[p.Kind],
 		WorkDir: appDir, AutoStart: p.AutoStart,
 		Restart:     RestartPolicy{Enabled: true, MaxRetries: 10, BackoffSeconds: 5},
 		HealthCheck: &HealthCheck{Type: "tcp", Target: healthTarget, StartupGraceSeconds: 20},
@@ -139,6 +173,8 @@ func binaryServiceSpec(p proto.BinaryServiceInstallPayload, appDir, dataDir, use
 	switch p.Kind {
 	case "redis":
 		spec.Exec = []string{bin, filepath.Join(appDir, "redis.conf")}
+	case "cdm":
+		spec.Exec = []string{filepath.Join(appDir, "cdm", "bin", cdmProgram), filepath.Join(appDir, "cdm_server.ini")}
 	case "minio":
 		spec.Exec = []string{bin, "server", "--address", addr, "--console-address", net.JoinHostPort(p.Bind, strconv.Itoa(p.ConsolePort)), dataDir}
 		spec.Env = map[string]string{"MINIO_ROOT_USER": username, "MINIO_ROOT_PASSWORD": password}
@@ -152,7 +188,8 @@ func binaryServiceSpec(p proto.BinaryServiceInstallPayload, appDir, dataDir, use
 func binaryServiceCredentials(p proto.BinaryServiceInstallPayload) (string, string, error) {
 	username := p.Username
 	password := p.Password
-	if p.Kind != "redis" && username == "" {
+	cache := p.Kind == "redis" || p.Kind == "cdm"
+	if !cache && username == "" {
 		raw := make([]byte, 10)
 		if _, err := rand.Read(raw); err != nil {
 			return "", "", err
@@ -165,12 +202,16 @@ func binaryServiceCredentials(p proto.BinaryServiceInstallPayload) (string, stri
 			return "", "", err
 		}
 		password = hex.EncodeToString(raw)
+		if p.Kind == "cdm" {
+			// Mixed character classes, in case the server enforces complexity.
+			password = "Jp_" + hex.EncodeToString(raw[:16])
+		}
 	}
-	if p.Kind == "redis" {
+	if cache {
 		if strings.IndexFunc(password, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.')
 		}) >= 0 || len(password) < 8 {
-			return "", "", fmt.Errorf("Redis 密码至少 8 位且只允许字母、数字、点、横线和下划线")
+			return "", "", fmt.Errorf("密码至少 8 位且只允许字母、数字、点、横线和下划线")
 		}
 	} else {
 		if len(username) < 3 || len(username) > 64 || strings.IndexFunc(username, func(r rune) bool {

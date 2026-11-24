@@ -18,6 +18,7 @@ const webRollbackBusy = new Set();
 let editingProxy = false, proxyEditPath = null;
 
 let updTimer = null;
+let updTab = '';
 
 async function openUpdate(name) {
   document.getElementById('u_jar').value = '';
@@ -27,13 +28,16 @@ async function openUpdate(name) {
   cfgReadTicket++; cfgEditTarget = null;
   updNodeId = selId;
   updSvc = name;
+  forgetRedisPage(selId, name);
+  forgetNacosPage();
+  updTab = '';
   remoteWebLinks = [];
   remoteWebEditorOpen = false;
   editPath = null;
   editingSpec = false;
   editingProxy = false;
   webListOpen = false;
-  document.getElementById('updTitle').textContent = `修改 - ${name}`;
+  updateUpdHead();
   openDrawer('updDrawer');
   document.getElementById('updBody').innerHTML = '<div class="empty">加载中…</div>';
   await loadRemoteWebLinks();
@@ -167,6 +171,7 @@ async function loadUpdData() {
   const node = nodes.find(n => n.id === nodeId);
   if (!node) return;
   const ticket = ++updLoadTicket, base = '/api/nodes/' + encodeURIComponent(nodeId) + '/services/' + encodeURIComponent(service);
+  if ((node.services || []).some(s => s.name === service && s.kind === 'redis')) return loadRedisUpdData(nodeId, service, base, ticket);
   const entries = webEntries();
   if (updWebIdx < 0 || updWebIdx >= entries.length) updWebIdx = 0;
   const index = updWebIdx, target = currentWebTarget();
@@ -576,51 +581,96 @@ function renderUpd() {
   const openBackupMenus = new Set([...document.querySelectorAll('.backup-more[open]')].map(menu => menu.dataset.key));
   const selectedNode = nodes.find(x => x.id === selId) || {};
   const svc = (selectedNode.services || []).find(s => s.name === updSvc) || {};
+  if (svc.kind === 'redis') { updateUpdHead(); renderRedisUpd(svc, selectedNode); return; }
   const bakRows = updBaks.map(b => `<tr>
       <td>${esc(b.mod_time)}</td><td>${fmtSize(b.size)}</td><td>${backupNoteCell(b)}</td>
       <td><button onclick="doRollback(${jsArg(b.file)})">回滚</button> ${backupMore('jar', b)}</td>
     </tr>`).join('');
-  const jarName = (svc.jar || '').split(/[\\/]/).pop().toLowerCase();
-  const managedBinary = ['redis', 'minio', 'rustfs'].includes(svc.kind);
+  updateUpdHead();
   const serviceTreeTarget = currentServiceFileTarget();
-  const serviceDetails = svc.frontend_only ? `<h3 class="d-sec">纯前端站点</h3><div class="d-note">该条目只管理这台机器的静态文件与备份，不启动进程；请从关联它的后端服务页面维护前端目录。</div>` : `
-    <h3 class="d-sec">服务配置
-      <button style="margin-left:8px" onclick="editSpec()">编辑配置</button>
-    </h3>
-    <div class="d-note">${svc.label ? esc(svc.label) + ' · ' : ''}${['nacos','redis','minio','rustfs'].includes(svc.kind) ? '健康检查、自启与重启策略等在这里修改，保存后重启服务生效' : 'JVM 参数、程序参数、健康检查、自启策略等在这里修改，保存后重启服务生效'}</div>
-    <hr class="d-hr">
-    ${svc.kind === 'nacos' || managedBinary ? `<h3 class="d-sec">${svc.kind === 'nacos' ? 'Nacos 安装目录' : '程序目录'}</h3>
-      <div class="d-note">${svc.kind === 'nacos' ? esc(svc.jar || '') + '<br>由 Agent 直接监管 Nacos 的 Java 进程。在下方文件树编辑 conf/application.properties；修改后重启生效。完整发行包升级请部署新的独立实例并迁移配置。' : '由 Agent 直接监管前台进程。可在下方文件树查看程序配置；数据存放在独立目录。更新程序二进制请部署新的独立实例并迁移数据。'}</div>` : `<h3 class="d-sec">jar 包</h3>
-      <div class="d-note">${esc(svc.jar || '未配置 jar 路径')}</div>
+  const jarPanel = `<section class="form-sec"><h3>更新 JAR</h3>
+      <div class="d-note">${esc(svc.jar || '未配置 JAR 路径')}</div>
       <div class="filebox" onclick="pickUpdateJar()"><span class="fb-btn">选择 JAR</span>
         <span class="fb-text" id="u_jar_text">选择一个或多个新版本 JAR</span>
         <span class="fb-clear" id="u_jar_clear" style="display:none" onclick="event.stopPropagation();clearJarUploadFiles()" title="清除">✕</span></div>
       ${jarBatchMappingHtml()}
       ${jarTargetsHtml()}
-      <label style="display:flex;align-items:center;gap:6px;margin-top:8px"><input id="jarVerifyHealth" type="checkbox" style="width:auto" onchange="jarVerifyHealth=this.checked" ${jarVerifyHealth ? 'checked' : ''}>等待健康验收，失败自动回滚（可选）</label>
-      <div class="d-note">默认在重启指令下发后完成；健康状态稍后在服务列表查看。旧 Agent 仍按原方式验收。</div>
-      <div style="margin-top:8px"><button class="primary" onclick="deployJar()" ${jarUploadBusy ? 'disabled' : ''}>${document.getElementById('u_jar').files.length > 1 ? '按对应关系批量更新' : '上传并重启'}</button></div>
-      <h3 class="d-sec">历史版本</h3>
+      <label class="check-line" style="margin:10px 0 2px"><input id="jarVerifyHealth" type="checkbox" style="width:auto" onchange="jarVerifyHealth=this.checked" ${jarVerifyHealth ? 'checked' : ''}>等待健康验收，失败自动回滚</label>
+      <div class="d-note">不勾选时，重启指令下发后即完成，健康状态稍后在服务列表查看。旧 Agent 仍按原方式验收。</div>
+      <div style="margin:8px 0 10px"><button class="primary" onclick="deployJar()" ${jarUploadBusy ? 'disabled' : ''}>${document.getElementById('u_jar').files.length > 1 ? '按对应关系批量更新' : '上传并重启'}</button></div></section>
+    <section class="form-sec"><h3>历史版本</h3>
       ${backupDeleteSupportHtml()}
       ${updBakErr ? agentTooOld(updBakErr) : (bakRows
         ? `<div class="table-scroll"><table id="jarBackupTable"><thead><tr><th>备份时间</th><th>大小</th><th>备注</th><th>操作</th></tr></thead><tbody>${bakRows}</tbody></table></div>`
-        : '<div class="d-note">暂无备份（通过面板更新 jar 后自动产生）</div>')}`}
-    <hr class="d-hr">
-    <h3 class="d-sec">${svc.kind === 'nacos' ? 'Nacos 文件（安装目录）' : managedBinary ? '程序文件（安装目录）' : '配置文件（jar 同目录）'}</h3>
-    <div class="responsive-toolbar" style="margin-bottom:8px"><button onclick="pickFiles()">上传文件</button>
+        : '<div class="d-note">暂无备份，通过这里更新 JAR 后自动产生。</div>')}</section>`;
+  const filesPanel = `<div class="responsive-toolbar" style="margin-bottom:8px"><button onclick="pickFiles()">上传文件</button>
       ${canServiceOperate() && selectedNode.file_manage ? `<button type="button" onclick="createServiceFolder('', currentServiceFileTarget())">新建文件夹</button>` : ''}
-      <span class="d-note" style="display:inline">同名旧文件自动存 .bak；目录按需展开，配置生效通常需要重启</span></div>
+      <span class="d-note" style="display:inline;margin:0">同名旧文件自动存 .bak；修改后通常需要重启生效</span></div>
     ${updFileErr ? agentTooOld(updFileErr) : serviceTreeTarget ? `<div id="serviceFileTreeBody">${serviceFileTreeHtml(serviceTreeTarget)}</div>` : '<div class="d-note">当前服务目标不可用</div>'}`;
-  const nacosSection = `<hr class="d-hr"><h3 class="d-sec">命名空间、配置</h3>
-    <div class="d-note">使用 Nacos 自身账号鉴权后，管理命名空间与配置内容；发布配置后由 Nacos 通知订阅者。</div>
-    <button type="button" onclick="openNacosManager(updSvc)" ${selectedNode.nacos_manage ? '' : 'disabled title="请先升级目标 Agent"'}>打开命名空间与配置管理</button>`;
-  document.getElementById('updBody').innerHTML = serviceDetails + (svc.kind === 'nacos' ? nacosSection : webSectionHtml(svc)) + proxySectionHtml();
+  const panels = { deploy: jarPanel, files: filesPanel, web: webSectionHtml(svc), proxy: proxySectionHtml(),
+    overview: svc.kind === 'nacos' ? nacosOverviewHtml(svc, selectedNode) : binaryOverviewHtml(svc) };
+  document.getElementById('updBody').innerHTML = updTabsHtml(svc, selectedNode, panels);
   if (document.getElementById('u_jar').files.length && document.getElementById('u_jar_text')) fileChanged('u_jar', '选择一个或多个新版本 JAR');
   for (const id of savedTargets) {
     const cb = document.querySelector(`.jt[value="${id}"]`);
     if (cb) cb.checked = true;
   }
   document.querySelectorAll('.backup-more').forEach(menu => { if (openBackupMenus.has(menu.dataset.key)) menu.open = true; });
+}
+
+// ---- 抽屉头、状态条与分页签 ----
+function updService() { return ((nodes.find(n => n.id === updNodeId) || {}).services || []).find(s => s.name === updSvc) || {}; }
+function serviceDeploysJar(svc) { return !svc.frontend_only && !['nacos', 'redis', 'minio', 'rustfs', 'tomcat'].includes(svc.kind) && (!!svc.jar || !svc.kind); }
+
+// Only actions that apply to this service are offered.
+function updateUpdHead() {
+  const svc = updService(), node = nodes.find(n => n.id === updNodeId) || {};
+  document.getElementById('updTitle').textContent = `${svc.label || updSvc} · ${node.label || node.name || ''}`;
+  document.getElementById('updTitle').title = `${updSvc} · ${node.label || node.name || ''}`;
+  document.getElementById('updReleaseBtn').hidden = !serviceDeploysJar(svc);
+  document.getElementById('updCompareBtn').hidden = !nodes.some(n => n.id !== updNodeId && (n.services || []).some(s => s.name === updSvc));
+  document.getElementById('updRestartBtn').hidden = !!svc.frontend_only || !canServiceOperate();
+}
+
+function serviceStripHtml(svc) {
+  if (svc.frontend_only) return '<div class="svc-strip"><div class="svc-strip-facts"><span class="tag stopped">前端站点</span><span>只管理静态文件与备份，不启动进程</span></div></div>';
+  const health = svc.healthy === undefined || svc.healthy === null ? '' : svc.healthy ? '<span class="tag ok">健康</span>' : '<span class="tag FAIL">不健康</span>';
+  const facts = [svc.name !== (svc.label || svc.name) ? svc.name : '', svc.pid ? 'PID ' + svc.pid : '', svc.mem_rss ? '内存 ' + fmtGB(svc.mem_rss) : '', svc.uptime_sec ? '已运行 ' + fmtUptime(svc.uptime_sec) : '', svc.restarts ? `自动重启 ${svc.restarts} 次` : '', svc.health_target ? '健康检查 ' + svc.health_target : ''].filter(Boolean);
+  const failing = (svc.state === 'failed' || svc.state === 'backoff') && svc.last_error;
+  return `<div class="svc-strip"><div class="svc-strip-facts"><span class="tag ${esc(svc.state)}">${esc(serviceStateName(svc.state))}</span>${health}${facts.map(text => `<span>${esc(text)}</span>`).join('')}</div>
+    <div class="svc-strip-actions">${canServiceOperate() ? `${serviceActive(svc) ? `<button onclick="act(${jsArg(svc.name)},'stop')">停止</button>` : `<button onclick="act(${jsArg(svc.name)},'start')">启动</button>`}` : ''}
+      <button onclick="openLogs(updSvc)">日志</button>${svc.kind === 'redis' ? '' : '<button onclick="editSpec()">编辑配置</button>'}${canOperate() ? `<button class="danger" onclick="removeSvc(updSvc)">删除</button>` : ''}</div>
+    ${failing ? `<div class="svc-strip-error">${esc(svc.last_error)}</div>` : ''}</div>`;
+}
+
+function updTabList(svc) {
+  const list = [];
+  if (svc.kind === 'nacos' || ['minio', 'rustfs', 'redis'].includes(svc.kind)) list.push(['overview', '概览']);
+  if (serviceDeploysJar(svc)) list.push(['deploy', '更新发布']);
+  const web = ['web', svc.kind === 'tomcat' ? '前端与 WAR' : '前端'];
+  if (svc.frontend_only || svc.kind === 'tomcat') list.push(web);
+  if (!svc.frontend_only) list.push(['files', ['nacos', 'minio', 'rustfs', 'redis', 'tomcat'].includes(svc.kind) ? '文件' : '配置文件']);
+  if (serviceDeploysJar(svc) || ['minio', 'rustfs'].includes(svc.kind) && (svc.web_dirs || []).length) list.push(web);
+  if (!['redis', 'nacos', 'minio', 'rustfs'].includes(svc.kind) && ngRowData && !ngRowData.error && (ngRowData.configured || ngRowData.conf_ok)) list.push(['proxy', '反向代理']);
+  return list;
+}
+
+function updTabsHtml(svc, node, panels) {
+  const tabs = updTabList(svc), current = (tabs.find(([key]) => key === updTab) || tabs[0] || [''])[0];
+  return serviceStripHtml(svc) + (tabs.length > 1 ? `<div id="updTabs" class="page-tabs" role="tablist" aria-label="服务管理">${tabs.map(([key, label]) =>
+    `<button type="button" role="tab" data-upd-tab="${key}" aria-selected="${key === current}" onclick="setUpdTab('${key}')">${label}</button>`).join('')}</div>` : '')
+    + tabs.map(([key]) => `<div data-upd-panel="${key}" role="tabpanel" ${key === current ? '' : 'hidden'}>${panels[key] || ''}</div>`).join('');
+}
+
+function setUpdTab(key) {
+  updTab = key;
+  document.querySelectorAll('#updBody [data-upd-tab]').forEach(tab => tab.setAttribute('aria-selected', String(tab.dataset.updTab === key)));
+  document.querySelectorAll('#updBody [data-upd-panel]').forEach(panel => { panel.hidden = panel.dataset.updPanel !== key; });
+}
+
+function binaryOverviewHtml(svc) {
+  return `<section class="form-sec"><h3>${svc.kind === 'minio' ? 'MinIO' : 'RustFS'}</h3>
+    <div class="d-note">由 Agent 直接监管前台进程，数据存放在独立目录。配置文件在“文件”里查看；更新程序请部署新的独立实例并迁移数据。</div></section>`;
 }
 
 // 其它在线机器上有同名服务的，可勾选一起部署
@@ -641,22 +691,16 @@ function proxySectionHtml() {
   if (!ngRowData || ngRowData.error) return '';
   const okCfg = ngRowData.configured || ngRowData.conf_ok;
   const cfg = ngRowData.config || {};
-  if (!okCfg) {
-    return `
-    <hr class="d-hr">
-    <h3 class="d-sec">反向代理</h3>
-    <div class="d-note">本机尚未配置反向代理——在服务列表「反向代理」行点「管理」进行设置（nginx / crest）。</div>`;
-  }
+  if (!okCfg) return '';
   return `
-    <hr class="d-hr">
-    <h3 class="d-sec">反向代理（${esc(cfg.type || 'nginx')}）</h3>
-    <div style="background:var(--bg);border-radius:8px;padding:10px 12px">
+    <section class="form-sec"><h3>反向代理（${esc(cfg.type || 'nginx')}）</h3>
+    <div style="padding-bottom:10px">
       <button class="primary" onclick="editProxyCfg()">编辑配置文件（${esc(proxyMainFile())}）</button>
       <button onclick="ngQuick('test')">检测</button>
       <button onclick="ngQuickReload()">重载</button>
       <button onclick="openNginx()">完整管理</button>
-      <div class="d-note" style="margin:8px 0 0">给本服务加/改代理规则后：先「检测」通过再「重载」生效</div>
-    </div>`;
+      <div class="d-note" style="margin:8px 0 0">给本服务加或改代理规则后，先“检测”通过再“重载”生效。</div>
+    </div></section>`;
 }
 
 function proxyMainFile() {
@@ -883,18 +927,11 @@ async function saveRemoteWebLink() {
 
 function webSectionHtml(svc) {
   const entries = webEntries();
-  const boxOpen = `<div style="background:var(--bg);border-radius:8px;padding:10px 12px">`;
   if (!entries.length) {
-    return `
-    <hr class="d-hr">
-    <h3 class="d-sec">前端文件
-      <button style="margin-left:8px" onclick="addWebDir()">＋ 添加前端目录</button>
-      <button onclick="toggleRemoteWebEditor()">关联其他机器目录</button>
-    </h3>
-    ${remoteWebEditorHtml()}
-    ${boxOpen}
-      <div class="d-note" style="margin:0">该服务尚未配置前端目录。可添加本机目录，也可关联另一台机器的前端目录；跨机目录的上传、备份和回滚均由目标机器的 Agent 执行。</div>
-    </div>`;
+    return `${remoteWebEditorHtml()}
+      <div class="empty-guide"><p>该服务尚未配置前端目录。可添加本机目录，也可关联另一台机器的前端目录；跨机目录的上传、备份和回滚都由目标机器的 Agent 执行。</p>
+        <button class="primary" onclick="addWebDir()">＋ 添加前端目录</button>
+        <button onclick="toggleRemoteWebEditor()">关联其他机器目录</button></div>`;
   }
   const sel = entries.map((entry, i) => {
     const node = nodes.find(item => item.id === entry.node), service = node && (node.services || []).find(item => item.name === entry.service);
@@ -910,11 +947,9 @@ function webSectionHtml(svc) {
   const result = target && webUploadResults.get(target.key);
   const backupRows = updWebBackups.map(backup => `<tr><td>${esc(backup.mod_time)}</td><td>${fmtSize(backup.size)}</td><td style="white-space:normal;overflow-wrap:anywhere">${esc(backup.path || backup.file)}</td><td>${backupNoteCell(backup)}</td><td>${webBackupMarker(backup)}</td><td>${webRollbackButton(backup)} ${backupMore('web', backup)}</td></tr>`).join('');
   return `
-    <hr class="d-hr">
-    <h3 class="d-sec">前端文件</h3>
-    ${boxOpen}
     ${remoteWebEditorHtml()}
-    <div style="margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+    <section class="form-sec"><h3>前端目录</h3>
+    <div class="responsive-toolbar" style="margin-bottom:8px">
       <select id="webDirSelect" onchange="updWebIdx=parseInt(this.value,10);loadUpdData()">${sel}</select>
       <button type="button" id="webDirNoteBtn" onclick="editWebDirNote()" ${canManageFilesAndBackups() && targetNode && targetNode.web_dir_notes ? '' : 'disabled'} title="${canManageFilesAndBackups() && targetNode && targetNode.web_dir_notes ? '给所选前端目录设置显示备注，不改变实际路径' : '请先升级目标 Agent，再设置前端目录备注'}">设置备注</button>
       <button id="webUploadDirBtn" class="primary" onclick="pickWebUp(true)" ${folderDisabled}>上传文件夹（完整替换）</button>
@@ -929,7 +964,8 @@ function webSectionHtml(svc) {
       ${svUpgradeRoleReady && canManage() && !target.remote && targetNode.online && targetNode.preserve_upgrade ? '<button id="webUpgradeAgentBtn" onclick="upgradeWebAgent()">升级 Agent</button>' : target.remote ? '请到目标机器节点页升级。' : !targetNode.preserve_upgrade ? '旧版 Agent 请安排维护后升级。' : ''}</div>` : ''}
     ${targetNode && targetNode.web_backups && !targetNode.web_directory_sync ? `<div class="d-note" style="color:var(--warn)">目标 Agent 尚不支持完整替换前端目录；单文件上传仍可使用。${target.remote ? '请到目标机器节点页升级。' : canManage() && targetNode.preserve_upgrade ? '<button onclick="upgradeWebAgent()">升级 Agent</button>' : ''}</div>` : ''}
     ${result ? `<div id="webUploadResult" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;color:${result.error ? 'var(--bad)' : 'var(--text)'}">${esc(result.message)}</div>` : ''}
-    <h4 style="font-size:12px;margin:10px 0 6px">最近前端备份（最多显示 5 份）</h4>
+    </section>
+    <section class="form-sec"><h3>最近备份<small class="d-note" style="margin-left:8px;font-weight:400">最多显示 5 份</small></h3>
     ${backupDeleteSupportHtml('web')}
     ${targetNode && !targetNode.web_rollback ? '<div class="d-note">前端目录回滚需要升级目标 Agent；现有备份仍可按路径手工恢复。</div>' : ''}
     ${updWebBackupDir ? `<div class="d-note">备份目录：${esc(updWebBackupDir)}</div>` : ''}
@@ -937,9 +973,10 @@ function webSectionHtml(svc) {
     ${updWebBackupErr ? `<div class="d-note" style="color:var(--bad)">读取备份失败：${esc(updWebBackupErr)}</div>` : backupRows
       ? `<div class="table-scroll"><table id="webBackupTable"><thead><tr><th>备份时间</th><th>大小</th><th>备份路径</th><th>备注</th><th>标识</th><th>操作</th></tr></thead><tbody>${backupRows}</tbody></table></div>`
       : '<div class="d-note">暂无备份。更新成功创建的压缩包可按路径在目标机器上手工找回。</div>'}
-    <button id="webTreeToggle" type="button" style="margin:8px 0" aria-expanded="${webListOpen}" onclick="toggleWebFileTree()">${webListOpen ? '▾' : '▸'} 文件目录树</button>
+    </section>
+    <section class="form-sec"><h3 style="margin-bottom:8px"><button id="webTreeToggle" type="button" aria-expanded="${webListOpen}" onclick="toggleWebFileTree()">${webListOpen ? '▾' : '▸'} 文件目录树</button></h3>
     ${webListOpen && target ? `<div id="webFileTreeBody">${webFileTreeHtml(target)}</div>` : ''}
-    </div>`;
+    </section>`;
 }
 
 // 在抽屉里直接增删前端目录（改的是服务定义的 web_dirs，文件本身不动）

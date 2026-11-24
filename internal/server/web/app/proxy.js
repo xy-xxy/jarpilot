@@ -10,7 +10,7 @@ async function openNginx() {
   ngInfo = null; ngConfDir = ''; ngFiles = []; ngEditContext = null; ngConfigStale = false;
   ngView = 'main'; ngEditPath = null; ngOut = '';
   const n = nodes.find(x => x.id === selId) || {};
-  document.getElementById('ngTitle').textContent = `反向代理 - ${n.label || n.name || ''}`;
+  document.getElementById('ngTitle').textContent = `反向代理 · ${n.label || n.name || ''}`;
   openDrawer('ngDrawer');
   document.getElementById('ngBody').innerHTML = '<div class="empty">加载中…</div>';
   await loadNginx();
@@ -242,10 +242,10 @@ function ngRender(view) {
   const body = document.getElementById('ngBody'), sub = body.dataset.ngKey === target.key && document.getElementById('ng_subdir') ? document.getElementById('ng_subdir').value : '';
   body.dataset.ngKey = target.key;
   document.getElementById('ngBody').innerHTML = `
-    <h3 class="d-sec">操作</h3>
+    <section class="form-sec"><h3>操作</h3>
     <div class="d-note">类型: ${esc(cfg.type || 'nginx')} · 程序: ${esc(cfg.bin || '')}${ngInfo && ngInfo.bin_ok ? '' : ' <span style="color:var(--bad)">（路径不存在或不可执行，请点右上角"设置"检查）</span>'}
       ${isCrest ? ` · 配置文件: ${esc(cfg.conf_file || '')}${ngInfo && ngInfo.file_ok ? '' : ' <span style="color:var(--bad)">（不存在）</span>'}` : ` · 配置目录: ${esc(ngConfDir || cfg.conf_dir || '')}`}</div>
-    <div style="margin-bottom:10px">
+    <div class="responsive-toolbar" style="margin-bottom:10px">
       <button onclick="ngExec('test')" ${disabled}>检测配置 (-t)</button>
       <button class="primary" onclick="ngReload()" ${disabled}>重载 (reload)</button>
       ${isCrest ? `<button onclick="ngExec('status')" ${disabled}>运行状态</button>` : ''}
@@ -253,9 +253,9 @@ function ngRender(view) {
       <button onclick="ngExec('version')" ${disabled}>版本</button>
     </div>
     ${ngOut ? `<div style="font-size:12px;margin-bottom:12px">${textOutputHtml(ngOut, ngOut.includes('[失败]') || ngOut.startsWith('执行失败'))}</div>` : ''}
-    <hr class="d-hr">
-    <h3 class="d-sec">配置目录文件（改完先"检测配置"再"重载"生效）</h3>
-    <div style="margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+    </section>
+    <section class="form-sec"><h3>配置文件<small class="d-note" style="margin-left:8px;font-weight:400">改完先“检测配置”再“重载”生效</small></h3>
+    <div class="responsive-toolbar" style="margin-bottom:8px">
       <button onclick="pickNgUp(false)" ${disabled || (ngUploadActive ? 'disabled' : '')}>上传文件</button>
       <button onclick="pickNgUp(true)" ${disabled || (ngUploadActive ? 'disabled' : '')}>上传文件夹</button>
       ${upModeSel()}
@@ -264,7 +264,7 @@ function ngRender(view) {
       <span class="d-note" style="display:inline;margin:0">保持目录结构，同名旧文件自动 .bak</span>
     </div>
     <button id="ngRefreshFilesBtn" onclick="ngRefreshFiles()" style="margin-bottom:8px">刷新目录树</button>
-    <div id="ngFileTreeBody">${ngFileTreeHtml(target)}</div>`;
+    <div id="ngFileTreeBody">${ngFileTreeHtml(target)}</div><div style="height:10px"></div></section>`;
 }
 
 function pickNgUp(dir, targetSubdir) {
@@ -317,33 +317,34 @@ function ngRenderSetup() {
   // 用 raw（未补全默认值的原始存储）回填，避免清空后被默认值重新填上
   const cfg = (ngInfo && (ngInfo.raw || ngInfo.config)) || {};
   const t = cfg.type === 'crest' ? 'crest' : 'nginx';
+  const configured = !!(ngInfo && ngInfo.configured), win = (nodes.find(node => node.id === selId) || {}).os === 'windows';
   document.getElementById('ngBody').innerHTML = `
-    <h3 class="d-sec">反向代理设置（保存到该机器的 agent 配置）</h3>
-    <div class="form-grid" style="grid-template-columns:1fr;max-width:none">
-      <div><label>类型</label>
-        <select id="ng_type" onchange="ngTypeChanged()" style="width:100%;padding:6px 8px">
+    <section class="form-sec"><h3>类型与自动读取</h3><div class="form-grid">
+      <div><label for="ng_type">类型</label>
+        <select id="ng_type" onchange="ngTypeChanged()">
           <option value="nginx" ${t === 'nginx' ? 'selected' : ''}>nginx</option>
-          <option value="crest" ${t === 'crest' ? 'selected' : ''}>crest（单文件 nginx 兼容反代）</option>
-        </select>
-      </div>
-      <div><label>可执行文件（Linux 如 /app/nginx/sbin/nginx；Windows 如 C:\\nginx\\nginx.exe；不能填目录）</label><input id="ng_bin" value="${esc(cfg.bin || '')}"></div>
-      <div class="ng-only" ><label>前缀目录 -p（nginx 专用；自动发现时未读到 -p 可留空，系统 nginx 使用程序默认值）</label><input id="ng_prefix" value="${esc(cfg.prefix || '')}"></div>
-      <div class="ng-only"><label>配置目录（留空自动：Windows 取 前缀\\conf，Linux 取 /etc/nginx）</label><input id="ng_conf" value="${esc(cfg.conf_dir || '')}"></div>
-      <div class="ng-only"><label>配置文件 -c（nginx 专用，留空使用 nginx 默认配置）</label><input id="ng_conf_file" value="${esc(t === 'nginx' ? cfg.conf_file || '' : '')}"></div>
-      <div class="cr-only"><label>配置文件路径（crest.yml 或 nginx 语法 .conf；留空取程序目录下的 crest.yml）</label><input id="ng_file" value="${esc(cfg.conf_file || '')}"></div>
-      <div class="cr-only"><label>Crest 管理页面完整 URL（含 /ui 和 token；独立于业务端口；已保存的 token 不会回显，留空保持）</label><input id="ng_console_url" type="password" autocomplete="off" placeholder="http://127.0.0.1:8899/ui?token=…"></div>
-      <div class="cr-only"><label><input id="ng_clear_console_url" type="checkbox">清除已保存的 Crest 管理页面 URL</label><span class="d-note">${ngInfo && ngInfo.console_configured ? '已配置' : '未配置'}</span></div>
-    </div>
-    <div class="responsive-toolbar" style="margin:8px 0"><button id="ngDiscoverBtn" type="button" onclick="ngDiscoverRunning()">查找正在运行的 ${t === 'crest' ? 'Crest' : 'nginx'}</button><span class="d-note" style="margin:0">从运行 PID 读取程序和启动配置；选择后核对路径，点击“保存”才会接管管理。Crest 管理页面 URL 如需使用仍须单独填写。</span></div>
-    <div id="ngDiscoverResults" class="d-note" role="status"></div>
-    <button class="primary" onclick="ngSaveSetup()">保存</button>
-    <button onclick="ngRender('main')">返回</button>
-    <hr class="d-hr">
-    <h3 class="d-sec">程序上传（首次部署：把 nginx / crest 程序传到目标机器）</h3>
-    <div class="d-note">先填好上面的路径并<b>保存</b>，再上传；文件会放到"可执行文件"所在目录${ngInfo && ngInfo.configured ? '' : '（当前尚未保存配置）'}。若程序正在运行，覆盖前请先停止。</div>
-    <button ${ngInfo && ngInfo.configured ? '' : 'disabled'} onclick="pickNgBin(false)">上传程序文件（crest.exe 等单文件）</button>
-    <button ${ngInfo && ngInfo.configured ? '' : 'disabled'} onclick="pickNgBin(true)">上传整个程序文件夹（nginx 目录等）</button>
-    ${upModeSel()}`;
+          <option value="crest" ${t === 'crest' ? 'selected' : ''}>Crest（单文件，兼容 nginx 语法）</option>
+        </select></div>
+      <div><label>已经在运行？</label><button id="ngDiscoverBtn" type="button" onclick="ngDiscoverRunning()">查找正在运行的 ${t === 'crest' ? 'Crest' : 'nginx'}</button>
+        <div class="f-hint">从运行进程读取路径填入下方，核对后保存。</div></div>
+      <div id="ngDiscoverResults" class="f-wide d-note" role="status"></div>
+    </div></section>
+    <section class="form-sec"><h3>路径</h3><div class="form-grid">
+      <div class="f-wide"><label for="ng_bin">可执行文件 *</label><input id="ng_bin" value="${esc(cfg.bin || '')}" placeholder="${win ? 'C:\\nginx\\nginx.exe' : '/app/nginx/sbin/nginx'}"><div class="f-hint">填程序文件，不能填目录</div></div>
+      <div class="ng-only f-wide"><label for="ng_prefix">前缀目录 -p</label><input id="ng_prefix" value="${esc(cfg.prefix || '')}"><div class="f-hint">可留空，使用程序默认值</div></div>
+      <div class="ng-only f-wide"><label for="ng_conf">配置目录</label><input id="ng_conf" value="${esc(cfg.conf_dir || '')}"><div class="f-hint">留空自动：Windows 取 前缀\\conf，Linux 取 /etc/nginx</div></div>
+      <div class="ng-only f-wide"><label for="ng_conf_file">配置文件 -c</label><input id="ng_conf_file" value="${esc(t === 'nginx' ? cfg.conf_file || '' : '')}"><div class="f-hint">留空使用 nginx 默认配置</div></div>
+      <div class="cr-only f-wide"><label for="ng_file">配置文件</label><input id="ng_file" value="${esc(cfg.conf_file || '')}"><div class="f-hint">crest.yml 或 nginx 语法 .conf；留空取程序目录下的 crest.yml</div></div>
+      <div class="cr-only f-wide"><label for="ng_console_url">Crest 管理页面完整 URL</label><input id="ng_console_url" type="password" autocomplete="off" placeholder="http://127.0.0.1:8899/ui?token=…"><div class="f-hint">含 /ui 和 token，独立于业务端口；已保存的 token 不会回显，留空保持（${ngInfo && ngInfo.console_configured ? '已配置' : '未配置'}）</div></div>
+      <div class="cr-only f-wide chk"><input id="ng_clear_console_url" type="checkbox"><label for="ng_clear_console_url">清除已保存的 Crest 管理页面 URL</label></div>
+    </div></section>
+    <details class="form-sec" ${configured ? '' : ''}><summary>上传程序<small>机器上还没有 nginx / Crest 时使用</small></summary>
+      <div class="d-note">先填好路径并<b>保存</b>，再上传；文件会放到可执行文件所在目录${configured ? '' : '（当前尚未保存配置）'}。程序正在运行时请先停止。</div>
+      <div class="responsive-toolbar" style="margin-bottom:10px">
+        <button ${configured ? '' : 'disabled'} onclick="pickNgBin(false)">上传程序文件（crest.exe 等单文件）</button>
+        <button ${configured ? '' : 'disabled'} onclick="pickNgBin(true)">上传整个程序文件夹（nginx 目录等）</button>
+        ${upModeSel()}</div></details>
+    <div class="form-actions"><span class="d-foot-note">保存到该机器的 Agent 配置</span>${configured ? `<button onclick="ngRender('main')">返回</button>` : ''}<button class="primary" onclick="ngSaveSetup()">保存</button></div>`;
   ngTypeChanged();
   const disabled = !ngCanWrite(ngSetupTarget) || ngSetupBusy || !!ngUploadActive;
   document.querySelectorAll('#ngBody input,#ngBody select,#ngBody button').forEach(input => { if (input.getAttribute('onclick') !== "ngRender('main')") input.disabled = input.disabled || disabled; });

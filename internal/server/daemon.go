@@ -146,6 +146,9 @@ func (p *Program) serve() {
 		}
 		tlsCfg := p.httpSrv.TLSConfig.Clone()
 		tlsCfg.Certificates = []tls.Certificate{pair}
+		if h, ok := p.httpSrv.Handler.(*handlerWithConsoles); ok {
+			h.consoles.api.tlsExpires = certificateExpiry(pair)
+		}
 		ln = tls.NewListener(ln, tlsCfg)
 	}
 	if err := p.updater.MarkReady(); err != nil {

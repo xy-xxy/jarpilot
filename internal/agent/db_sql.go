@@ -40,6 +40,16 @@ func sqlOpen(c proto.DBConn) (*sql.DB, error) {
 		}
 		driver = "dm"
 		dsn = dmDSN(c)
+	case "postgresql", "sqlserver":
+		open := newPostgresConnector
+		if c.Type == "sqlserver" {
+			open = newSQLServerConnector
+		}
+		connector, err := open(c)
+		if err != nil {
+			return nil, err
+		}
+		return boundSQLPool(sql.OpenDB(connector)), nil
 	default:
 		return nil, fmt.Errorf("非 SQL 类型 %q", c.Type)
 	}
@@ -47,9 +57,13 @@ func sqlOpen(c proto.DBConn) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	return boundSQLPool(db), nil
+}
+
+func boundSQLPool(db *sql.DB) *sql.DB {
 	db.SetMaxOpenConns(2)
 	db.SetConnMaxLifetime(time.Minute)
-	return db, nil
+	return db
 }
 
 func validateDMConn(c proto.DBConn) error {
@@ -77,25 +91,33 @@ func sqlPing(c proto.DBConn) (map[string]any, error) {
 	}
 	ver := ""
 	q := "SELECT VERSION()"
-	if c.Type == "oracle" {
+	switch c.Type {
+	case "oracle":
 		q = "SELECT banner FROM v$version WHERE ROWNUM=1"
-	} else if c.Type == "dm" {
+	case "dm":
 		q = "SELECT BANNER FROM V$VERSION"
+	case "postgresql":
+		q = "SHOW server_version"
+	case "sqlserver":
+		q = "SELECT @@VERSION"
 	}
 	_ = db.QueryRowContext(ctx, q).Scan(&ver)
+	ver = strings.TrimSpace(strings.SplitN(ver, "\n", 2)[0])
 	return map[string]any{
 		"ok": true, "latency_ms": time.Since(start).Milliseconds(), "version": ver,
 	}, nil
 }
 
-func isReadQuery(q string) bool {
+// isReadQuery reports whether a statement may return rows.
+func isReadQuery(dialect, q string) bool {
 	keyword := sqlStatementKeyword(q)
 	for _, p := range []string{"SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN", "WITH", "PRAGMA"} {
 		if keyword == p {
 			return true
 		}
 	}
-	return false
+	// SQL Server has no SHOW or DESC; sp_help and friends replace them.
+	return dialect == "sqlserver" && (keyword == "EXEC" || keyword == "EXECUTE") || dialect == "postgresql" && (keyword == "TABLE" || keyword == "VALUES")
 }
 
 func sqlQuery(c proto.DBConn, query string) (result map[string]any, err error) {
@@ -115,7 +137,7 @@ func sqlQuery(c proto.DBConn, query string) (result map[string]any, err error) {
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return runSQLStatement(ctx, db, query, sqlQueryMax)
+	return runSQLStatement(ctx, db, c.Type, query, sqlQueryMax)
 }
 
 type sqlStatementRunner interface {
@@ -123,8 +145,11 @@ type sqlStatementRunner interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func runSQLStatement(ctx context.Context, db sqlStatementRunner, query string, rowLimit int) (map[string]any, error) {
-	if !isReadQuery(query) {
+func runSQLStatement(ctx context.Context, db sqlStatementRunner, dialect, query string, rowLimit int) (map[string]any, error) {
+	if dialect == "sqlserver" && sqlStatementKeyword(query) == "MERGE" && !strings.HasSuffix(query, ";") {
+		query += ";" // the only statement SQL Server requires it for
+	}
+	if !isReadQuery(dialect, query) {
 		// 非查询语句用 Exec，返回受影响行数
 		res, err := db.ExecContext(ctx, query)
 		if err != nil {
@@ -143,6 +168,21 @@ func runSQLStatement(ctx context.Context, db sqlStatementRunner, query string, r
 	if err != nil {
 		return nil, err
 	}
+	results := dialect == "sqlserver" // the only one with several result sets here
+	for results && len(cols) == 0 && rows.NextResultSet() {
+		if cols, err = rows.Columns(); err != nil {
+			return nil, err
+		}
+	}
+	if len(cols) == 0 { // EXEC or WITH … INSERT without a result set
+		for rows.Next() {
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return map[string]any{"text": "执行成功"}, nil
+	}
+	kinds := sqlColumnTypeNames(dialect, rows, len(cols))
 	out := [][]string{}
 	truncated := false
 	for rows.Next() {
@@ -160,9 +200,14 @@ func runSQLStatement(ctx context.Context, db sqlStatementRunner, query string, r
 		}
 		row := make([]string, len(cols))
 		for i, v := range vals {
-			row[i] = cellToString(v)
+			row[i] = sqlCell(kinds[i], v)
 		}
 		out = append(out, row)
+	}
+	// Later result sets are not shown, but their errors must not be lost.
+	for results && !truncated && rows.NextResultSet() {
+		for rows.Next() {
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -174,8 +219,6 @@ func cellToString(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return "(null)"
-	case []byte:
-		return string(x)
 	case time.Time:
 		return x.Format("2006-01-02 15:04:05")
 	default:

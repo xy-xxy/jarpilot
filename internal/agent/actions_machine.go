@@ -4,6 +4,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"jarpilot/internal/logfile"
 	"jarpilot/internal/sysinfo"
@@ -81,6 +82,52 @@ func handleTerminalExec(c *Connector, msg *proto.Message, downloaders []fileDown
 	if err != nil {
 		return nil, err
 	}
+	return json.Marshal(result)
+}
+
+func handleDiskList(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	tool, reason := c.diskTool()
+	if tool == nil {
+		return json.Marshal(proto.DiskListResult{Reason: reason, Volumes: []proto.DiskVolume{}})
+	}
+	result, err := tool.List()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(result)
+}
+
+func handleDiskDirs(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	var p proto.DiskDirsPayload
+	if err := json.Unmarshal(msg.Payload, &p); err != nil {
+		return nil, err
+	}
+	tool, reason := c.diskTool()
+	if tool == nil {
+		return nil, errors.New(reason)
+	}
+	result, err := tool.Dirs(p.Path)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(result)
+}
+
+func handleDiskMount(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	var p proto.DiskMountPayload
+	if err := json.Unmarshal(msg.Payload, &p); err != nil {
+		return nil, err
+	}
+	tool, reason := c.diskTool()
+	if tool == nil {
+		return nil, errors.New(reason)
+	}
+	result, err := tool.Mount(p)
+	if err != nil {
+		log.Printf("磁盘操作失败 %s %s -> %s: %v", p.Action, p.Device, p.MountPoint, err)
+		return nil, err
+	}
+	log.Printf("磁盘操作完成 %s %s -> %s (%s UUID=%s fstab=%v)", p.Action, result.Device, result.MountPoint, result.FSType, result.UUID, result.Persistent)
 	return json.Marshal(result)
 }
 

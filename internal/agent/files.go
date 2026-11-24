@@ -508,6 +508,26 @@ func (c *Connector) MoveServiceFile(name string, p proto.MoveFilePayload) (map[s
 	return map[string]any{"result": "ok", "path": destRel}, nil
 }
 
+// backupConfigFile copies src without making it readable by more users than
+// the original: configuration files may hold passwords.
+func backupConfigFile(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(dst, info.Mode().Perm()&0o644|0o600); err != nil {
+		return err
+	}
+	return copyFile(src, dst)
+}
+
 func (c *Connector) WriteFile(name string, p proto.WriteFilePayload) (map[string]any, error) {
 	if isWebScope(p.Scope) {
 		c.mgr.webFilesMu.Lock()
@@ -528,7 +548,7 @@ func (c *Connector) WriteFile(name string, p proto.WriteFilePayload) (map[string
 				return nil, err
 			}
 		}
-		if err := copyFile(target, target+".bak"); err != nil {
+		if err := backupConfigFile(target, target+".bak"); err != nil {
 			return nil, fmt.Errorf("备份旧文件失败: %w", err)
 		}
 		backedUp = true

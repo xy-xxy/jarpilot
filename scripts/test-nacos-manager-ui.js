@@ -41,7 +41,7 @@ const run = `<script>(async()=>{
   await refresh();await tick();selNode('n1');await tick();
   assert(document.querySelector('[data-service="registry"] td[data-label="状态"] .tag')?.title==='signal: terminated','service exit reason was not shown on status hover');
   updNodeId='n1';updSvc='registry';editPath=null;editingSpec=false;editingProxy=false;renderUpd();
-  assert(el('updBody').textContent.includes('命名空间、配置')&&!el('updBody').textContent.includes('前端文件'),'Nacos edit drawer still shows frontend files');
+  assert([...document.querySelectorAll('#updTabs button')].map(b=>b.textContent).join()==='概览,文件','Nacos edit drawer offers tabs that do not apply');
   assert(!document.querySelector('[data-nacos-service]'),'duplicate Nacos manager action is still in the service row');
   const consoleButton=document.querySelector('[data-console-service="registry"]');
   assert(consoleButton&&!consoleButton.disabled,'forward Agent without advertised console capability was incorrectly disabled');await openServiceConsole('registry');
@@ -64,7 +64,7 @@ const run = `<script>(async()=>{
   assert(nacosTest.calls.some(call=>call.body?.op==='namespace_delete'&&call.body.namespace_id==='test'),'namespace delete missing');
   closeDrawers();assert(nacosManageState===null&&!el('nacosManageDrawer').classList.contains('open'),'credentials were kept after closing');
   nodes[0].services[0].state='stopped';renderMain();
-  assert(document.querySelector('[data-console-service="registry"]')?.disabled && document.querySelector('[data-console-service="registry"]').title.includes('stopped'),'stopped Nacos did not explain why the native page is disabled');
+  assert(document.querySelector('[data-console-service="registry"]')?.disabled && document.querySelector('[data-console-service="registry"]').title.includes('已停止'),'stopped Nacos did not explain why the native page is disabled');
   nodes[0].services[0].state='running';renderMain();
   myRole='viewer';renderMain();assert(!document.querySelector('[data-console-service]'),'viewer can open middleware consoles');
   applyPageRefresh(0);if(svTimer)clearInterval(svTimer);if(siTimer)clearInterval(siTimer);

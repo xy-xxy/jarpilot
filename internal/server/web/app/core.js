@@ -205,7 +205,7 @@ function renderNodeGroupControls() {
   document.getElementById('newNodeGroupBtn').hidden = !admin;
   document.getElementById('newNodeGroupBtn').disabled = nodeGroupWriteBusy;
   const reset = document.getElementById('resetNodeGroupOrderBtn');
-  reset.hidden = !admin; reset.disabled = !!nodeGroupOrderUnavailable(); reset.title = nodeGroupOrderUnavailable() || '恢复自定义分组的默认名称顺序；根目录始终在顶部';
+  reset.hidden = !admin || nodeGroups.length < 2; reset.disabled = !!nodeGroupOrderUnavailable(); reset.title = nodeGroupOrderUnavailable() || '恢复自定义分组的默认名称顺序；根目录始终在顶部';
   const error = document.getElementById('nodeGroupError');
   error.hidden = !nodeGroupsError;
   error.textContent = nodeGroupsError ? '读取分组失败：' + nodeGroupsError + '。已知分组保留，其余机器显示在未分组中。' : '';
@@ -300,7 +300,7 @@ function nodeOrderUnavailable(groupId) {
 
 function updateNodeOrderHint() {
   const hint = document.getElementById('nodeOrderHint');
-  hint.hidden = !nodeGroupsAdmin();
+  hint.hidden = !nodeGroupsAdmin() || !(nodeGroupOrderSaving || nodeOrderSaving || document.getElementById('nodeSearch').value.trim());
   hint.textContent = nodeGroupOrderSaving ? '正在保存分组顺序…' : nodeOrderSaving ? '正在保存机器顺序…' : document.getElementById('nodeSearch').value.trim()
     ? '搜索期间不能调整顺序，请先清空搜索。'
     : '拖动 ↕ 手柄或按 Alt+↑/↓ 调整顺序。';
@@ -606,7 +606,7 @@ function nodeLatencyClass(node) {
 
 function selNode(id) {
   if (selId && selId !== id) serviceView(selId).reorderMode = false;
-  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open') || document.getElementById('dbDrawer').classList.contains('open') || document.getElementById('nacosManageDrawer').classList.contains('open') || document.getElementById('machineEnvDrawer').classList.contains('open') || document.getElementById('systemTimeDrawer').classList.contains('open') || document.getElementById('terminalDrawer').classList.contains('open') || document.getElementById('machineFilesDrawer').classList.contains('open') || document.getElementById('machineWebDrawer').classList.contains('open') || document.getElementById('serviceMetricsDrawer').classList.contains('open'))) closeDrawers();
+  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open') || document.getElementById('dbDrawer').classList.contains('open') || document.getElementById('nacosManageDrawer').classList.contains('open') || document.getElementById('machineEnvDrawer').classList.contains('open') || document.getElementById('systemTimeDrawer').classList.contains('open') || document.getElementById('terminalDrawer').classList.contains('open') || document.getElementById('diskDrawer').classList.contains('open') || document.getElementById('machineFilesDrawer').classList.contains('open') || document.getElementById('machineWebDrawer').classList.contains('open') || document.getElementById('serviceMetricsDrawer').classList.contains('open'))) closeDrawers();
   selId = id; renderNodes(); renderMain();
   if (nodes.some(n => n.id === id && n.online && n.reboot_control)) loadMachineRebootStatus(id);
 }
@@ -675,34 +675,17 @@ function renderMain() {
   const el = document.getElementById('main');
   const n = nodes.find(x => x.id === selId);
   if (!n) {
-    // 主页：控制端信息直接展示
+    // 主页：单页展示，控制端信息在最上面
     if (builtFor !== '__home__') {
       builtFor = '__home__';
-      el.innerHTML = `
-      <div class="card home-server-card" data-role-menu="dashboard">
-        <h2>控制端信息 ${myAllNodes ? `<button data-icon="≡" onclick="openLogs('@server')">控制端日志</button>` : ''} <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" data-icon="⇧" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span><span class="home-server-tools"><span class="machine-sample-controls"><span class="lbl">采集频率</span><select id="svSel" aria-label="采集频率" onchange="svChanged()"><option value="1000">1秒</option><option value="3000">3秒</option><option value="5000">5秒</option><option value="10000">10秒</option><option value="0">暂停</option></select></span><span id="serverBackupSlot" class="server-backup-actions"></span></span></h2>
-        <div class="sibar">
-          <span id="svData" style="display:flex;flex-wrap:wrap;gap:6px 18px">采集中…</span>
-        </div>
-        <div id="svMeta"></div>
-        <div id="svUpgradeWrap"></div>
-      </div>
-      ${eventsCardHtml()}
-      <div id="batchUpWrap" data-role-menu="machines"></div>
-      <div id="dialWrap" data-role-menu="machines"></div>
-      ${canManage() ? `<div class="card home-operation-card" data-role-menu="operations"><h2>操作任务 <span id="operationCount" style="font-size:12px;font-weight:400;color:var(--muted)">读取中…</span> <button data-icon="↻" type="button" onclick="loadOperations(true)">刷新</button></h2><div id="operationWrap" class="d-note">正在读取任务…</div></div>` : ''}
-      ${canManage() ? `
-      <div class="card home-section-card" data-role-menu="operations">
-        <h2 style="cursor:pointer" onclick="auditOpen=!auditOpen;renderAudit()">操作记录 <span id="auditArrow">▸</span></h2>
-        <div id="auditWrap"></div>
-      </div>` : ''}
-      <div class="card home-section-card" data-role-menu="services"><h2>发布记录 <button data-icon="≡" type="button" onclick="openReleases()">查看全部</button></h2><div class="d-note">每次 JAR 发布都会记录目标机器与发布前备份，可整批回退到发布前的版本；单个服务的记录也可在“修改 → 发布记录”中查看。</div></div>
-      <div class="card"><div class="empty">左侧选择一台机器，管理它的 jar 服务与反向代理</div></div>`;
+      el.innerHTML = homeHtml();
       initSvHome();
       renderEvents();
       loadEvents();
       if (auditOpen) renderAudit();
+      if (operationReadAt) renderOperationTasks();
     }
+    renderHomeProblems();
     renderServerUpgrade();
     renderServerBackupSlot();
     renderBatchUp();
@@ -715,13 +698,11 @@ function renderMain() {
     el.innerHTML = `
     <div class="card node-info-island">
       <div class="node-info-head">
-        <h2 id="nodeHead"></h2>
-        <span class="machine-control-actions">
-          <button id="nodeExportConfig" class="node-config-action" data-icon="⇩" type="button" onclick="exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
-          ${canOperate() ? '<button id="nodeImportConfig" class="node-config-action" data-role-action="service.edit" data-icon="⇧" type="button" onclick="pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>' : ''}
+        <div class="node-info-title"><h2 id="nodeHead"></h2><div id="nodeMeta" class="node-meta"></div></div>
+        <div class="machine-control-actions"><span id="nodeActions" class="node-actions-bar"></span>
           <span class="machine-sample-controls" data-role-menu="monitoring">
           <span class="lbl">采集频率</span>
-          <select id="siSel" onchange="siChanged()">
+          <select id="siSel" aria-label="采集频率" onchange="siChanged()">
             <option value="1000">1秒</option>
             <option value="3000">3秒</option>
             <option value="5000">5秒</option>
@@ -730,58 +711,59 @@ function renderMain() {
           </select>
           <button id="siRefreshBtn" data-icon="↻" type="button" onclick="refreshSelectedMachine()" title="立即刷新这台机器的服务状态和 CPU、内存、磁盘信息">刷新</button>
           </span>
-        </span>
+        </div>
       </div>
       <div class="sibar">
         <span id="siData" data-role-menu="monitoring" style="display:flex;flex-wrap:wrap;gap:6px 18px">机器信息采集中…</span>
       </div>
-      ${historyBoxHtml()}
     </div>
-    <div class="card service-list-island" data-role-menu="services">
-      <div class="service-list-controls"><div class="service-selection-toolbar">
+    <div id="nodeTabs" class="page-tabs" role="tablist" aria-label="机器管理"></div>
+    <div id="nodePanelServices" class="card service-list-island" role="tabpanel" data-role-menu="services">
+      <div class="service-list-controls">
+        <div class="service-filter">
+          <input id="svcSearch" placeholder="搜索服务名或备注" aria-label="过滤服务" oninput="renderMain()">
+          <span id="svcStateFilter" class="seg" role="group" aria-label="按状态筛选"></span>
+        </div>
+        <div class="service-order-controls">
+          <span id="svcOrderHint" role="status" aria-live="polite" title="拖动服务名前的手柄可调整顺序，也能聚焦手柄后按 Alt + ↑ / ↓；显示顺序按机器保存在当前浏览器"></span>
+          <button id="svcResetOrder" data-icon="↺" type="button" onclick="resetServiceOrder()">恢复默认顺序</button>
+          <button id="svcResetWidths" data-icon="⇤" type="button" onclick="resetServiceColumnWidths()">恢复列宽</button>
+          <button id="svcManualSort" data-icon="↕" type="button" onclick="setManualServiceOrder()">手动排序</button>
+        </div>
+      </div>
+      <div id="svcSelectionBar" class="service-selection-toolbar" hidden>
         <span id="svcSelectedCount" role="status" aria-live="polite">已选 0 项</span>
-        <input id="svcSearch" placeholder="过滤服务…" aria-label="过滤服务" oninput="renderMain()"
-          style="width:140px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px">
         <button id="svcSelectedStart" data-icon="▶" onclick="batchAct('start', true)">启动所选</button>
         <button id="svcSelectedStop" data-icon="■" onclick="batchAct('stop', true)">停止所选</button>
         <button id="svcSelectedRestart" data-icon="↻" onclick="batchAct('restart', true)">重启所选</button>
         <button id="svcClearSelection" data-icon="×" onclick="clearServiceSelection()">清空选择</button>
-      </div>
-      <div class="service-order-controls">
-        <button id="svcManualSort" data-icon="↕" type="button" onclick="setManualServiceOrder()">手动排序</button>
-        <button id="svcResetOrder" data-icon="↺" type="button" onclick="resetServiceOrder()">恢复默认</button>
-        <button id="svcResetWidths" data-icon="⇤" type="button" onclick="resetServiceColumnWidths()">恢复列宽</button>
-        <span id="svcOrderHint" role="status" aria-live="polite" title="拖动服务名前的手柄可调整顺序，也能聚焦手柄后按 Alt + ↑ / ↓；显示顺序按机器保存在当前浏览器"></span>
-      </div>
       </div>
       <div class="service-table-scroll" tabindex="0" role="region" aria-label="服务列表，可横向滚动">
       <table id="serviceTable">
         <colgroup>${serviceColumns.map(column => `<col data-col="${column.key}">`).join('')}</colgroup>
         <thead><tr><th class="svc-check-column"><input id="svcSelectAll" type="checkbox" aria-label="全选当前筛选结果中的服务" onchange="toggleVisibleServiceSelection(this.checked)"></th>
           <th class="sortable" data-sort="name" tabindex="0" onclick="setSort('name')" onkeydown="serviceSortKey(event, 'name')">服务<span class="sind" id="si_name"></span></th>
-          <th class="sortable" data-sort="state" tabindex="0" onclick="setSort('state')" onkeydown="serviceSortKey(event, 'state')"><span style="pointer-events:none">状态</span><span class="sind" id="si_state"></span><span class="help" title="running = 运行中
-starting = 启动中
-backoff = 进程异常退出，等待自动重启
-failed = 连续多次重启失败，已放弃（可点“启动”重试）
-stopped = 已停止">?</span></th>
+          <th class="sortable" data-sort="state" tabindex="0" onclick="setSort('state')" onkeydown="serviceSortKey(event, 'state')"><span style="pointer-events:none">状态</span><span class="sind" id="si_state"></span><span class="help" title="等待重试：进程异常退出，稍后自动重启
+已失败：连续多次重启失败，已放弃（可点“启动”重试）">?</span></th>
+          <th>健康<span class="help" title="健康检查结果；未配置健康检查时显示 —">?</span></th>
           <th class="sortable" data-sort="pid" tabindex="0" onclick="setSort('pid')" onkeydown="serviceSortKey(event, 'pid')">PID<span class="sind" id="si_pid"></span></th>
+          <th class="sortable" data-sort="port" tabindex="0" onclick="setSort('port')" onkeydown="serviceSortKey(event, 'port')"><span style="pointer-events:none">端口</span><span class="sind" id="si_port"></span><span class="help" title="健康检查使用的端口，悬停单元格看完整地址；未配置健康检查时显示 —">?</span></th>
           <th class="sortable" data-sort="mem_rss" tabindex="0" onclick="setSort('mem_rss')" onkeydown="serviceSortKey(event, 'mem_rss')">内存<span class="sind" id="si_mem_rss"></span></th>
           <th class="sortable" data-sort="uptime_sec" tabindex="0" onclick="setSort('uptime_sec')" onkeydown="serviceSortKey(event, 'uptime_sec')">运行时长<span class="sind" id="si_uptime_sec"></span></th>
-          <th class="sortable" data-sort="restarts" tabindex="0" onclick="setSort('restarts')" onkeydown="serviceSortKey(event, 'restarts')"><span style="pointer-events:none">重启</span><span class="sind" id="si_restarts"></span><span class="help" title="被 agent 自动拉起的次数（进程崩溃后自动重启会 +1）">?</span></th>
-          <th>健康<span class="help" title="OK = 健康检查通过（端口可连通 / HTTP 返回正常）
-FAIL = 健康检查不通过
-- = 该服务未配置健康检查">?</span></th>
-          <th>JAR</th>
-          <th>前端<span class="help" title="该服务的前端静态资源目录（可多个），在「修改」抽屉里上传/浏览/重命名">?</span></th>
-          <th>操作</th></tr></thead>
+          <th class="sortable" data-sort="restarts" tabindex="0" onclick="setSort('restarts')" onkeydown="serviceSortKey(event, 'restarts')"><span style="pointer-events:none">重启</span><span class="sind" id="si_restarts"></span><span class="help" title="被 Agent 自动拉起的次数（进程崩溃后自动重启会 +1）">?</span></th>
+          <th>文件<span class="help" title="JAR 与前端目录，悬停查看完整路径">?</span></th>
+          <th class="svc-actions">操作</th></tr></thead>
         <tbody id="svcTbody" ondragover="serviceDragOver(event)" ondrop="serviceDrop(event)"></tbody>
       </table>
       </div>
     </div>
-    <div id="dbWrap"></div>`;
+    <div id="nodePanelProxy" class="card" role="tabpanel" data-role-menu="proxy" hidden></div>
+    <div id="dbWrap" role="tabpanel" data-role-menu="database" hidden></div>
+    <div id="nodePanelHistory" class="card" role="tabpanel" data-role-menu="monitoring" hidden>${historyBoxHtml()}</div>`;
     builtFor = selId;
     initSiBar();
-    if (historyOpen) loadHistory();
+    renderNodeTabs(n);
+    if (visibleNodeTab() === 'history') loadHistory();
     loadNgRow();
     loadJdks();
     loadDBs();
@@ -792,69 +774,47 @@ FAIL = 健康检查不通过
   let svcs = orderedServices(n);
   const sq = (document.getElementById('svcSearch') ? document.getElementById('svcSearch').value.trim().toLowerCase() : '');
   if (sq) svcs = svcs.filter(s => (s.name + ' ' + (s.label || '')).toLowerCase().includes(sq));
+  const filtered = sq || serviceFilterOf(n.id) !== 'all';
+  svcs = svcs.filter(s => serviceFilterMatches(n.id, s));
   serviceSortKeys.forEach(k => {
     const el = document.getElementById('si_' + k);
     if (el) el.textContent = svcSort.key === k ? (svcSort.dir > 0 ? '▲' : '▼') : '';
     const heading = document.querySelector('#serviceTable th[data-sort="' + k + '"]');
     if (heading) heading.setAttribute('aria-sort', svcSort.key === k ? (svcSort.dir > 0 ? 'ascending' : 'descending') : 'none');
   });
-  const dragBlocked = !svcSort.reorderMode ? '点击“手动排序”后可拖动。' : sq ? '清空服务筛选后可拖动排序。' : svcSort.key ? '点击“手动排序”后可拖动排序。' : '';
+  const dragBlocked = !svcSort.reorderMode ? '点击“手动排序”后可拖动。' : filtered ? '清空服务筛选后可拖动排序。' : svcSort.key ? '点击“手动排序”后可拖动排序。' : '';
   const manualButton = document.getElementById('svcManualSort');
   manualButton.setAttribute('aria-pressed', String(!!svcSort.reorderMode));
   manualButton.textContent = svcSort.reorderMode ? '完成' : '手动排序';
   manualButton.dataset.icon = svcSort.reorderMode ? '✓' : '↕';
-  document.getElementById('svcOrderHint').textContent = svcSort.reorderMode ? '拖动“↕ 拖动”调整顺序 · Alt + ↑ / ↓ · 点击“完成”退出' : svcSort.key ? '当前按列排序；点击“手动排序”调整顺序' : '点击“手动排序”调整显示顺序';
-  const rows = svcs.map(s => {
-    const ht = s.health_target
-      ? `<div style="color:var(--muted);font-size:11px">${esc(s.health_target.length > 24 ? '…' + s.health_target.slice(-22) : s.health_target)}</div>` : '';
-    const health = (s.healthy === undefined || s.healthy === null ? '-' :
-      (s.healthy ? '<span class="tag ok">OK</span>' : '<span class="tag FAIL">FAIL</span>')) + ht;
-    const active = s.state === 'running' || s.state === 'starting' || s.state === 'backoff';
-    return `<tr data-service="${esc(s.name)}" class="${selectedServices.has(s.name) ? 'svc-selected' : ''}">
-      <td class="svc-check-column"><input type="checkbox" class="svc-select" data-service="${esc(s.name)}" aria-label="选择服务 ${esc(s.name)}" ${selectedServices.has(s.name) ? 'checked' : ''} onchange="toggleServiceSelection(this)"></td>
-      <td class="svc-name" data-label="服务"><div class="svc-title"><button type="button" class="svc-drag-handle" data-service="${esc(s.name)}" draggable="${!dragBlocked}" ${dragBlocked ? 'disabled' : ''}
-        title="${esc(dragBlocked || '拖动调整顺序，或按 Alt + ↑ / ↓')}" aria-label="调整 ${esc(s.name)} 的显示顺序"
-        ondragstart="startServiceDrag(event)" ondragend="finishServiceDrag()" onkeydown="serviceOrderKey(event)">↕ 拖动</button>
-        <span><strong>${esc(s.name)}</strong>${s.label ? `<span class="svc-label">${esc(s.label)}</span>` : ''}</span></div></td>
-      <td data-label="状态">${s.frontend_only ? '<span class="tag stopped">前端站点</span>' : `<span class="tag ${esc(s.state)}" title="${esc(s.last_error || '')}">${esc(s.state)}</span>`}</td>
-      <td data-label="PID">${s.pid || '-'}</td>
-      <td data-label="内存">${s.mem_rss ? fmtGB(s.mem_rss) : '-'}</td>
-      <td data-label="运行时长">${fmtUptime(s.uptime_sec)}</td>
-      <td data-label="重启">${s.restarts}</td>
-      <td data-label="健康">${health}</td>
-      <td class="jar" data-label="JAR" title="${esc(s.jar)}">${esc(s.jar)}</td>
-      <td class="jar" data-label="前端" title="${esc((s.web_dirs || []).join('\n'))}">${(s.web_dirs || []).map(d => esc(baseName(d))).join('、') || '-'}</td>
-      <td class="svc-actions" data-label="操作">
-        ${canServiceOperate() && !s.frontend_only ? (active
-          ? `<button class="svc-action-stop" data-icon="■" onclick="act(${jsArg(s.name)},'stop')">停止</button><button class="svc-action-restart" data-icon="↻" onclick="act(${jsArg(s.name)},'restart')">重启</button>`
-          : `<button class="svc-action-start" data-icon="▶" onclick="act(${jsArg(s.name)},'start')">启动</button>`) : ''}
-        <button class="svc-action-log" data-icon="≡" onclick="openLogs(${jsArg(s.name)})">日志</button>
-        ${canServiceOperate() && ['nacos','minio','rustfs'].includes(s.kind) ? `<button class="svc-action-open" data-icon="↗" data-console-service="${esc(s.name)}" onclick="openServiceConsole(this.dataset.consoleService)" ${!n.online ? 'disabled title="Agent 离线"' : s.state !== 'running' ? `disabled title="服务状态为 ${esc(s.state)}，运行后可打开"` : ''}>页面</button>` : ''}
-        ${canServiceOperate() ? `<button class="svc-action-edit" data-icon="✎" onclick="openUpdate(${jsArg(s.name)})">修改</button>
-        ${canOperate() ? `<button class="svc-action-delete danger" data-icon="×" onclick="removeSvc(${jsArg(s.name)})">删除</button>` : ''}` : ''}
-      </td>
-    </tr>`;
-  }).join('');
+  document.getElementById('svcOrderHint').textContent = svcSort.reorderMode && !svcSort.key ? '拖动“↕ 拖动”调整顺序 · Alt + ↑ / ↓ · 点击“完成”退出' : svcSort.key ? '当前按列排序' : '';
+  document.getElementById('svcResetOrder').hidden = !svcSort.reorderMode && !svcSort.key && !svcSort.order.length;
+  document.getElementById('svcResetWidths').hidden = !serviceColumnWidths;
+  const rows = svcs.map(s => serviceRowHtml(n, s, selectedServices.has(s.name), dragBlocked)).join('');
   const nodeActionsOpen = document.getElementById('nodeActionsMenu')?.open && document.getElementById('nodeActionsMenu')?.dataset.node === n.id;
-  document.getElementById('nodeHead').innerHTML = `${esc(n.name)}${n.label ? ` <span style="font-weight:400;color:var(--muted)">· ${esc(n.label)}</span>` : ''}
-    <span style="font-weight:400;color:var(--muted);font-size:12px">
-      ${n.online ? '在线' : '离线'}${n.ip ? ' · ' + esc(n.ip) : ''} · ${esc(nodeLatencyText(n))} · ${esc(n.os)}/${esc(n.arch)} · agent ${esc(n.version)} · ID ${esc(n.id)} · ${esc(n.data_dir)}
-    </span>
+  document.getElementById('nodeHead').innerHTML = `<span>${esc(n.label || n.name)}</span>
+    <span class="tag ${n.online ? 'running' : 'failed'}">${n.online ? '在线' : '离线'}</span>
     ${n.agent_upgrading ? '<span class="tag FAIL" title="此机器的 Agent 正在升级，程序更新等操作已暂停">Agent 升级中 · 操作暂停</span>' : ''}
+    ${canRebootMachine() ? `<span id="machineRebootCountdown" class="warn-text" style="font-size:12px;font-weight:400"></span>` : ''}`;
+  const meta = [n.label ? ['主机名', n.name] : null, ['IP', n.ip || '未知'], ['延迟', nodeLatencyText(n)], ['系统', `${n.os}/${n.arch}`], ['Agent', n.version || '未知'], ['ID', n.id], ['数据目录', n.data_dir]].filter(item => item && item[1]);
+  document.getElementById('nodeMeta').innerHTML = meta.map(([label, value]) => `<span title="${esc(label + '：' + value)}"><i>${label}</i>${esc(value)}</span>`).join('');
+  document.getElementById('nodeActions').innerHTML = `
     <button class="node-head-action node-head-log" data-icon="≡" ${n.online ? '' : 'disabled'} onclick="openLogs('@agent')">Agent 日志</button>
-    ${canOperate() || canRebootMachine() || canMachineFiles() || canMachineWeb() ? `<details id="nodeActionsMenu" class="node-more" data-node="${esc(n.id)}" ${nodeActionsOpen ? 'open' : ''}><summary class="node-head-action node-head-machine" data-icon="⚙">机器操作</summary><div class="node-more-menu">
-      ${canMachineWeb() ? `<button data-role-action="machine.web" onclick="closeNodeActionsMenu();openMachineWebDrawer()">网页代理</button>` : ''}
+    <details id="nodeActionsMenu" class="node-more" data-node="${esc(n.id)}" ${nodeActionsOpen ? 'open' : ''}><summary class="node-head-action node-head-machine" data-icon="⚙">机器操作</summary><div class="node-more-menu">
       ${canMachineFiles() ? `<button data-role-action="machine.files" ${n.online && n.machine_files ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openMachineFiles()">机器文件</button>` : ''}
       ${canManage() ? `<button id="terminalBtn" ${n.online && n.terminal_exec ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openTerminal()">终端</button>` : ''}
+      ${canManage() && n.os === 'linux' ? `<button data-role-action="machine.terminal" ${n.online && n.disk_mount ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openDisks()">磁盘与挂载</button>` : ''}
+      ${canMachineWeb() ? `<button data-role-action="machine.web" onclick="closeNodeActionsMenu();openMachineWebDrawer()">网页代理</button>` : ''}
       ${canOperate() ? `<button id="machineEnvBtn" ${n.online && n.machine_env ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openMachineEnv()">机器环境变量</button>` : ''}
+      <button id="nodeExportConfig" class="node-config-action" type="button" onclick="closeNodeActionsMenu();exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
+      ${canOperate() ? '<button id="nodeImportConfig" class="node-config-action" data-role-action="service.edit" type="button" onclick="closeNodeActionsMenu();pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>' : ''}
       ${canRebootMachine() ? `<button id="systemTimeBtn" ${n.online && n.system_time ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openSystemTime()">同步时间/时区</button>
         <button id="machineRebootBtn" class="danger" onclick="closeNodeActionsMenu();rebootMachine()">重启机器</button>
         <button id="machineRebootCancelBtn" onclick="closeNodeActionsMenu();cancelMachineReboot()" hidden>取消重启</button>` : ''}
-    </div></details>` : ''}
+    </div></details>
     <button class="node-head-action node-head-jdk" data-icon="▣" ${n.online ? '' : 'disabled'} onclick="openJdk()">JDK 管理</button>
     ${canAddService()
       ? `<button id="existingServiceBtn" class="node-head-action node-head-add" data-icon="＋" ${n.online ? '' : 'disabled'} onclick="${n.existing_services ? 'toggleExistingService()' : 'toggleAdd(true)'}">添加服务</button>` : ''}
-    ${canRebootMachine() ? `<span id="machineRebootCountdown" style="font-weight:400;color:var(--warn);font-size:12px"></span>` : ''}
     ${svUpgradeRoleReady && canManage() && n.online && svVersion && n.version !== svVersion
       ? `<button class="node-head-action node-head-upgrade" data-icon="⇧" onclick="pickAgentUp()"
            title="${n.preserve_upgrade ? '保留受管 JAR 进程与 PID，重启 Agent' : '旧版 Agent 首次迁移需要安排维护，暂不支持保留进程升级'}">升级 Agent ${esc(n.version)}→${esc(svVersion)}</button>`
@@ -863,36 +823,13 @@ FAIL = 健康检查不通过
   const importConfig = document.getElementById('nodeImportConfig');
   if (importConfig) importConfig.disabled = !n.online;
   updateMachineRebootUI();
-  // nginx 作为独立一行显示在服务列表末尾
-  let ngRowHtml = '';
-  if (n.online && ngRowData && !ngRowData.error && ngRowFor === selId) {
-    const okCfg = ngRowData.configured || ngRowData.conf_ok;
-    let stateTag;
-    if (!okCfg) stateTag = '<span class="tag stopped">未配置</span>';
-    else if (!(ngRowData.bin_ok && ngRowData.conf_ok)) stateTag = '<span class="tag FAIL">配置有误</span>';
-    else if (ngRowData.running) stateTag = '<span class="tag running">running</span>';
-    else stateTag = '<span class="tag stopped">stopped</span>';
-    const conf = (ngRowData.config && (ngRowData.config.conf_dir || ngRowData.config.bin)) || '';
-    const ngType = (ngRowData.config && ngRowData.config.type) || 'nginx';
-    const ngPid = ngRowData.running && ngRowData.pid ? ngRowData.pid : '-';
-    const listen = ngRowData.listen ? `<div style="color:var(--muted);font-size:11px">${esc(ngRowData.listen)}</div>` : '';
-    ngRowHtml = `<tr>
-      <td class="svc-check-column"></td>
-      <td><strong>反向代理</strong><div style="color:var(--muted);font-size:12px">${okCfg ? esc(ngType) : 'nginx / crest'}${listen}</div></td>
-      <td>${stateTag}</td><td>${ngPid}</td><td>-</td><td>-</td><td>-</td><td>-</td>
-      <td class="jar" title="${esc(conf)}">${esc(conf)}</td><td>-</td>
-      <td class="svc-actions">
-        <button class="svc-action-start" data-icon="▶" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('start')">启动</button>
-        <button class="svc-action-stop" data-icon="■" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickOp('stop')">停止</button>
-        <button class="svc-action-log" data-icon="≡" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="openNginxLogs()">日志</button>
-        ${ngType === 'crest' && canProxyOperate() ? `<button class="svc-action-open" data-icon="↗" ${ngRowData.running && n.crest_console && ngRowData.console_configured ? '' : `disabled title="${!n.crest_console ? '请先升级目标 Agent' : !ngRowData.running ? '请先启动 Crest' : '请在反向代理设置中填写完整管理页面 URL'}"`} onclick="openCrestConsole()">页面</button>` : ''}
-        <button class="svc-action-edit" data-icon="⚙" onclick="openNginx()">管理</button>
-        <button class="svc-action-check" data-icon="✓" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuick('test')">检测</button>
-        <button class="svc-action-reload" data-icon="↻" ${okCfg ? '' : 'disabled title="先在管理里配置路径"'} onclick="ngQuickReload()">重载</button>
-      </td></tr>`;
-  }
-  document.getElementById('svcTbody').innerHTML =
-    (rows + ngRowHtml) || `<tr><td colspan="${svcSort.reorderMode ? 10 : 11}" class="empty">该机器暂无受管服务</td></tr>`;
+  const services = n.services || [];
+  document.getElementById('svcTbody').innerHTML = rows || `<tr><td colspan="${serviceColumns.length - (svcSort.reorderMode ? 1 : 0)}" class="empty">${services.length
+    ? '没有符合条件的服务 <button type="button" onclick="clearServiceFilters()">清除筛选</button>'
+    : `这台机器还没有受管服务${canAddService() && n.online ? '，点击右上角“添加服务”部署或登记' : ''}`}</td></tr>`;
+  renderServiceFilter(n);
+  renderNodeTabs(n);
+  renderProxyPanel(n);
   updateServiceSelectionUI();
   initServiceColumns();
   applyServiceColumnWidths();
@@ -980,16 +917,16 @@ async function ngQuickOp(op) {
 // Column widths apply to this browser's service tables, independent of node ordering.
 const serviceColumns = [
   { key: 'select', label: '选择', width: 38, min: 38 },
-  { key: 'name', label: '服务', width: 180, min: 100 },
-  { key: 'state', label: '状态', width: 104, min: 96 },
-  { key: 'pid', label: 'PID', width: 80, min: 60 },
-  { key: 'mem_rss', label: '内存', width: 88, min: 68 },
-  { key: 'uptime_sec', label: '运行时长', width: 100, min: 80 },
-  { key: 'restarts', label: '重启次数', width: 76, min: 64 },
-  { key: 'healthy', label: '健康', width: 100, min: 72 },
-  { key: 'jar', label: 'JAR', width: 190, min: 100 },
-  { key: 'web_dirs', label: '前端', width: 150, min: 90 },
-  { key: 'actions', label: '操作', width: 225, min: 140 }
+  { key: 'name', label: '服务', width: 138, min: 110 },
+  { key: 'state', label: '状态', width: 82, min: 76 },
+  { key: 'healthy', label: '健康', width: 72, min: 66 },
+  { key: 'pid', label: 'PID', width: 76, min: 60 },
+  { key: 'port', label: '端口', width: 72, min: 60 },
+  { key: 'mem_rss', label: '内存', width: 76, min: 66 },
+  { key: 'uptime_sec', label: '运行时长', width: 90, min: 84 },
+  { key: 'restarts', label: '重启次数', width: 66, min: 62 },
+  { key: 'jar', label: '文件', width: 108, min: 90 },
+  { key: 'actions', label: '操作', width: 280, min: 200 }
 ];
 let serviceColumnWidths = loadServiceColumnWidths(), serviceColumnResize = null;
 
@@ -1038,7 +975,7 @@ function applyServiceColumnWidths(widths = serviceColumnWidths) {
     widths = Object.fromEntries(serviceColumns.map(column => [column.key, column.width]));
     const total = serviceColumns.reduce((sum, column) => sum + column.width, 0);
     const extra = Math.max(0, table.parentElement.clientWidth - total);
-    for (const key of ['name', 'jar', 'web_dirs', 'actions']) widths[key] += extra / 4;
+    for (const key of ['name', 'jar']) widths[key] += extra / 2;
   }
   let total = 0;
   table.querySelectorAll('col[data-col]').forEach(col => { const width = col.dataset.col === 'select' && serviceView(selId).reorderMode ? 0 : widths[col.dataset.col]; col.style.width = width + 'px'; total += width; });
@@ -1168,6 +1105,7 @@ function updateServiceSelectionUI() {
   document.getElementById('svcSelectedCount').textContent = '已选 ' + selected.size + ' 项'
     + (hidden > 0 ? '（其中 ' + hidden + ' 项不在当前筛选结果中）' : '')
     + (busy ? ' · 批量操作进行中…' : '');
+  document.getElementById('svcSelectionBar').hidden = selected.size === 0 && !busy;
   document.getElementById('svcClearSelection').disabled = selected.size === 0;
   const ready = canServiceOperate() && node.online && !node.agent_upgrading && !busy;
   for (const [action, suffix] of [['start', 'Start'], ['stop', 'Stop'], ['restart', 'Restart']]) {
@@ -1182,7 +1120,7 @@ function updateServiceSelectionUI() {
 }
 
 // Display order is local to this browser and node; it never changes Agent startup order.
-const serviceSortKeys = ['name', 'state', 'pid', 'mem_rss', 'uptime_sec', 'restarts'];
+const serviceSortKeys = ['name', 'state', 'pid', 'port', 'mem_rss', 'uptime_sec', 'restarts'];
 const serviceViews = new Map();
 let serviceDrag = null;
 
@@ -1225,6 +1163,7 @@ function orderedServices(node, manualOnly) {
     const key = view.key;
     const compared = key === 'name' || key === 'state'
       ? String(a[key] || '').localeCompare(String(b[key] || ''), undefined, { numeric: true })
+      : key === 'port' ? (Number(servicePort(a.health_target)) || 0) - (Number(servicePort(b.health_target)) || 0)
       : (Number(a[key]) || 0) - (Number(b[key]) || 0);
     return compared * view.dir || manualCompare(a, b);
   });
@@ -1259,6 +1198,7 @@ function setManualServiceOrder() {
     view.key = null; view.dir = 1; view.reorderMode = true;
     const search = document.getElementById('svcSearch');
     if (search) search.value = '';
+    serviceFilterByNode.delete(selId);
   } else view.reorderMode = false;
   saveServiceView(selId);
   renderMain();
@@ -1393,7 +1333,7 @@ function closeServiceDrawer() {
     if (draft.mode === 'process') { draft.message = '重新打开后请读取 PID，确认当前进程。'; draft.messageError = false; }
   }
   document.getElementById('serviceDrawer').classList.remove('open');
-  for (const id of ['nacos_admin_password','nacos_token','nacos_identity_key','nacos_identity_value']) {
+  for (const id of ['nacos_admin_password','nacos_token','nacos_identity_key','nacos_identity_value','nacos_db_password']) {
     const input = document.getElementById(id); if (input) input.value = '';
   }
   document.getElementById('nacosWrap').innerHTML = '';
@@ -1451,7 +1391,7 @@ function toggleAdd(open) {
   if (!shouldOpen) { if (serviceDrawerIs('add')) closeDrawers(); return; }
   if (!openServiceDrawer('add')) return;
   const wrap = document.getElementById('addWrap');
-  if (!document.getElementById('addFields')) wrap.innerHTML = '<fieldset id="addFields" style="border:0">' + addForm() + '</fieldset>';
+  if (!document.getElementById('addFields')) wrap.innerHTML = '<fieldset id="addFields" class="plain-fieldset">' + addForm() + '</fieldset>';
   document.getElementById('addFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'add']));
 }
 
@@ -1549,35 +1489,37 @@ function renderExistingService() {
   const draft = existingDraft(selId);
   if (!draft.open) { wrap.innerHTML = ''; return; }
   if (!document.getElementById('existingForm')) {
-    wrap.innerHTML = `<div class="card" id="existingForm"><h2 id="ex_heading">添加服务</h2>
-      <fieldset id="ex_fields" style="border:0" oninput="existingInputChanged(event)">
-        <div style="margin-bottom:12px"><label for="ex_mode">添加方式</label>
-          <select id="ex_mode" onchange="existingModeChanged()"><option value="file">已有 JAR 文件（只登记）</option><option value="process">接管运行中的进程</option></select></div>
-        <div id="ex_pidrow" style="margin-bottom:12px"><label for="ex_pid">运行中的 Java/Nacos/Redis/MinIO/RustFS PID</label>
-          <input id="ex_pid" type="text" inputmode="numeric" onkeydown="existingPIDKey(event)" style="width:140px;padding:6px;margin-left:6px">
-          <button id="ex_inspect" onclick="inspectExistingService()">读取进程</button>
-          <div class="responsive-toolbar" style="margin-top:8px"><select id="ex_processes" aria-label="运行中的可接管进程" onchange="selectExistingJavaProcess(this)" style="max-width:100%;min-width:220px"></select>
-          <button id="ex_process_refresh" type="button" onclick="loadExistingJavaProcesses()">刷新进程</button></div>
-          <div id="ex_process_note" class="d-note" role="status"></div></div>
-        <div class="form-grid">
+    wrap.innerHTML = `<div id="existingForm"><h2 id="ex_heading" class="sr-only">登记或接管</h2>
+      <fieldset id="ex_fields" class="plain-fieldset" oninput="existingInputChanged(event)">
+        <section class="form-sec"><h3>来源</h3><div class="form-grid">
+          <div><label for="ex_mode">添加方式</label>
+            <select id="ex_mode" onchange="existingModeChanged()"><option value="file">已有 JAR 文件（只登记）</option><option value="process">接管运行中的进程</option></select></div>
+          <div id="ex_pidrow" class="f-wide"><label for="ex_processes">选择运行中的进程</label>
+            <div class="f-inline"><select id="ex_processes" aria-label="运行中的可接管进程" onchange="selectExistingJavaProcess(this)" style="flex:1 1 auto;min-width:0"></select><button id="ex_process_refresh" type="button" onclick="loadExistingJavaProcesses()">刷新进程</button></div>
+            <div class="f-inline" style="margin-top:6px"><label for="ex_pid" style="margin:0;white-space:nowrap">或输入 PID</label><input id="ex_pid" type="text" inputmode="numeric" onkeydown="existingPIDKey(event)" class="f-num" style="flex-basis:120px"><button id="ex_inspect" onclick="inspectExistingService()">读取进程</button></div>
+            <div id="ex_process_note" class="f-hint" role="status"></div></div>
+        </div></section>
+        <section class="form-sec"><h3>服务</h3><div class="form-grid">
           <div><label for="ex_name">服务名 *</label><input id="ex_name" placeholder="order-api"></div>
           <div><label for="ex_label">中文名称 / 备注</label><input id="ex_label"></div>
-          <div><label id="ex_jar_label" for="ex_jar">目标机器已有 JAR 的绝对路径 *</label><input id="ex_jar"></div>
-          <div id="ex_java_wrap"><label for="ex_java">JDK 目录（留空使用 Agent 默认）</label><input id="ex_java"></div>
-          <div><label id="ex_workdir_label" for="ex_workdir">工作目录（绝对路径）</label><input id="ex_workdir"></div>
-          <div><label for="ex_depends">启动依赖（同一机器的服务名，逗号分隔）</label><input id="ex_depends" placeholder="service-b, service-c"></div>
-          <div><label for="ex_env">环境变量（每行 KEY=VALUE，需核对原启动环境）</label><textarea id="ex_env" rows="3" style="width:100%"></textarea></div>
-          <div id="ex_jvm_wrap"><label for="ex_jvm">JVM 参数（每行一个参数，空格保留）</label><textarea id="ex_jvm" rows="4" style="width:100%"></textarea></div>
-          <div id="ex_nacos_wrap" hidden><label>Nacos 版本与主服务端口（接管后健康检查和页面管理使用）</label><div class="responsive-toolbar"><select id="ex_nacosMajor"><option value="">请选择版本</option><option value="2">2.x</option><option value="3">3.x</option></select><input id="ex_nacosPort" type="number" min="1" max="65535" placeholder="8848" style="width:110px"></div></div>
+          <div class="f-wide"><label id="ex_jar_label" for="ex_jar">目标机器已有 JAR 的绝对路径 *</label><input id="ex_jar"></div>
+          <div class="f-wide"><label id="ex_workdir_label" for="ex_workdir">工作目录（绝对路径）</label><input id="ex_workdir"></div>
+          <div id="ex_nacos_wrap" hidden><label for="ex_nacosMajor">Nacos 版本与主服务端口</label><div class="f-inline"><select id="ex_nacosMajor"><option value="">请选择版本</option><option value="2">2.x</option><option value="3">3.x</option></select><input id="ex_nacosPort" type="number" min="1" max="65535" placeholder="8848" class="f-num" style="flex-basis:110px"></div><div class="f-hint">用于健康检查和页面管理</div></div>
+          <div id="ex_java_wrap"><label for="ex_java">JDK 目录</label><input id="ex_java"><div class="f-hint">留空使用 Agent 默认</div></div>
+          <div><label for="ex_depends">启动依赖</label><input id="ex_depends" placeholder="service-b, service-c"><div class="f-hint">同一机器的服务名，逗号分隔</div></div>
+        </div></section>
+        <section class="form-sec"><h3>启动参数</h3><div class="form-grid">
+          <div id="ex_jvm_wrap"><label for="ex_jvm">JVM 参数</label><textarea id="ex_jvm" rows="4" style="width:100%"></textarea><div class="f-hint">每行一个参数，空格保留</div></div>
           <div><label id="ex_args_label" for="ex_args">程序参数（每行一个参数，空行表示空参数）</label><textarea id="ex_args" rows="4" style="width:100%"></textarea></div>
-          <div id="ex_redis_no_config_wrap" class="chk" hidden><input id="ex_redis_no_config" type="checkbox" onchange="rememberExistingDraft()"><label for="ex_redis_no_config">确认原 Redis 未使用配置文件和额外启动参数（下次按默认参数启动）</label></div>
+          <div class="f-wide"><label for="ex_env">环境变量</label><textarea id="ex_env" rows="3" style="width:100%"></textarea><div class="f-hint">每行 KEY=VALUE，请核对原启动环境</div></div>
+          <div id="ex_redis_no_config_wrap" class="chk f-wide" hidden><input id="ex_redis_no_config" type="checkbox" onchange="rememberExistingDraft()"><label for="ex_redis_no_config">确认原 Redis 未使用配置文件和额外启动参数（下次按默认参数启动）</label></div>
           <div class="chk"><input type="checkbox" id="ex_auto"><label for="ex_auto">以后 Agent 启动时自动拉起</label></div>
           <div class="chk"><input type="checkbox" id="ex_restart"><label for="ex_restart">进程退出后自动重启</label></div>
-        </div>
+        </div></section>
       </fieldset>
       <div id="ex_note" class="d-note" style="white-space:pre-wrap"></div>
       <div id="ex_message" role="status" aria-live="polite" style="white-space:pre-wrap;margin:8px 0"></div>
-      <button id="ex_save" class="primary" onclick="saveExistingService()"></button></div>`;
+      <div class="form-actions"><button id="ex_save" class="primary" onclick="saveExistingService()"></button></div></div>`;
     document.getElementById('existingForm').dataset.node = selId;
     existingFieldNames.forEach(key => { document.getElementById('ex_' + key).value = draft[key]; });
     document.getElementById('ex_auto').checked = draft.auto;
@@ -1585,7 +1527,7 @@ function renderExistingService() {
     document.getElementById('ex_redis_no_config').checked = draft.redisNoConfig;
   }
   document.getElementById('ex_mode').value = draft.mode;
-  document.getElementById('ex_heading').textContent = draft.middlewareOnly ? '接手现有中间件' : '添加服务';
+  document.getElementById('ex_heading').textContent = draft.middlewareOnly ? '接手现有中间件' : '登记或接管';
   document.getElementById('ex_mode').parentElement.hidden = draft.middlewareOnly;
   document.getElementById('ex_pidrow').hidden = draft.mode !== 'process';
   document.getElementById('ex_fields').disabled = draft.saving;
@@ -1837,19 +1779,17 @@ function toggleTomcat(open) {
   }
   const n = nodes.find(x => x.id === serviceDrawerNode) || {};
   const win = n.os === 'windows';
-  wrap.innerHTML = `<fieldset id="tomcatFields" style="border:0;background:var(--bg);border-radius:8px;padding:12px">
-    <div class="form-grid" style="max-width:none">
-      <div><label>服务名 *</label><input id="tc_name" placeholder="tomcat-order"></div>
-      <div><label>CATALINA_HOME *（Tomcat 安装目录）</label><input id="tc_home" placeholder="${win ? 'D:\\\\apache-tomcat-9.0.85' : '/opt/tomcat'}"></div>
-      <div><label>JDK 目录（下拉已上传的或手填，留空用默认）</label>${jdkSelectHtml('tc_java')}</div>
-      <div><label>端口（健康检查用，默认 8080）</label><input type="number" id="tc_port" value="8080"></div>
-      <div><label>JVM 参数（写入 CATALINA_OPTS）</label><input id="tc_jvm" placeholder="-Xms512m -Xmx2g"></div>
-      <div class="chk"><input type="checkbox" id="tc_auto" checked><label for="tc_auto">开机自动拉起</label></div>
-    </div>
-    <button class="primary" onclick="addTomcat(false)">添加</button>
-    <button class="primary" onclick="addTomcat(true)">添加并启动</button>
-    <div class="d-note" style="margin-top:6px">生成一个用 catalina ${win ? 'run（catalina.bat）' : 'run（catalina.sh）'} 托管的服务，进列表后可启停/看日志/崩溃拉起；
-    war 包用该服务"修改"里的"前端文件"上传到 webapps。</div>
+  wrap.innerHTML = `<fieldset id="tomcatFields" class="plain-fieldset">
+    <section class="form-sec"><h3>Tomcat</h3><div class="form-grid">
+      <div><label for="tc_name">服务名 *</label><input id="tc_name" placeholder="tomcat-order"></div>
+      <div><label for="tc_home">安装目录 CATALINA_HOME *</label><input id="tc_home" placeholder="${win ? 'D:\\apache-tomcat-9.0.85' : '/opt/tomcat'}"><div class="f-hint">Tomcat 需已放在目标机器上</div></div>
+      <div class="f-wide"><label>JDK</label>${jdkSelectHtml('tc_java')}</div>
+      <div><label for="tc_port">端口</label><input type="number" id="tc_port" value="8080"><div class="f-hint">用于健康检查</div></div>
+      <div><label for="tc_jvm">JVM 参数</label><input id="tc_jvm" placeholder="-Xms512m -Xmx2g"><div class="f-hint">写入 CATALINA_OPTS</div></div>
+      <div class="chk"><input type="checkbox" id="tc_auto" checked><label for="tc_auto">Agent 启动时自动拉起</label></div>
+    </div></section>
+    <div class="d-note">以 catalina ${win ? 'run（catalina.bat）' : 'run（catalina.sh）'} 前台方式托管。war 包在该服务“修改 → 前端”里上传到 webapps。</div>
+    <div class="form-actions"><button onclick="addTomcat(false)">只添加</button><button class="primary" onclick="addTomcat(true)">添加并启动</button></div>
   </fieldset>`;
   document.getElementById('tomcatFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'tomcat']));
 }
@@ -1898,35 +1838,90 @@ function toggleNacos(open) {
   if (!node || !node.nacos_install || !openServiceDrawer('nacos')) return;
   const wrap = document.getElementById('nacosWrap');
   if (!document.getElementById('nacosFields')) {
-    wrap.innerHTML = `<fieldset id="nacosFields" style="border:0;background:var(--bg);border-radius:8px;padding:12px">
-      <div class="form-grid" style="max-width:none">
-        <div><label>服务名 *（安装到 Agent 数据目录 apps/服务名/nacos）</label><input id="nacos_name" placeholder="nacos-main"></div>
-        <div><label>Nacos 版本 *</label><select id="nacos_major"><option value="2">2.x（JDK 8+）</option><option value="3">3.x（JDK 17+）</option></select></div>
-        <div><label>官方离线安装包 *（zip / tar.gz）</label>${fileBox('nacos_file', '.zip,.tar.gz,.tgz', false, '未选择')}</div>
-        <div><label>JDK（下拉选已上传的，或手填目录；留空用 Agent 默认）</label>${jdkSelectHtml('nacos_java')}</div>
-        <div><label>服务端口</label><input id="nacos_port" type="number" min="1" max="65535" value="8848"></div>
-        <div><label>堆内存 MB（最少 512）</label><input id="nacos_memory" type="number" min="512" max="32768" value="512"></div>
-        <div class="chk"><input id="nacos_auto" type="checkbox" checked><label for="nacos_auto">Agent 启动时自动拉起</label></div>
-      </div>
-      <h3 class="d-sec">鉴权配置</h3>
-      <label class="chk"><input id="nacos_auth" type="checkbox" checked> 启用 Nacos 默认鉴权</label>
-      <div class="form-grid" style="max-width:none;margin-top:8px">
-        <div><label>初始管理员用户名（Nacos 固定）</label><input id="nacos_admin_user" value="nacos" readonly></div>
-        <div><label>初始管理员密码（填写后自动部署并启动，不保存到配置文件）</label><div class="responsive-toolbar"><input id="nacos_admin_password" type="password" autocomplete="new-password" oninput="nacosPasswordChanged()" placeholder="可手填或生成"><button type="button" onclick="nacosGenerateSecret('nacos_admin_password','hex')">随机生成</button></div></div>
-        <div><label>Token 签名密钥（Base64，解码后至少 32 字节）</label><div class="responsive-toolbar"><input id="nacos_token" autocomplete="off"><button type="button" onclick="nacosGenerateSecret('nacos_token','base64')">随机生成</button></div></div>
-        <div><label>服务身份 Key</label><div class="responsive-toolbar"><input id="nacos_identity_key" autocomplete="off"><button type="button" onclick="nacosGenerateSecret('nacos_identity_key','identity')">随机生成</button></div></div>
-        <div><label>服务身份 Value</label><div class="responsive-toolbar"><input id="nacos_identity_value" autocomplete="off"><button type="button" onclick="nacosGenerateSecret('nacos_identity_value','hex')">随机生成</button></div></div>
-      </div>
-      <div class="d-note">集群各节点要使用相同的 Token 密钥和服务身份参数；首次管理员账号由 Nacos 固定为 nacos。填写初始密码后会启动 Nacos 并初始化管理员；已有管理员密码无法用初始化接口覆盖。</div>
-      <button id="nacosDeployBtn" class="primary" onclick="addNacos(false)">仅部署</button>
-      <button class="primary" onclick="addNacos(true)">部署并启动</button>
-      <div id="nacosInstallMessage" class="d-note" role="status"></div>
-      <div class="d-note">上传官方 server 发行包；Agent 不执行后台化的启动脚本，而是在每次启动前读取脚本的默认 MODE，再直接监管 Java 进程。请先核对集群成员和数据源配置；部署后可启停、看日志及编辑 conf/application.properties。</div>
+    wrap.innerHTML = `<fieldset id="nacosFields" class="plain-fieldset">
+      <section class="form-sec"><h3>安装包</h3><div class="form-grid">
+        <div><label for="nacos_name">服务名 *</label><input id="nacos_name" placeholder="nacos-main"><div class="f-hint">安装到 Agent 数据目录的 apps/服务名/nacos</div></div>
+        <div><label>官方离线安装包 *</label>${fileBox('nacos_file', '.zip,.tar.gz,.tgz', false, '未选择')}<div class="f-hint">nacos-server 的 zip 或 tar.gz</div></div>
+        <div><label for="nacos_major">Nacos 版本 *</label><select id="nacos_major"><option value="2">2.x（JDK 8+）</option><option value="3">3.x（JDK 17+）</option></select><div class="f-hint">选择安装包后按文件名自动识别</div></div>
+        <div><label for="nacos_port">服务端口</label><input id="nacos_port" type="number" min="1" max="65535" value="8848"></div>
+        <div><label for="nacos_memory">堆内存 MB</label><input id="nacos_memory" type="number" min="512" max="32768" value="512"><div class="f-hint">最少 512</div></div>
+        <div class="f-wide"><label>JDK</label>${jdkSelectHtml('nacos_java')}</div>
+        <div class="chk f-wide"><input id="nacos_auto" type="checkbox" checked><label for="nacos_auto">Agent 启动时自动拉起</label></div>
+      </div></section>
+      <section class="form-sec"><h3>运行模式</h3>${nacosModeHtml(node)}</section>
+      <section class="form-sec"><h3>鉴权</h3>
+        <label class="check-line"><input id="nacos_auth" type="checkbox" checked> 启用 Nacos 默认鉴权</label>
+        <div class="form-grid">
+          <div><label for="nacos_admin_user">管理员用户名</label><input id="nacos_admin_user" value="nacos" readonly><div class="f-hint">Nacos 固定为 nacos</div></div>
+          <div><label for="nacos_admin_password">初始管理员密码</label><div class="f-inline"><input id="nacos_admin_password" type="password" autocomplete="new-password" oninput="nacosPasswordChanged()" placeholder="可手填或生成"><button type="button" onclick="nacosGenerateSecret('nacos_admin_password','hex')">随机生成</button></div><div class="f-hint">填写后会启动 Nacos 并初始化管理员，不保存到配置文件</div></div>
+        </div>
+        <details class="sub-details"><summary>密钥与服务身份（已自动生成）</summary><div class="form-grid">
+          <div class="f-wide"><label for="nacos_token">Token 签名密钥</label><div class="f-inline"><input id="nacos_token" autocomplete="off"><button type="button" onclick="nacosGenerateSecret('nacos_token','base64')">随机生成</button></div><div class="f-hint">Base64，解码后至少 32 字节</div></div>
+          <div><label for="nacos_identity_key">服务身份 Key</label><div class="f-inline"><input id="nacos_identity_key" autocomplete="off"><button type="button" onclick="nacosGenerateSecret('nacos_identity_key','identity')">随机生成</button></div></div>
+          <div><label for="nacos_identity_value">服务身份 Value</label><div class="f-inline"><input id="nacos_identity_value" autocomplete="off"><button type="button" onclick="nacosGenerateSecret('nacos_identity_value','hex')">随机生成</button></div></div>
+          <div class="f-wide f-hint">集群各节点要使用相同的三项参数。</div>
+        </div></details>
+      </section>
+      <div id="nacosInstallMessage" class="err-text" role="status"></div>
+      <div class="form-actions"><button id="nacosDeployBtn" onclick="addNacos(false)">只部署</button><button class="primary" onclick="addNacos(true)">部署并启动</button></div>
     </fieldset>`;
+    document.getElementById('nacos_file').addEventListener('change', nacosFileChanged);
+    nacosModeChanged();
     nacosGenerateAllAuth();
   }
   document.getElementById('nacosFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'nacos']));
   nacosPasswordChanged();
+}
+
+// The official package defaults to cluster mode, which cannot start without an
+// external database, so the mode is an explicit choice.
+function nacosModeHtml(node) {
+  if (!node.nacos_mode) return '<div class="d-note warn-text">当前 Agent 版本按安装包 bin/startup.sh 的默认模式启动（官方包默认集群，没有外部数据库时无法启动）。请先升级 Agent 到 0.64.0，或部署后把 bin/startup.sh 里的 MODE 改为 standalone。</div>';
+  const choice = (value, title, text, checked, enabled = true) => `<label class="choice"><input type="radio" name="nacos_mode" value="${value}" ${checked ? 'checked' : ''} ${enabled ? '' : 'disabled'} onchange="nacosModeChanged()"><span><b>${title}</b><small>${text}</small></span></label>`;
+  return `<div class="choice-list" style="margin-top:0">
+      ${choice('standalone', '单机，内置数据库', '不需要外部数据库，数据存在安装目录的 data/ 下。测试或单台使用选这个。', true)}
+      ${choice('standalone-db', '单机，外部数据库', '单个节点，数据存到 MySQL、PostgreSQL、Oracle、SQL Server 或达梦。', false, node.nacos_database)}
+      ${choice('cluster', '集群', '多个节点共用一个外部数据库，每台机器都要部署，成员列表保持一致。')}
+    </div>
+    <div id="nacos_db" hidden>${node.nacos_database ? nacosDbFields('nacos_') : '<div class="d-note warn-text">请先升级 Agent，再配置外部数据库。</div>'}
+      ${node.nacos_database ? `<div class="responsive-toolbar"><button type="button" id="nacosTestDatabaseBtn" onclick="testNacosDeployDatabase()">测试连接</button><span class="d-note" style="margin:0">从目标机器发起</span></div><div id="nacos_db_result" class="db-test-result" role="status"></div>` : ''}
+      <div id="nacos_members_wrap" class="form-grid" hidden><div class="f-wide"><label for="nacos_members">集群成员 *</label><textarea id="nacos_members" rows="3" style="width:100%" placeholder="192.168.1.11:8848&#10;192.168.1.12:8848&#10;192.168.1.13:8848"></textarea><div class="f-hint">每行一个 IP:端口，写入 conf/cluster.conf</div></div></div>
+      <div class="d-note">数据库要先有 Nacos 的表：先“只部署”，到“修改 → 概览 → 数据库设置”测试连接并点“建表”（或自己执行建表脚本），然后再启动。</div>
+    </div>`;
+}
+
+function nacosModeValue() { return document.querySelector('input[name="nacos_mode"]:checked')?.value || ''; }
+
+function nacosModeChanged() {
+  const mode = nacosModeValue(), db = document.getElementById('nacos_db');
+  if (!db) return;
+  db.hidden = mode === 'standalone';
+  document.getElementById('nacos_members_wrap').hidden = mode !== 'cluster';
+}
+
+function nacosFileChanged() {
+  const file = document.getElementById('nacos_file').files[0], match = file && /nacos-server[-_.]v?([23])\./i.exec(file.name);
+  if (match) document.getElementById('nacos_major').value = match[1];
+}
+
+// Returns the mode fields of the deploy form, or null after reporting a problem.
+function nacosModeFields(start) {
+  const mode = nacosModeValue();
+  if (!mode) return {};
+  const fields = { mode: mode === 'cluster' ? 'cluster' : 'standalone' };
+  if (mode === 'standalone') return fields;
+  const filled = !!document.getElementById('nacos_db_type') && !!(v('nacos_db_host') || v('nacos_db_url'));
+  const members = mode === 'cluster' ? document.getElementById('nacos_members').value.split(/[\s,;]+/).filter(Boolean) : [];
+  if (filled || mode !== 'cluster' || start) {
+    const db = nacosDbRead('nacos_');
+    if (!db) return null;
+    for (const [field, value] of Object.entries(db)) fields['db_' + field] = String(value);
+  }
+  if (mode === 'cluster') {
+    if (start && !members.length) { toast('请填写集群成员，每行一个 IP:端口。', true); return null; }
+    fields.members = members.join('\n');
+  }
+  return fields;
 }
 
 function nacosPasswordChanged() {
@@ -1966,16 +1961,31 @@ async function addNacos(start) {
   if (adminPassword && !authEnabled) { toast('已填写初始管理员密码，请先勾选“启用 Nacos 默认鉴权”；也可清空密码，仅部署服务。', true); return; }
   if (adminPassword && !node.nacos_manage) { toast('目标 Agent 不支持初始化管理员密码，请先升级 Agent。', true); return; }
   if (adminPassword && (adminPassword.length < 12 || adminPassword.length > 128)) { toast('初始管理员密码须为 12–128 位。', true); return; }
+  const modeFields = nacosModeFields(effectiveStart);
+  if (!modeFields) return;
+  const jars = modeFields.db_type ? nacosDbJars('nacos_') : [];
+  if (!jars) return;
   const fd = new FormData();
   fd.append('name', name); fd.append('major', v('nacos_major'));
+  for (const [field, value] of Object.entries(modeFields)) fd.append(field, value);
   fd.append('java_home', v('nacos_java')); fd.append('port', String(port)); fd.append('memory_mb', String(memory));
-  fd.append('auto_start', document.getElementById('nacos_auto').checked ? '1' : '0'); fd.append('start', effectiveStart ? '1' : '0');
+  fd.append('auto_start', document.getElementById('nacos_auto').checked ? '1' : '0'); fd.append('start', effectiveStart && !jars.length ? '1' : '0');
   fd.append('auth_configured', '1'); fd.append('auth_enabled', authEnabled ? '1' : '0');
   fd.append('token_secret', v('nacos_token')); fd.append('identity_key', v('nacos_identity_key')); fd.append('identity_value', v('nacos_identity_value'));
   fd.append('file', file);
   serviceCreateBusy.add(key); form.disabled = true;
+  document.getElementById('nacosInstallMessage').textContent = '';
   try {
     const result = await uploadWithProgress('/api/nodes/' + encodeURIComponent(nodeId) + '/nacos', fd, '部署 Nacos ' + name);
+    if (jars.length) {
+      // Plugins and drivers must be in place before the first start.
+      const base = `/api/nodes/${encodeURIComponent(nodeId)}/services/${encodeURIComponent(name)}`;
+      try { for (const jar of jars) await pushFile(base, jar, 'plugins/' + jar.name); }
+      catch (e) { throw new Error(`Nacos 已部署但没有启动，上传 JAR 失败（${e.message}）。请到“修改 → 概览 → 数据库设置”重新上传后启动`); }
+      if (effectiveStart) {
+        try { await api('POST', base + '/start'); result.started = true; } catch (e) { result.start_error = e.message; }
+      }
+    }
     if (effectiveStart && adminPassword && result && result.started) {
       progIndet('等待 Nacos 就绪并初始化管理员密码…');
       try {
@@ -1994,7 +2004,10 @@ async function addNacos(start) {
     else toast(effectiveStart ? 'Nacos 已部署并开始启动' : 'Nacos 已部署');
     if (serviceDrawerIs('nacos', nodeId)) closeDrawers();
     refresh();
-  } catch (e) { toast('部署失败：' + e.message, true); }
+  } catch (e) {
+    if (serviceDrawerIs('nacos', nodeId)) document.getElementById('nacosInstallMessage').textContent = '部署失败：' + e.message;
+    toast('部署失败：' + e.message, true);
+  }
   finally { serviceCreateBusy.delete(key); form.disabled = false; progHide(); }
 }
 
@@ -2232,34 +2245,63 @@ function toggleBinaryService(mode, open) {
   const wrap = document.getElementById(mode + 'Wrap');
   if (!document.getElementById(mode + 'Fields')) {
     const fileService = mode === 'storage';
-    wrap.innerHTML = `<fieldset id="${mode}Fields" style="border:0;background:var(--bg);border-radius:8px;padding:12px">
-      <div class="form-grid" style="max-width:none">
-        <div><label>服务名 *</label><input id="${mode}_name" placeholder="${fileService ? 'object-store' : 'cache-main'}"></div>
-        <div><label>产品 *</label><select id="${mode}_kind" onchange="binaryServiceKindChanged('${mode}')">
-          ${fileService ? '<option value="minio">MinIO</option><option value="rustfs">RustFS</option>' : '<option value="redis">Redis</option>'}</select></div>
-        <div><label>目标机器对应平台的可执行文件 *（${fileService ? 'minio / rustfs' : 'redis-server'}，Windows 用 .exe）</label>${fileBox(mode + '_file', '', false, '未选择')}</div>
-        <div><label>监听 IP（默认仅本机；允许远程连接可填 0.0.0.0）</label><input id="${mode}_bind" value="127.0.0.1"></div>
-        <div><label>${fileService ? 'S3 API' : 'Redis'} 端口 *</label><input id="${mode}_port" type="number" min="1" max="65535" value="${fileService ? '9000' : '6379'}"></div>
-        ${fileService ? `<div><label>管理控制台端口 *</label><input id="${mode}_console" type="number" min="1" max="65535" value="9001"></div>` : ''}
-        <div><label>数据目录（绝对路径；留空用 Agent 独立数据目录）</label><input id="${mode}_data" placeholder="${node.os === 'windows' ? 'D:\\\\data\\\\' + (fileService ? 'objects' : 'redis') : '/data/' + (fileService ? 'objects' : 'redis')}"></div>
-        ${fileService ? `<div><label>管理员账号（留空自动生成）</label><input id="${mode}_user" autocomplete="off"></div>` : ''}
-        <div><label>${fileService ? '管理员密码' : 'Redis 密码'}（留空自动生成）</label><input id="${mode}_password" type="password" autocomplete="new-password"></div>
+    wrap.innerHTML = `<fieldset id="${mode}Fields" class="plain-fieldset">
+      <section class="form-sec"><h3>程序</h3><div class="form-grid">
+        <div><label for="${mode}_kind">产品 *</label><select id="${mode}_kind" onchange="binaryServiceKindChanged('${mode}')">
+          ${fileService ? '<option value="minio">MinIO</option><option value="rustfs">RustFS</option>' : `<option value="redis">Redis</option><option value="cdm" ${node.os === 'linux' && node.binary_packages ? '' : 'disabled'}>达梦新云缓存数据库 CDM${node.os !== 'linux' ? '（仅 Linux）' : node.binary_packages ? '' : '（需升级 Agent）'}</option>`}</select></div>
+        <div><label for="${mode}_name">服务名 *</label><input id="${mode}_name" placeholder="${fileService ? 'object-store' : 'cache-main'}"></div>
+        <div class="f-wide"><label id="${mode}_file_label"></label>${fileBox(mode + '_file', '', false, '未选择')}<div id="${mode}_file_hint" class="f-hint"></div></div>
+        ${fileService ? '' : `<div id="${mode}_license_row" class="f-wide" hidden><label>授权文件 cdm_server.key</label>${fileBox(mode + '_license', '.key', false, '未选择')}<div class="f-hint">可选；留空用安装包自带的</div></div>`}
+      </div></section>
+      <section class="form-sec"><h3>访问</h3><div class="form-grid">
+        <div><label for="${mode}_bind">监听 IP *</label><input id="${mode}_bind" value="127.0.0.1"><div class="f-hint">127.0.0.1 仅本机可连；0.0.0.0 允许远程连接</div></div>
+        <div><label for="${mode}_port">${fileService ? 'S3 API' : '服务'}端口 *</label><input id="${mode}_port" type="number" min="1" max="65535" value="${fileService ? '9000' : '6379'}"></div>
+        ${fileService ? `<div><label for="${mode}_console">管理控制台端口 *</label><input id="${mode}_console" type="number" min="1" max="65535" value="9001"></div>
+        <div><label for="${mode}_user">管理员账号</label><input id="${mode}_user" autocomplete="off"><div class="f-hint">留空自动生成</div></div>` : ''}
+        <div><label for="${mode}_password">${fileService ? '管理员密码' : '访问密码'}</label><input id="${mode}_password" type="password" autocomplete="new-password"><div class="f-hint">留空自动生成，部署成功后显示一次</div></div>
+      </div></section>
+      <section class="form-sec"><h3>数据与监管</h3><div class="form-grid">
+        <div><label for="${mode}_data">数据目录</label><input id="${mode}_data" placeholder="${node.os === 'windows' ? 'D:\\data\\' + (fileService ? 'objects' : 'redis') : '/data/' + (fileService ? 'objects' : 'redis')}"><div class="f-hint">绝对路径；留空用 Agent 的独立数据目录，与程序分开</div></div>
         <div class="chk"><input id="${mode}_auto" type="checkbox" checked><label for="${mode}_auto">Agent 启动时自动拉起</label></div>
-      </div>
-      <button class="primary" onclick="addBinaryService('${mode}', false)">部署</button>
-      <button class="primary" onclick="addBinaryService('${mode}', true)">部署并启动</button>
+      </div></section>
+      <div id="${mode}Error" class="err-text" role="alert"></div>
       <div id="${mode}Result" class="d-note" role="status"></div>
-      <div class="d-note">上传已编译的可执行文件，Agent 直接托管前台进程；持久化数据与程序目录分开。部署后在服务列表启停、查看日志和配置文件。初始凭据部署成功后显示，请及时保存。</div>
+      <div class="form-actions"><span class="d-foot-note">Agent 直接托管前台进程，不向系统安装软件包。</span><button onclick="addBinaryService('${mode}', false)">只部署</button><button class="primary" onclick="addBinaryService('${mode}', true)">部署并启动</button></div>
     </fieldset>`;
   }
+  binaryServiceKindChanged(mode);
   document.getElementById(mode + 'Fields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, mode]));
 }
 
+function binaryServiceUploadHelp(kind, node) {
+  const windows = node.os === 'windows', program = (kind === 'redis' ? 'redis-server' : kind) + (windows ? '.exe' : '');
+  const target = `目标机器：${node.os || '未知系统'} / ${node.arch || '未知 CPU'}，程序须与之一致。`;
+  const trial = '部署前会在目标机器上试运行，不能运行则取消部署并说明原因。';
+  if (kind === 'cdm') return { label: '达梦官方 CDM 安装包 *（.rpm）', hint: target + '传达梦提供的 cdm-V….rpm，按 CPU 选 x86 或飞腾/鲲鹏版；也可传安装目录打成的 .tar.gz。' + trial };
+  const label = node.binary_packages ? `${program} 程序文件，或含它的安装包 *` : `${program} 程序文件 *`;
+  const packages = node.binary_packages ? (windows ? '可直接传 .zip，Agent 会取出程序和同目录的 DLL。' : '可直接传 .rpm / .zip / .tar.gz，Agent 会取出程序。') + trial : '当前 Agent 只收程序文件本身，升级后可直接传安装包。';
+  const source = kind === 'redis' ? 'redis.io 和 GitHub 上的 tar.gz 是源码，须编译后才能用。' : '';
+  return { label, hint: target + packages + source };
+}
+
 function binaryServiceKindChanged(mode) {
-  if (mode !== 'storage') return;
-  const kind = v(mode + '_kind');
-  const name = document.getElementById(mode + '_name');
-  if (!name.value) name.placeholder = kind === 'rustfs' ? 'rustfs-main' : 'minio-main';
+  const kind = v(mode + '_kind'), node = nodes.find(n => n.id === serviceDrawerNode);
+  if (mode === 'storage') {
+    const name = document.getElementById(mode + '_name');
+    if (!name.value) name.placeholder = kind === 'rustfs' ? 'rustfs-main' : 'minio-main';
+  } else document.getElementById(mode + '_license_row').hidden = kind !== 'cdm';
+  if (!node) return;
+  const help = binaryServiceUploadHelp(kind, node);
+  document.getElementById(mode + '_file_label').textContent = help.label;
+  document.getElementById(mode + '_file_hint').textContent = help.hint;
+}
+
+async function readLicenseBase64(file) {
+  if (file.size > 32 * 1024) throw new Error('授权文件超过 32 KB，请确认选择的是 cdm_server.key。');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let text = '';
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return btoa(text);
 }
 
 async function copyBinaryCredential(id) {
@@ -2280,15 +2322,26 @@ async function addBinaryService(mode, start) {
   const port = parseInt(v(mode + '_port'), 10), consolePort = mode === 'storage' ? parseInt(v(mode + '_console'), 10) : 0;
   const bind = v(mode + '_bind'), dataDir = v(mode + '_data');
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name) || !file || !Number.isInteger(port) || port < 1 || port > 65535 || (mode === 'storage' && (!Number.isInteger(consolePort) || consolePort < 1 || consolePort > 65535 || consolePort === port))) {
-    toast('请填写有效的服务名、可执行文件及端口。', true); return;
+    toast('请填写有效的服务名、程序文件及端口。', true); return;
   }
   if ((node.services || []).some(s => s.name === name)) { toast('服务名已存在，请换一个名称。', true); return; }
+  const packaged = /\.(rpm|zip|tar\.gz|tgz)$/i.test(file.name);
+  if (!node.binary_packages && (packaged || kind === 'cdm')) { toast('当前 Agent 只收程序文件本身，请先升级 Agent 再传安装包。', true); return; }
+  if (kind === 'cdm' && !packaged) { toast('请选择达梦 CDM 安装包（.rpm，或安装目录打成的 .tar.gz / .zip）。', true); return; }
+  const licenseFile = kind === 'cdm' ? document.getElementById(mode + '_license').files[0] : null;
+  let license = '';
+  if (licenseFile) {
+    try { license = await readLicenseBase64(licenseFile); } catch (e) { toast(e.message, true); return; }
+    if (!serviceDrawerIs(mode, nodeId) || serviceCreateBusy.has(key)) return;
+  }
   const fd = new FormData();
   for (const [field, value] of Object.entries({ name, kind, bind, port: String(port), console_port: consolePort ? String(consolePort) : '', data_dir: dataDir,
-    username: mode === 'storage' ? v(mode + '_user') : '', password: document.getElementById(mode + '_password').value,
+    username: mode === 'storage' ? v(mode + '_user') : '', password: document.getElementById(mode + '_password').value, license,
     auto_start: document.getElementById(mode + '_auto').checked ? '1' : '0', start: start ? '1' : '0' })) fd.append(field, value);
   fd.append('file', file);
   const form = document.getElementById(mode + 'Fields'); serviceCreateBusy.add(key); form.disabled = true;
+  // Result may still show the previous service's one-time credentials.
+  document.getElementById(mode + 'Error').textContent = '';
   try {
     const result = await uploadWithProgress('/api/nodes/' + encodeURIComponent(nodeId) + '/binary-service', fd, '部署 ' + kind + ' ' + name);
     if (serviceDrawerIs(mode, nodeId)) {
@@ -2299,36 +2352,43 @@ async function addBinaryService(mode, start) {
     }
     toast(result.start_error ? '已部署，但启动失败：' + result.start_error : '已部署 ' + name, !!result.start_error);
     refresh();
-  } catch (e) { toast('部署失败：' + e.message, true); }
+  } catch (e) {
+    // The reason can be long; keep it in the form after the toast has gone.
+    if (serviceDrawerIs(mode, nodeId)) document.getElementById(mode + 'Error').textContent = '部署失败：' + e.message;
+    toast('部署失败：' + e.message, true);
+  }
   finally { serviceCreateBusy.delete(key); form.disabled = false; progHide(); }
 }
 
 function addForm() {
-  return `<div class="form-grid">
-    <div><label>服务名 *（英文，作为唯一标识）</label><input id="f_name" placeholder="order-api"></div>
-    <div><label>中文名称 / 备注</label><input id="f_label" placeholder="订单服务"></div>
-    <div><label>jar 文件（从本机上传）</label>${fileBox('f_file', '.jar', false, '未选择')}</div>
-    <div><label>配置文件（可多选，放到 jar 同目录）</label>${fileBox('f_cfgs', '', true, '未选择')}</div>
-    <div><label>目标机器 jar 路径（上传时可留空，默认放到 agent 的 apps/服务名 目录）</label><input id="f_jar" placeholder="D:\\apps\\order-api\\order-api.jar"></div>
-    <div><label>前端目录（可多个，分号分隔；如 D:\\web\\dist;D:\\web\\screenv3）</label><input id="f_web" placeholder="D:\\web\\order-ui\\dist"></div>
-    <div><label>JVM 参数</label><input id="f_jvm" value="-Dfile.encoding=UTF-8 -Xms256m -Xmx512m" placeholder="-Dfile.encoding=UTF-8 -Xms256m -Xmx512m"></div>
-    <div><label>程序参数</label><input id="f_args" placeholder="--spring.profiles.active=prod"></div>
-    <div><label>JDK（下拉选已上传的，或手填目录）</label>${jdkSelectHtml('f_java')}</div>
-    <div><label>健康检查（端口或 http URL）</label><input id="f_check" placeholder="8080"></div>
-    <div><label>发布验收超时（秒，0=自动）</label><input type="number" id="f_deploy_timeout" value="0" min="0" max="600"></div>
-    <div><label>健康连续失败 N 次自动重启服务（0=关闭；需配健康检查，约 15 秒查一次）</label>
-      <input type="number" id="f_hfails" value="0" min="0"></div>
-    <div><label>启动依赖（同一机器的服务名，逗号分隔）</label><input id="f_depends" placeholder="service-b, service-c"></div>
-    <div class="chk"><input type="checkbox" id="f_auto" checked><label for="f_auto">开机自动拉起</label></div>
-    <div class="chk">
-      <input type="checkbox" id="f_restart" checked onchange="document.getElementById('f_retries').disabled=!this.checked">
-      <label for="f_restart">崩溃自动重启，连续失败</label>
-      <input type="number" id="f_retries" value="10" min="0" style="width:64px">
-      <label for="f_restart" title="连续失败达到该次数后放弃；稳定运行 5 分钟后计数清零">次后放弃（0=不限）</label>
-    </div>
-  </div>
-  <button class="primary" onclick="addSvc(false)">添加</button>
-  <button class="primary" onclick="addSvc(true)">添加并启动</button>`;
+  const node = nodes.find(n => n.id === serviceDrawerNode) || {}, win = node.os === 'windows';
+  return `<section class="form-sec"><h3>基本信息</h3><div class="form-grid">
+    <div><label for="f_name">服务名 *</label><input id="f_name" placeholder="order-api"><div class="f-hint">英文、数字、点、横线或下划线，机器内唯一</div></div>
+    <div><label for="f_label">中文名称 / 备注</label><input id="f_label" placeholder="订单服务"></div>
+  </div></section>
+  <section class="form-sec"><h3>程序</h3><div class="form-grid">
+    <div><label>JAR 文件（上传）</label>${fileBox('f_file', '.jar', false, '未选择')}<div class="f-hint">JAR 已在目标机器上时不用上传，直接填右侧路径</div></div>
+    <div><label for="f_jar">目标机器上的 JAR 路径</label><input id="f_jar" placeholder="${win ? 'D:\\apps\\order-api\\order-api.jar' : '/opt/apps/order-api/order-api.jar'}"><div class="f-hint">上传时可留空，默认放到 Agent 的 apps/服务名 目录</div></div>
+    <div class="f-wide"><label>JDK</label>${jdkSelectHtml('f_java')}</div>
+    <div><label>配置文件（上传，可多选）</label>${fileBox('f_cfgs', '', true, '未选择')}<div class="f-hint">放到 JAR 同目录</div></div>
+    <div><label for="f_jvm">JVM 参数</label><input id="f_jvm" value="-Dfile.encoding=UTF-8 -Xms256m -Xmx512m" placeholder="-Dfile.encoding=UTF-8 -Xms256m -Xmx512m"></div>
+    <div><label for="f_args">程序参数</label><input id="f_args" placeholder="--spring.profiles.active=prod"></div>
+  </div></section>
+  <section class="form-sec"><h3>监管</h3><div class="form-grid">
+    <div><label for="f_check">健康检查</label><input id="f_check" placeholder="8080"><div class="f-hint">填端口或 HTTP 地址，留空不检查</div></div>
+    <div class="chk"><input type="checkbox" id="f_auto" checked><label for="f_auto">Agent 启动时自动拉起</label></div>
+    <div class="f-wide f-inline"><input type="checkbox" id="f_restart" checked onchange="document.getElementById('f_retries').disabled=!this.checked">
+      <label for="f_restart" style="margin:0">崩溃自动重启，连续失败</label>
+      <input type="number" id="f_retries" class="f-num" value="10" min="0" aria-label="连续失败次数">
+      <label for="f_restart" style="margin:0" title="连续失败达到该次数后放弃；稳定运行 5 分钟后计数清零">次后放弃（0 = 不限）</label></div>
+  </div></section>
+  <details class="form-sec"><summary>更多设置<small>前端目录、启动依赖、发布验收</small></summary><div class="form-grid">
+    <div class="f-wide"><label for="f_web">前端目录</label><input id="f_web" placeholder="${win ? 'D:\\web\\order-ui\\dist' : '/data/web/order-ui/dist'}"><div class="f-hint">多个目录用分号分隔</div></div>
+    <div><label for="f_depends">启动依赖</label><input id="f_depends" placeholder="service-b, service-c"><div class="f-hint">同一机器上要先启动的服务名，逗号分隔</div></div>
+    <div><label for="f_deploy_timeout">发布验收超时（秒）</label><input type="number" id="f_deploy_timeout" value="0" min="0" max="600"><div class="f-hint">0 = 自动</div></div>
+    <div><label for="f_hfails">健康检查连续失败几次后重启</label><input type="number" id="f_hfails" value="0" min="0"><div class="f-hint">0 = 不自动重启；约 15 秒检查一次</div></div>
+  </div></details>
+  <div class="form-actions"><button onclick="addSvc(false)">只添加</button><button class="primary" onclick="addSvc(true)">添加并启动</button></div>`;
 }
 
 function v(id) { return document.getElementById(id).value.trim(); }

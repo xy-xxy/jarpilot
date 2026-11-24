@@ -217,30 +217,64 @@ function initSvHome() {
   loadServerInfo();
 }
 
+const serverMetricsKey = '@server'; // 节点 ID 是十六进制，不会与它重名
+
+function serverMetaFacts(d) {
+  const s = d.sysinfo || {}, facts = [];
+  if (d.process_mem > 0) facts.push(`<span title="控制端进程占用的内存">进程内存 ${fmtGB(d.process_mem)}</span>`);
+  if (s.disk_total > 0) {
+    const free = Math.max(0, s.disk_total - (s.disk_used || 0)), percent = free / s.disk_total * 100;
+    facts.push(`<span class="${percent < 10 ? 'err-text' : percent < 20 ? 'warn-text' : ''}" title="${esc('数据目录 ' + (d.data_dir || ''))}">数据目录剩余 ${fmtGB(free)}（${percent.toFixed(0)}%）</span>`);
+  }
+  if (Number.isFinite(d.online_users)) facts.push(`<span title="最近 2 分钟有请求的账号；会话 ${Number(d.online_sessions) || 0} 个">在线账号 ${d.online_users} 个</span>`);
+  if (d.tls_expires_at) {
+    const days = Math.floor((new Date(d.tls_expires_at) - Date.now()) / 86400000);
+    if (Number.isFinite(days)) facts.push(`<span class="${days < 7 ? 'err-text' : days < 30 ? 'warn-text' : ''}" title="${esc('控制端正在使用的 TLS 证书，到期时间 ' + fmtDateTime(d.tls_expires_at))}">TLS 证书${days < 0 ? '已过期' : '剩余 ' + days + ' 天'}</span>`);
+  }
+  return facts.map(fact => ' · ' + fact).join('');
+}
+
+// 只统计当前账号能看到的机器。
+function machineLinkTile() {
+  const online = nodes.filter(node => node.online), measured = online.filter(node => node.latency_probe && !node.latency_error && Number.isFinite(node.latency_ms));
+  const slowest = measured.slice().sort((a, b) => b.latency_ms - a.latency_ms)[0], timeouts = online.filter(node => node.latency_probe && node.latency_error).length;
+  const average = measured.length ? measured.reduce((sum, node) => sum + node.latency_ms, 0) / measured.length : 0;
+  const offline = nodes.length - online.length, mismatched = svVersion ? online.filter(node => node.version !== svVersion).length : 0;
+  const lines = [
+    measured.length ? `<span>平均延迟 ${average < 10 ? average.toFixed(1) : average.toFixed(0)} ms${timeouts ? ` · <span class="err-text">${timeouts} 台超时</span>` : ''}</span>` : timeouts ? `<span class="err-text">${timeouts} 台测延迟超时</span>` : '',
+    slowest && measured.length > 1 ? `<span class="sit-slowest" title="${esc('延迟最高的机器：' + (slowest.label || slowest.name))}">最慢 <button type="button" class="sit-link" onclick="selNode(${jsArg(slowest.id)})">${esc(slowest.label || slowest.name)}</button> ${slowest.latency_ms} ms</span>` : '',
+    mismatched ? `<span class="warn-text" title="Agent 与控制端版本不同，可在下方批量升级">${mismatched} 台版本不一致</span>` : online.length && svVersion ? '<span>版本全部一致</span>' : ''
+  ].filter(Boolean);
+  return siTile('机器连接', `<span class="cpu-summary"><b>${online.length} / ${nodes.length}</b><span class="lbl">在线${offline ? ` · <span class="err-text">${offline} 离线</span>` : ''}</span></span><span class="sit-lines">${lines.join('')}</span>`, null);
+}
+
 async function loadServerInfo() {
   const box = document.getElementById('svData');
   if (!box || svBusy) return;
   svBusy = true;
   try {
     const d = await api('GET', '/api/server/info');
+    const versionChanged = svVersion !== (d.version || '');
     svVersion = d.version || '';
+    if (versionChanged) renderBatchUp();
     const s = d.sysinfo || {};
     svPlatform = s.os && s.arch ? s.os + '/' + s.arch : '';
     svUpgradeInfo = d.upgrade || { supported: false, reason: '当前控制端版本未提供线上升级能力', busy: false };
     renderServerUpgrade();
     if (svUpgradeRoleReady && myRole === 'admin' && svUpgradeInfo.busy && !svUpgrade.busy && svUpgrade.phase === 'idle') startServerUpgradeWatch('');
-    const cpuOk = s.cpu_percent != null && s.cpu_percent >= 0;
+    rememberMachineMetrics(serverMetricsKey, s);
     box.innerHTML =
-      siTile('CPU', `<span class="cpu-summary"><b>${cpuOk ? s.cpu_percent.toFixed(1) + '%' : '-'}</b><span class="lbl">${s.num_cpu} 核</span></span>${cpuCoreBars(s)}`, null) +
+      cpuTile(s) +
       siTile('内存', memoryMiniView(s), null) +
-      siTile('物理磁盘', physicalDisksInline(s), null) +
+      siTile('物理磁盘', fullestMountLine(s) + physicalDisksInline(s), null) +
+      machineIOTiles(s, serverMetricsKey) + machineLinkTile() +
       siTile('系统信息', systemInfoTile(s), null);
     const meta = document.getElementById('svMeta');
     if (meta) {
       meta.innerHTML = `<div class="d-note" style="margin:2px 0 0 2px">
         主机名 ${esc(s.hostname)} · ${esc(s.os)}/${esc(s.arch)}
         · 服务端 v${esc(d.version)} · 监听 ${esc(d.listen_addr)}
-        · 启动于 ${esc(d.started_at)} · 节点 ${d.nodes} 台 / 在线 ${d.online} 台</div>`;
+        · 启动于 ${esc(d.started_at)}${serverMetaFacts(d)}</div>`;
     }
   } catch (e) {
     box.innerHTML = '<span class="lbl">读取失败: ' + esc(e.message) + '</span>';

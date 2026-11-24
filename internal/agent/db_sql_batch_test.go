@@ -12,7 +12,7 @@ import (
 )
 
 func TestPrepareSQLBatch(t *testing.T) {
-	statements, err := prepareSQLBatch("-- first; comment\nUPDATE items SET name='a;''b'; /* between; */ SELECT `odd;name` FROM items; # tail")
+	statements, err := prepareSQLBatch("mysql", "-- first; comment\nUPDATE items SET name='a;''b'; /* between; */ SELECT `odd;name` FROM items; # tail")
 	if err != nil || len(statements) != 2 || !strings.Contains(statements[0], "'a;''b'") || !strings.Contains(statements[1], "`odd;name`") {
 		t.Fatalf("split SQL: %#v, %v", statements, err)
 	}
@@ -23,7 +23,7 @@ func TestPrepareSQLBatch(t *testing.T) {
 		"UPDATE items SET value=1; BEGIN UPDATE items SET value=2; END;",
 		"UPDATE items SET value='unterminated; SELECT 1",
 	} {
-		if _, err := prepareSQLBatch(script); err == nil {
+		if _, err := prepareSQLBatch("mysql", script); err == nil {
 			t.Errorf("unsafe batch accepted: %q", script)
 		}
 	}
@@ -118,13 +118,13 @@ func TestRunSQLBatchRollsBackOnFailure(t *testing.T) {
 	db := sql.OpenDB(batchTestConnector{state})
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err := runSQLBatch(context.Background(), db, []string{"UPDATE items SET value=value+1", "UPDATE FAIL"}); err == nil || !strings.Contains(err.Error(), "第 2 条 SQL 失败，前 1 条已回滚") {
+	if _, err := runSQLBatch(context.Background(), db, "mysql", []string{"UPDATE items SET value=value+1", "UPDATE FAIL"}); err == nil || !strings.Contains(err.Error(), "第 2 条 SQL 失败，前 1 条已回滚") {
 		t.Fatalf("missing rollback error: %v", err)
 	}
 	if state.value != 0 {
 		t.Fatalf("failed batch committed value %d", state.value)
 	}
-	result, err := runSQLBatch(context.Background(), db, []string{"UPDATE items SET value=value+1", "SELECT value FROM items"})
+	result, err := runSQLBatch(context.Background(), db, "mysql", []string{"UPDATE items SET value=value+1", "SELECT value FROM items"})
 	if err != nil {
 		t.Fatal(err)
 	}

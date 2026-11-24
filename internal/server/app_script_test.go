@@ -49,3 +49,40 @@ func TestAppScriptRejectsOtherPaths(t *testing.T) {
 		t.Errorf("POST: code %d", w.Code)
 	}
 }
+
+// The scripts share one global scope: a let or const that repeats a name of
+// another script stops that whole script from loading.
+func TestAppScriptsDeclareGlobalsOnce(t *testing.T) {
+	entries, err := appScriptFS.ReadDir("web/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declaration := regexp.MustCompile(`(?m)^(let|const|class|(?:async )?function) (.*)$`)
+	name := regexp.MustCompile(`^[A-Za-z_$][\w$]*`)
+	seen := map[string]string{}
+	for _, entry := range entries {
+		data, err := appScriptFS.ReadFile("web/app/" + entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range declaration.FindAllStringSubmatch(string(data), -1) {
+			names := []string{name.FindString(match[2])}
+			if match[1] == "let" {
+				// let a = 1, b, c = 2;
+				for _, more := range regexp.MustCompile(`, ([A-Za-z_$][\w$]*)(?: =|,|;)`).FindAllStringSubmatch(match[2], -1) {
+					names = append(names, more[1])
+				}
+			}
+			for _, declared := range names {
+				if declared == "" {
+					continue
+				}
+				kind := strings.TrimPrefix(match[1], "async ")
+				if other, ok := seen[declared]; ok && (kind != "function" || !strings.HasPrefix(other, "function ")) {
+					t.Errorf("%s declares %s, also declared in %s", entry.Name(), declared, other)
+				}
+				seen[declared] = kind + " " + entry.Name()
+			}
+		}
+	}
+}

@@ -15,7 +15,7 @@ import (
 	"jarpilot/internal/securefile"
 )
 
-// DBManager 管理本节点配置的数据库连接（redis/mysql/oracle/dm，可多条）
+// DBManager 管理本节点配置的数据库连接（类型见 dbTypes，可多条）
 type DBManager struct {
 	mu    sync.Mutex
 	path  string
@@ -63,14 +63,12 @@ func (m *DBManager) saveConnsLocked(conns map[string]proto.DBConn) error {
 	return writeDBConfigAtomic(m.path, data)
 }
 
-func validDBType(t string) bool { return t == "redis" || t == "mysql" || t == "oracle" || t == "dm" }
-
 func validateDBConn(c proto.DBConn) error {
 	if strings.TrimSpace(c.Name) == "" || len(c.Name) > 128 || strings.ContainsAny(c.Name, "/\\") || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 {
 		return fmt.Errorf("连接名不能为空、不能含斜杠或控制字符且不能超过 128 字节")
 	}
 	if !validDBType(c.Type) {
-		return fmt.Errorf("未知数据库类型 %q（redis/mysql/oracle/dm）", c.Type)
+		return fmt.Errorf("未知数据库类型 %q（%s）", c.Type, strings.Join(dbTypes, "/"))
 	}
 	if strings.TrimSpace(c.Host) == "" || c.Port <= 0 || c.Port > 65535 {
 		return fmt.Errorf("主机必填，端口须为 1 至 65535")
@@ -237,10 +235,10 @@ func (m *DBManager) PingExpected(name, expected string) (map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
-	switch c.Type {
-	case "redis":
+	switch {
+	case c.Type == "redis":
 		return redisPing(c)
-	case "mysql", "oracle", "dm":
+	case isSQLType(c.Type):
 		return sqlPing(c)
 	default:
 		return nil, fmt.Errorf("未知类型 %q", c.Type)
@@ -257,8 +255,8 @@ func (m *DBManager) Query(name, query string) (map[string]any, error) {
 
 func (m *DBManager) QueryExpected(name, query, expected string) (map[string]any, error) {
 	readOnly := false
-	if configured, ok := m.get(name); ok && (configured.Type == "mysql" || configured.Type == "oracle" || configured.Type == "dm") {
-		if statements, err := prepareSQLBatch(query); err == nil && len(statements) == 1 && !sqlSelectInto.MatchString(statements[0]) && !sqlExplainAnalyze.MatchString(statements[0]) {
+	if configured, ok := m.get(name); ok && isSQLType(configured.Type) {
+		if statements, err := splitSQLStatements(configured.Type, query); err == nil && len(statements) == 1 && !sqlSelectInto.MatchString(statements[0]) && !sqlExplainAnalyze.MatchString(statements[0]) {
 			switch sqlStatementKeyword(statements[0]) {
 			case "SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN":
 				readOnly = true
@@ -276,13 +274,13 @@ func (m *DBManager) QueryExpected(name, query, expected string) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	if readOnly && c.Type != "mysql" && c.Type != "oracle" && c.Type != "dm" {
+	if readOnly && !isSQLType(c.Type) {
 		return nil, fmt.Errorf("数据库连接配置已变化，请重新执行")
 	}
-	switch c.Type {
-	case "redis":
+	switch {
+	case c.Type == "redis":
 		return redisQuery(c, query)
-	case "mysql", "oracle", "dm":
+	case isSQLType(c.Type):
 		return sqlQuery(c, query)
 	default:
 		return nil, fmt.Errorf("未知类型 %q", c.Type)
@@ -298,7 +296,7 @@ func (m *DBManager) QueryBatchExpected(name, query, expected string) (map[string
 	if err != nil {
 		return nil, err
 	}
-	if c.Type != "mysql" && c.Type != "oracle" && c.Type != "dm" {
+	if !isSQLType(c.Type) {
 		return nil, fmt.Errorf("批量事务只支持 SQL 数据库")
 	}
 	return sqlBatchQuery(c, query)

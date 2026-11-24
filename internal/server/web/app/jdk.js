@@ -15,7 +15,7 @@ async function loadJdks(rerender) {
 
 function openJdk() {
   const n = nodes.find(x => x.id === selId) || {};
-  document.getElementById('jdkTitle').textContent = `JDK 管理 - ${n.label || n.name || ''}`;
+  document.getElementById('jdkTitle').textContent = `JDK 管理 · ${n.label || n.name || ''}`;
   openDrawer('jdkDrawer');
   document.getElementById('jdkBody').innerHTML = '<div class="empty">加载中…</div>';
   loadJdks(true);
@@ -27,52 +27,43 @@ function renderJdk() {
   const rows = jdkList.map(j => {
     const certs = Array.isArray(j.imported_certs) ? j.imported_certs : [];
     const certificates = j.cert_error ? `<span style="color:var(--bad)" title="${esc(j.cert_error)}">记录读取失败</span>` : certs.length ? `<details><summary>${certs.length} 张</summary>${certs.map(c => `<div style="margin:6px 0;font-size:12px;line-height:1.6"><strong>${esc(c.alias)}</strong><br>名称：${esc(c.subject)}<br>签发者：${esc(c.issuer)}<br>有效期：${esc(c.not_before)} 至 ${esc(c.not_after)}<br>SHA-256：<code style="word-break:break-all">${esc(c.sha256)}</code><br>导入：${esc(c.imported_at)}</div>`).join('')}</details>` : '暂无';
-    return `<tr>
-    <td><strong>${esc(j.name)}</strong><br><span class="d-note">${j.external ? '机器已有 · 仅登记' : 'JarPilot 安装'}</span></td>
-    <td>${j.has_java ? '<span class="tag ok">可用</span>' : '<span class="tag FAIL">缺 bin/java</span>'}</td>
-    <td>${esc(j.mod_time)}</td>
-    <td class="jar" title="${esc(j.path)}">${esc(j.path)}</td>
-    <td>${certificates}</td>
-    <td>${canManage() && j.has_java ? `<button data-jdk-name="${esc(j.name)}" ${supportsCertImport ? '' : 'disabled title="请先升级目标 Agent"'} onclick="chooseJdkCert(this.dataset.jdkName)">导入证书</button>` : ''}${canManage() ? j.external ? `<button data-jdk-name="${esc(j.name)}" onclick="unregisterJdk(this.dataset.jdkName)">移除登记</button>` : `<button class="danger" data-jdk-name="${esc(j.name)}" onclick="delJdk(this.dataset.jdkName)">删除</button>` : ''}</td>
-  </tr>`; }).join('');
+    return `<div class="jdk-item">
+    <div class="jdk-item-main"><strong>${esc(j.name)}</strong> ${j.has_java ? '<span class="tag ok">可用</span>' : '<span class="tag FAIL">缺 bin/java</span>'} <span class="d-note" style="display:inline;margin:0">${j.external ? '机器已有 · 仅登记' : 'JarPilot 安装'} · ${esc(j.mod_time)}</span>
+      <div class="svc-sub" title="${esc(j.path)}">${esc(j.path)}</div>
+      <div class="jdk-item-certs"><span class="d-note" style="display:inline;margin:0">手动导入证书：</span>${certificates}</div></div>
+    <div class="jdk-item-actions">${canManage() && j.has_java ? `<button data-jdk-name="${esc(j.name)}" ${supportsCertImport ? '' : 'disabled title="请先升级目标 Agent"'} onclick="chooseJdkCert(this.dataset.jdkName)">导入证书</button>` : ''}${canManage() ? j.external ? `<button data-jdk-name="${esc(j.name)}" onclick="unregisterJdk(this.dataset.jdkName)">移除登记</button>` : `<button class="danger" data-jdk-name="${esc(j.name)}" onclick="delJdk(this.dataset.jdkName)">删除</button>` : ''}</div>
+  </div>`; }).join('');
   document.getElementById('jdkBody').innerHTML = `
-    <h3 class="d-sec">上传 / 更新 JDK</h3>
-    <div style="background:var(--bg);border-radius:8px;padding:10px 12px;margin-bottom:14px">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-        <input id="jdk_name" placeholder="名称，如 jdk8、jdk17"
-          style="width:160px;padding:5px 8px;font-size:12.5px;border:1px solid var(--border);border-radius:6px">
-        <button class="primary" onclick="pickJdk()">选择压缩包并上传</button>
-      </div>
-      <div class="d-note" style="margin:8px 0 0">支持 zip / tar.gz（绿色版 JDK 压缩包，自动剥离顶层目录解压到 agent 数据目录 jdk/名称/）；
-      名称已存在则整体替换（更新 JDK）。装好后在添加/修改服务时即可下拉选择。</div>
-    </div>
-    ${canManage() ? `<h3 class="d-sec">登记机器已有 JDK</h3>
-    <div style="background:var(--bg);border-radius:8px;padding:10px 12px;margin-bottom:14px">
-      <div class="responsive-toolbar"><input id="jdkExistingName" placeholder="显示名称，如 bisheng-25" style="max-width:200px"><input id="jdkExistingPath" placeholder="机器上的 JDK 绝对目录，如 /opt/jdk25" style="flex:1;min-width:220px"><button type="button" onclick="registerExistingJdk()" ${supportsRegister ? '' : 'disabled title="请先升级目标 Agent"'}>登记 JDK</button></div>
-      <div class="d-note">Agent 验证 bin/java 后保存登记；移除登记不会删除机器上的 JDK 文件。</div>
-    </div>` : ''}
-    ${canManage() && supportsCertImport && jdkList.some(j => j.has_java) ? `<h3 class="d-sec">导入 JDK 证书</h3>
-      <div style="background:var(--bg);border-radius:8px;padding:10px 12px;margin-bottom:14px">
-        <div class="form-grid">
-          <div><label>目标 JDK</label><select id="jdkCertName">${jdkList.filter(j => j.has_java).map(j => `<option value="${esc(j.name)}">${esc(j.name)}</option>`).join('')}</select></div>
-          <div><label>名称 / 别名</label><input id="jdkCertAlias" placeholder="例如 company-https"></div>
-          <div><label>CRT 证书文件</label><div class="jdk-cert-picker"><input id="jdkCertCRT" type="file" accept=".crt,.cer,.pem,.der" style="display:none" onchange="jdkCertFileChanged()"><button type="button" onclick="document.getElementById('jdkCertCRT').click()">📄 选择 CRT</button><span id="jdkCertFileName" class="file-name">未选择文件 · 最大 1 MB</span></div></div>
-          <div><label>JDK cacerts 密码（留空使用 changeit）</label><input id="jdkCertPassword" type="password" autocomplete="new-password"></div>
-        </div>
-        <p class="d-note">将 CRT 导入此 JDK 的 cacerts 信任库，先备份原文件。已运行的 Java 服务需重启后使用新信任设置。</p>
-        <button class="primary" type="button" onclick="uploadJdkCert()">上传并导入</button>
-      </div>` : ''}
-    <h3 class="d-sec">JDK 列表（${jdkList.length}）</h3>
+    <section class="form-sec"><h3>已有 JDK <span class="card-count">${jdkList.length ? jdkList.length + ' 个' : ''}</span></h3>
     ${jdkErr
       ? agentTooOld(jdkErr)
       : (rows
-        ? `<div class="table-scroll"><table><thead><tr><th>名称</th><th>java</th><th>目录时间</th><th>路径</th><th>手动导入证书</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
-        : '<div class="d-note">暂无，上传一个吧</div>')}`;
+        ? `<div class="jdk-list">${rows}</div>`
+        : '<div class="d-note">还没有 JDK。上传压缩包安装，或登记机器上已有的 JDK。</div>')}<div style="height:8px"></div></section>
+    <section class="form-sec"><h3>上传压缩包安装</h3><div class="form-grid">
+      <div class="f-wide"><label for="jdk_name">名称 *</label><div class="f-inline"><input id="jdk_name" placeholder="名称，如 jdk8、jdk17"><button class="primary" onclick="pickJdk()">选择压缩包并上传</button></div>
+      <div class="f-hint">支持绿色版 JDK 的 zip / tar.gz，自动去掉顶层目录，解压到 Agent 数据目录 jdk/名称/。名称已存在则整体替换。</div></div></div></section>
+    ${canManage() ? `<section class="form-sec"><h3>登记机器上已有的 JDK</h3><div class="form-grid">
+      <div><label for="jdkExistingName">显示名称 *</label><input id="jdkExistingName" placeholder="bisheng-25"></div>
+      <div><label for="jdkExistingPath">绝对目录 *</label><input id="jdkExistingPath" placeholder="/opt/jdk25"></div>
+      <div class="f-wide f-inline"><button type="button" onclick="registerExistingJdk()" ${supportsRegister ? '' : 'disabled title="请先升级目标 Agent"'}>登记 JDK</button><span class="f-hint" style="margin:0">Agent 验证 bin/java 后保存登记；移除登记不会删除机器上的文件。</span></div>
+    </div></section>` : ''}
+    ${canManage() && supportsCertImport && jdkList.some(j => j.has_java) ? `<details class="form-sec" id="jdkCertSection"><summary>导入证书到 JDK<small>把 CRT 加入 cacerts 信任库</small></summary>
+        <div class="form-grid">
+          <div><label for="jdkCertName">目标 JDK</label><select id="jdkCertName">${jdkList.filter(j => j.has_java).map(j => `<option value="${esc(j.name)}">${esc(j.name)}</option>`).join('')}</select></div>
+          <div><label for="jdkCertAlias">名称 / 别名 *</label><input id="jdkCertAlias" placeholder="例如 company-https"></div>
+          <div><label>CRT 证书文件 *</label><div class="jdk-cert-picker"><input id="jdkCertCRT" type="file" accept=".crt,.cer,.pem,.der" style="display:none" onchange="jdkCertFileChanged()"><button type="button" onclick="document.getElementById('jdkCertCRT').click()">选择 CRT</button><span id="jdkCertFileName" class="file-name">未选择文件 · 最大 1 MB</span></div></div>
+          <div><label for="jdkCertPassword">cacerts 密码</label><input id="jdkCertPassword" type="password" autocomplete="new-password"><div class="f-hint">留空使用 changeit</div></div>
+        </div>
+        <p class="d-note">导入前先备份 cacerts。已运行的 Java 服务需重启后使用新信任设置。</p>
+        <div style="margin-bottom:10px"><button class="primary" type="button" onclick="uploadJdkCert()">上传并导入</button></div>
+      </details>` : ''}`;
 }
 
 function chooseJdkCert(name) {
   const select = document.getElementById('jdkCertName');
   if (!select) return;
+  document.getElementById('jdkCertSection').open = true;
   select.value = name;
   select.scrollIntoView({ block: 'center', behavior: 'smooth' });
   document.getElementById('jdkCertAlias').focus();

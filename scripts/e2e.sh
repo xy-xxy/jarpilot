@@ -115,6 +115,22 @@ expect_contains "管理员经正向 Agent 执行终端命令" 'jarpilot-terminal
 expect_contains "正向与反向 Agent 支持机器环境变量" '"machine_env":true.*"machine_env":true' sh -c "curl -s $BASE/api/nodes | tr -d '\n'"
 expect_contains "反向 Agent 可离线读取系统时间与时区" '"utc_ms":.*"time_zone":' curl -s "$BASE/api/nodes/$N1/system-time"
 expect_contains "正向 Agent 可离线读取系统时间与时区" '"utc_ms":.*"time_zone":' curl -s "$BASE/api/nodes/$N2/system-time"
+# Mixed-version runs skip this: 0.63.1 neither reports these values nor adds the clock offset.
+if [ -z "${E2E_SERVER_BIN:-}${E2E_AGENT_BIN:-}" ]; then
+  check "机器与控制端上报负载、挂载点、时间差和进程内存" python3 - "$BASE" "$N1" "$N2" <<'EOF'
+import base64,json,sys,urllib.request
+base,nodes=sys.argv[1],sys.argv[2:]
+def call(path):
+    request=urllib.request.Request(base+path,headers={'Authorization':'Basic '+base64.b64encode(b'admin:e2e-admin-password-123').decode()})
+    with urllib.request.urlopen(request,timeout=20) as response: return json.load(response)
+for node in nodes:
+    info=call('/api/nodes/'+node+'/sysinfo')
+    assert len(info['load'])==3 and info['mounts'] and abs(info['clock_offset_ms'])<2000, info
+    assert all(m['path'] and m['total']>=m['used'] for m in info['mounts']), info
+server=call('/api/server/info')
+assert server['process_mem']>1<<20 and len(server['sysinfo']['load'])==3 and server['online_users']>=0 and 'tls_expires_at' not in server, server
+EOF
+fi
 ENV_REV1=$(curl -s "$BASE/api/nodes/$N1/machine-env" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
 ENV_REV2=$(curl -s "$BASE/api/nodes/$N2/machine-env" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
 expect_contains "设置反向 Agent 机器环境变量" '"revision"' curl -s -X PUT "$BASE/api/nodes/$N1/machine-env" -d "{\"values\":{\"JARPILOT_E2E_ENV\":\"from-node-1\"},\"expected\":\"$ENV_REV1\"}"
@@ -188,10 +204,44 @@ expect_contains "Nacos 2.x 鉴权后读取命名空间" '"id":"public"' curl -s 
 expect_contains "Nacos 3.x 鉴权后读取配置列表" '"data_id":"app.yml"' curl -s -X POST "$BASE/api/nodes/$N2/services/nacos-v3/nacos" -d '{"op":"configs","major":3,"port":17748,"username":"nacos","password":"secret","namespace_id":"public","page_no":1,"page_size":50}'
 expect_contains "Nacos 3.x 发布配置" '"result":"ok"' curl -s -X POST "$BASE/api/nodes/$N2/services/nacos-v3/nacos" -d '{"op":"config_publish","major":3,"port":17748,"username":"nacos","password":"secret","namespace_id":"public","group":"DEFAULT_GROUP","data_id":"app.yml","content":"a: 2","config_type":"yaml"}'
 
-printf '#!/bin/sh\nwhile :; do sleep 1; done\n' > "$WORK/fake-service-bin"
+printf '#!/bin/sh\n[ "$1" = --version ] && echo mock v=1 && exit 0\nwhile :; do sleep 1; done\n' > "$WORK/fake-service-bin"
 expect_contains "反向节点部署 Redis 缓存服务" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N1/binary-service" -F 'name=cache-e2e' -F 'kind=redis' -F 'bind=127.0.0.1' -F 'port=6379' -F "file=@$WORK/fake-service-bin"
 expect_contains "正向节点部署 MinIO 文件服务" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N2/binary-service" -F 'name=minio-e2e' -F 'kind=minio' -F 'bind=127.0.0.1' -F 'port=9000' -F 'console_port=9001' -F "file=@$WORK/fake-service-bin"
 expect_contains "反向节点部署 RustFS 文件服务" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N1/binary-service" -F 'name=rustfs-e2e' -F 'kind=rustfs' -F 'bind=127.0.0.1' -F 'port=9002' -F 'console_port=9003' -F "file=@$WORK/fake-service-bin"
+# Older Server/Agent binaries (E2E_*_BIN) only accept bare programs.
+if curl -s "$BASE/api/nodes" | grep -q '"binary_packages":true'; then
+  mkdir -p "$WORK/redis-pkg/redis-8/src" && cp "$WORK/fake-service-bin" "$WORK/redis-pkg/redis-8/src/redis-server" && chmod 755 "$WORK/redis-pkg/redis-8/src/redis-server"
+  tar -czf "$WORK/redis-pkg.tar.gz" -C "$WORK/redis-pkg" redis-8
+  expect_contains "正向节点从安装包部署 Redis" '"result":"installed"' curl -s -X POST "$BASE/api/nodes/$N2/binary-service" -F 'name=cache-pkg-e2e' -F 'kind=redis' -F 'bind=127.0.0.1' -F 'port=6381' -F "file=@$WORK/redis-pkg.tar.gz"
+  mkdir -p "$WORK/redis-src/redis-8/src" && printf 'int main(void){}\n' > "$WORK/redis-src/redis-8/src/server.c"
+  tar -czf "$WORK/redis-src.tar.gz" -C "$WORK/redis-src" redis-8
+  expect_contains "Redis 源码包被拒绝并说明原因" '源码包' curl -s -X POST "$BASE/api/nodes/$N1/binary-service" -F 'name=cache-src-e2e' -F 'kind=redis' -F 'bind=127.0.0.1' -F 'port=6382' -F "file=@$WORK/redis-src.tar.gz"
+  printf '#!/bin/sh\necho "$0: error while loading shared libraries: libjp-e2e.so.1: cannot open shared object file: No such file or directory" >&2\nexit 127\n' > "$WORK/unrunnable-bin"
+  expect_contains "目标机器不能运行的程序在部署时被拒绝并说明原因" '缺少动态库 libjp-e2e.so.1' curl -s -X POST "$BASE/api/nodes/$N1/binary-service" -F 'name=cache-bad-e2e' -F 'kind=redis' -F 'bind=127.0.0.1' -F 'port=6383' -F "file=@$WORK/unrunnable-bin"
+fi
+if curl -s "$BASE/api/nodes" | grep -q '"remove_files":true'; then
+  check "删除服务时按所选项删除文件，未选的保留" python3 - "$BASE" "$N2" "$WORK/a2" <<'EOF'
+import base64,json,os,sys,urllib.request,urllib.error
+base,node,home=sys.argv[1:]
+def call(path,method='GET'):
+    request=urllib.request.Request(base+path,headers={'Authorization':'Basic '+base64.b64encode(b'admin:e2e-admin-password-123').decode()},method=method)
+    with urllib.request.urlopen(request,timeout=60) as response: return json.load(response)
+service='/api/nodes/'+node+'/services/cache-pkg-e2e'
+plan=call(service+'/remove-plan')
+items={item['id']:item for item in plan['items']}
+assert not items['program'].get('blocked') and items['program']['files']>0 and 'data-cache' in items, items
+try: call(service+'?items=program&revision=stale','DELETE')
+except urllib.error.HTTPError as error: assert error.code==502
+else: raise AssertionError('stale plan was accepted')
+assert os.path.isdir(home+'/apps/cache-pkg-e2e')
+result=call(service+'?items=program&revision='+plan['revision'],'DELETE')
+assert len(result['removed'])==1 and not result['failed'], result
+assert not os.path.exists(home+'/apps/cache-pkg-e2e') and os.path.isdir(home+'/cache/cache-pkg-e2e') and not os.path.exists(home+'/services/cache-pkg-e2e.yaml')
+EOF
+fi
+if curl -s "$BASE/api/nodes" | grep -q '"disk_mount":true'; then
+  expect_contains "正向节点返回磁盘信息或不支持的原因" '"supported":' curl -s "$BASE/api/nodes/$N2/disks"
+fi
 expect_contains "文件服务已注册并保留类型" '"kind":"rustfs"' curl -s "$BASE/api/nodes/$N1/services/rustfs-e2e"
 
 # JAR/JDK preflight reads class-file headers before a service is registered.
@@ -325,6 +375,43 @@ fi
 expect_contains "达梦连接已登记" '"result":"ok"' curl -s -X POST "$BASE/api/nodes/$N1/db" -d '{"name":"dameng-e2e","type":"dm","host":"127.0.0.1","port":1,"user":"APP","db_name":"BUSINESS"}'
 expect_contains "达梦连接出现在列表" '"type":"dm"' curl -s "$BASE/api/nodes/$N1/db"
 expect_contains "达梦驱动已尝试连接" '"ok":false' curl -s -X POST "$BASE/api/nodes/$N1/db/dameng-e2e/ping" -d '{}'
+# The same for PostgreSQL and SQL Server, and for the datasource of Nacos.
+# Mixed-version runs skip this: 0.63.1 knows neither.
+if [ -z "${E2E_SERVER_BIN:-}${E2E_AGENT_BIN:-}" ]; then
+  for kind in postgresql sqlserver; do
+    expect_contains "$kind 连接已登记" '"result":"ok"' curl -s -X POST "$BASE/api/nodes/$N1/db" -d "{\"name\":\"$kind-e2e\",\"type\":\"$kind\",\"host\":\"127.0.0.1\",\"port\":1,\"user\":\"app\",\"password\":\"p\"}"
+    expect_contains "$kind 驱动已尝试连接" '"ok":false' curl -s -X POST "$BASE/api/nodes/$N1/db/$kind-e2e/ping" -d '{}'
+  done
+  check "Nacos 数据库设置：读取、拒绝缺插件、保存、还原，密码不外传" python3 - "$BASE" "$N1" "$WORK/a1/apps/nacos-v2/nacos/conf/application.properties" <<'EOF'
+import base64,json,os,sys,urllib.error,urllib.request
+base,node,path=sys.argv[1:]
+def call(body,service='services/nacos-v2/'):
+    request=urllib.request.Request(f'{base}/api/nodes/{node}/{service}nacos/database',method='POST',data=json.dumps(body).encode(),
+        headers={'Authorization':'Basic '+base64.b64encode(b'admin:e2e-admin-password-123').decode(),'Content-Type':'application/json'})
+    try:
+        with urllib.request.urlopen(request,timeout=60) as response: return response.status,json.load(response)
+    except urllib.error.HTTPError as error: return error.code,json.load(error)
+original=open(path).read()
+status,info=call({'op':'get','db':{'type':''}})
+assert status==200 and info['db']['type']=='' and info['mode']=='cluster', info
+mysql={'type':'mysql','host':'127.0.0.1','port':1,'name':'nacos','user':'u','password':'p,w'}
+status,reply=call({'op':'set','db':{**mysql,'type':'dm'},'revision':info['revision']})
+assert status==502 and '缺少' in reply['error'] and open(path).read()==original, reply
+status,reply=call({'op':'set','db':mysql,'revision':'stale'})
+assert status==502 and open(path).read()==original, reply
+status,saved=call({'op':'set','db':mysql,'revision':info['revision']})
+text=open(path).read()
+assert status==200 and saved['password_set'] and 'p,w' not in json.dumps(saved) and 'db.password.0=p,w' in text and 'spring.datasource.platform=mysql' in text, (saved,text)
+assert os.stat(path).st_mode&0o077==0 and open(path+'.bak').read()==original
+status,test=call({'op':'test','db':{**mysql,'password':'','keep_password':True},'revision':saved['revision']})
+assert status==200 and test['ok'] is False and test['error'], test
+status,reply=call({'op':'set','db':{'type':''},'revision':saved['revision']})
+assert status==502 and '集群' in reply['error'], reply
+status,test=call({'op':'test','db':mysql},'')
+assert status==200 and test['ok'] is False, test
+open(path,'w').write(original)
+EOF
+fi
 
 SPEC=$(curl -s "$B2" | python3 -c "import json,sys; s=json.load(sys.stdin)['spec']; s['web_dir_notes']={s['web_dirs'][0]:'site-main'}; print(json.dumps(s))")
 curl -s -X PUT "$B2" -d "$SPEC" > /dev/null

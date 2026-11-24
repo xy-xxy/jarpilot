@@ -61,7 +61,7 @@ const run = `<script>
   assert(terminal&&!terminal.disabled,'developer role cannot select terminal button');
   terminal.checked=true; await saveRoleEditor();
   assert(roleTest.roles.find(role=>role.id==='developer').actions.includes('machine.terminal'),'newly granted button was not saved');
-  select.value='__new__'; renderRoleEditor();
+  select.value='__new__'; renderRoleEditor(); setAccountTab('roles');
   const roleCount=roleTest.roles.length;
   await saveRoleEditor();
   assert(roleTest.roles.length===roleCount&&document.activeElement===document.getElementById('roleEditorName'),'empty role name was not focused');

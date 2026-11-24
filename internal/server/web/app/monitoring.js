@@ -43,6 +43,7 @@ function eventsCardHtml() {
       <button data-icon="✓" type="button" id="eventsAckAll" data-role-action="service.control" onclick="ackEvents([], true)">全部确认</button>
       <label class="card-option"><input type="checkbox" ${eventsShowAcked ? 'checked' : ''} onchange="eventsShowAcked=this.checked;renderEvents()"> 显示已确认与恢复记录</label>
     </h2>
+    <div id="homeProblems" class="home-problems" hidden></div>
     <div id="eventsWrap" class="d-note">正在读取告警…</div>
   </div>`;
 }
@@ -82,40 +83,31 @@ setInterval(loadEvents, 15000);
 
 // ---- 资源历史曲线 ----
 let historyRange = (() => { try { return localStorage.getItem('jp_hist_range') || '24h'; } catch (_) { return '24h'; } })();
-let historyOpen = (() => { try { return localStorage.getItem('jp_hist_open') === '1'; } catch (_) { return false; } })();
 let historyTicket = 0;
 let historyCharts = [];
 const historyRanges = [['1h', '1 小时'], ['6h', '6 小时'], ['24h', '24 小时'], ['7d', '7 天']];
 const historyRangeSeconds = { '1h': 3600, '6h': 21600, '24h': 86400, '7d': 604800 };
 
 function historyBoxHtml() {
-  return `<details id="historyBox" class="history-box" data-role-menu="monitoring" ${historyOpen ? 'open' : ''} ontoggle="historyToggled(this.open)">
-    <summary>资源历史曲线</summary>
-    <div class="history-toolbar"><span class="lbl">时间范围</span>
-      ${historyRanges.map(([id, label]) => `<button type="button" class="history-range${id === historyRange ? ' active' : ''}" data-range="${id}" onclick="setHistoryRange(${jsArg(id)})">${label}</button>`).join('')}
-      <button type="button" data-icon="↻" onclick="loadHistory()">刷新</button>
-      <span class="d-note">控制端每分钟采样一次，保留 7 天；控制端或机器离线期间没有数据。</span>
-    </div>
-    <div id="historyWrap" class="d-note">展开后读取…</div>
-  </details>`;
-}
-
-function historyToggled(open) {
-  historyOpen = open;
-  try { localStorage.setItem('jp_hist_open', open ? '1' : '0'); } catch (_) {}
-  if (open) loadHistory();
+  return `<div id="historyBox" class="history-box">
+    <div class="panel-head"><h2>资源历史曲线</h2><div class="panel-actions"><span class="seg" role="group" aria-label="时间范围">
+      ${historyRanges.map(([id, label]) => `<button type="button" class="history-range" data-range="${id}" aria-pressed="${id === historyRange}" onclick="setHistoryRange(${jsArg(id)})">${label}</button>`).join('')}</span>
+      <button type="button" data-icon="↻" onclick="loadHistory()">刷新</button></div></div>
+    <div class="d-note">控制端每分钟采样一次，保留 7 天；控制端或机器离线期间没有数据。</div>
+    <div id="historyWrap" class="d-note">读取中…</div>
+  </div>`;
 }
 
 function setHistoryRange(range) {
   historyRange = range;
   try { localStorage.setItem('jp_hist_range', range); } catch (_) {}
-  document.querySelectorAll('#historyBox .history-range').forEach(button => button.classList.toggle('active', button.dataset.range === range));
+  document.querySelectorAll('#historyBox .history-range').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.range === range)));
   loadHistory();
 }
 
 async function loadHistory() {
   const wrap = document.getElementById('historyWrap');
-  if (!wrap || !selId || !historyOpen) return;
+  if (!wrap || !selId || visibleNodeTab() !== 'history') return;
   const node = selId, ticket = ++historyTicket;
   wrap.textContent = '读取中…';
   try {
@@ -240,7 +232,7 @@ function canRollbackReleases() { return svUpgradeRoleReady && myRole !== 'viewer
 
 async function openReleases(service = '') {
   releaseService = service || '';
-  document.getElementById('releaseTitle').textContent = releaseService ? `发布记录 - ${releaseService}` : '发布记录';
+  document.getElementById('releaseTitle').textContent = releaseService ? `发布记录 · ${releaseService}` : '发布记录';
   openDrawer('releaseDrawer');
   await loadReleases();
 }

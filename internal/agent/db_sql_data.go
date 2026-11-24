@@ -82,8 +82,8 @@ func (m *DBManager) SQLData(p proto.DBDataPayload) (out map[string]any, err erro
 	if err != nil {
 		return nil, err
 	}
-	if c.Type != "mysql" && c.Type != "oracle" {
-		return nil, fmt.Errorf("该连接不是 MySQL/Oracle")
+	if !sqlDataSupported(c.Type) {
+		return nil, fmt.Errorf("该连接不支持可视化表格管理")
 	}
 	if c.Type == "mysql" && c.DBName == "" {
 		return nil, fmt.Errorf("请先在 MySQL 连接中填写数据库名")
@@ -119,20 +119,39 @@ func redactSQLDataError(c proto.DBConn, err error) error {
 }
 
 func sqlIdentifier(dialect, name string) string {
-	if dialect == "mysql" {
+	switch dialect {
+	case "mysql":
 		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+	case "sqlserver":
+		return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
 	}
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
 func sqlPlaceholder(dialect string, position int) string {
-	if dialect == "mysql" {
+	switch dialect {
+	case "mysql":
 		return "?"
+	case "postgresql":
+		return fmt.Sprintf("$%d", position)
+	case "sqlserver":
+		return fmt.Sprintf("@p%d", position)
 	}
 	return fmt.Sprintf(":%d", position)
 }
 
 func sqlCatalogQuery(dialect string, single bool) string {
+	if dialect == "postgresql" || dialect == "sqlserver" {
+		schema := "current_schema()"
+		if dialect == "sqlserver" {
+			schema = "SCHEMA_NAME()"
+		}
+		q := "SELECT TABLE_NAME, TABLE_TYPE, '' FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=" + schema
+		if single {
+			q += " AND TABLE_NAME=" + sqlPlaceholder(dialect, 1)
+		}
+		return q + " ORDER BY TABLE_NAME"
+	}
 	if dialect == "mysql" {
 		q := "SELECT TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE,'') FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE()"
 		if single {
@@ -194,11 +213,7 @@ func loadSQLDataSchema(ctx context.Context, q sqlDataQuerier, dialect, table str
 		return schema, fmt.Errorf("数据表不存在或不属于当前数据库/用户")
 	}
 	schema.Table = tables[0]
-	query := "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA, CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? ORDER BY ORDINAL_POSITION"
-	if dialect == "oracle" {
-		query = "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, DATA_DEFAULT, VIRTUAL_COLUMN, CHAR_LENGTH FROM USER_TAB_COLS WHERE TABLE_NAME=:1 AND HIDDEN_COLUMN='NO' ORDER BY COLUMN_ID"
-	}
-	rows, err := q.QueryContext(ctx, query, table)
+	rows, err := q.QueryContext(ctx, sqlColumnsQuery(dialect), table)
 	if err != nil {
 		return schema, err
 	}
@@ -207,7 +222,7 @@ func loadSQLDataSchema(ctx context.Context, q sqlDataQuerier, dialect, table str
 		var dataType, nullable, extra string
 		var defaultValue sql.NullString
 		var length sql.NullInt64
-		if dialect == "mysql" {
+		if dialect != "oracle" {
 			err = rows.Scan(&column.Name, &dataType, &column.DataType, &nullable, &defaultValue, &extra, &length)
 			column.Generated = strings.Contains(strings.ToLower(extra), "auto_increment") || strings.Contains(strings.ToUpper(extra), "VIRTUAL GENERATED") || strings.Contains(strings.ToUpper(extra), "STORED GENERATED")
 		} else {
@@ -241,11 +256,7 @@ func loadSQLDataSchema(ctx context.Context, q sqlDataQuerier, dialect, table str
 	if len(schema.Columns) == 0 {
 		return schema, fmt.Errorf("无法读取表字段")
 	}
-	query = "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION"
-	if dialect == "oracle" {
-		query = "SELECT cc.COLUMN_NAME FROM USER_CONSTRAINTS c JOIN USER_CONS_COLUMNS cc ON cc.CONSTRAINT_NAME=c.CONSTRAINT_NAME AND cc.TABLE_NAME=c.TABLE_NAME WHERE c.TABLE_NAME=:1 AND c.CONSTRAINT_TYPE='P' AND c.STATUS='ENABLED' AND c.VALIDATED='VALIDATED' ORDER BY cc.POSITION"
-	}
-	keys, err := q.QueryContext(ctx, query, table)
+	keys, err := q.QueryContext(ctx, sqlPrimaryKeyQuery(dialect), table)
 	if err != nil {
 		return schema, err
 	}
@@ -355,7 +366,7 @@ func (m *DBManager) sqlDataOnConnection(ctx context.Context, conn *sql.Conn, c p
 			more = true
 			break
 		}
-		row, err := scanSQLDataRow(rows, schema, c.Type == "oracle")
+		row, err := scanSQLDataRow(rows, schema, c.Type == "oracle" || c.Type == "sqlserver")
 		if err != nil {
 			return nil, err
 		}
@@ -428,7 +439,11 @@ func (m *DBManager) sqlDataMutate(ctx context.Context, conn *sql.Conn, c proto.D
 		if err != nil {
 			return nil, err
 		}
-		query := "SELECT " + sqlDataSelectColumns(c.Type, schema) + " FROM " + sqlIdentifier(c.Type, schema.Table.Name) + " WHERE " + where + " FOR UPDATE"
+		from, lock := sqlIdentifier(c.Type, schema.Table.Name), " FOR UPDATE"
+		if c.Type == "sqlserver" {
+			from, lock = from+" WITH (UPDLOCK, ROWLOCK, HOLDLOCK)", ""
+		}
+		query := "SELECT " + sqlDataSelectColumns(c.Type, schema) + " FROM " + from + " WHERE " + where + lock
 		rows, err := tx.QueryContext(ctx, query, keyArgs...)
 		if err != nil {
 			return nil, err
@@ -476,6 +491,11 @@ func (m *DBManager) sqlDataMutate(ctx context.Context, conn *sql.Conn, c proto.D
 		}
 		if unchanged {
 			return map[string]any{"affected": int64(0), "unchanged": true, "expected": revision}, nil
+		}
+	}
+	if c.Type == "sqlserver" {
+		if err := checkSQLServerText(ctx, tx, schema, p.Values); err != nil {
+			return nil, err
 		}
 	}
 	result, err := tx.ExecContext(ctx, query, args...)
@@ -527,8 +547,11 @@ func sqlDataMutationQuery(dialect string, schema sqlDataSchema, p proto.DBDataPa
 	switch p.Op {
 	case "insert":
 		if len(names) == 0 {
-			if dialect == "mysql" {
+			switch dialect {
+			case "mysql":
 				return "INSERT INTO " + table + " () VALUES ()", nil, nil
+			case "postgresql", "sqlserver":
+				return "INSERT INTO " + table + " DEFAULT VALUES", nil, nil
 			}
 			return "INSERT INTO " + table + " (" + sqlIdentifier(dialect, schema.Columns[0].Name) + ") VALUES (DEFAULT)", nil, nil
 		}

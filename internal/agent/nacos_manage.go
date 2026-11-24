@@ -213,11 +213,14 @@ func nacosInitializeAdmin(port, major int, password string) (map[string]any, err
 			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097))
 			resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 && readErr == nil && len(body) <= 4096 {
+				// 2.x answers with the user, 3.x wraps it in data.
 				var result struct {
 					Username string `json:"username"`
-					Password string `json:"password"`
+					Data     struct {
+						Username string `json:"username"`
+					} `json:"data"`
 				}
-				if json.Unmarshal(body, &result) == nil && result.Username == "nacos" {
+				if json.Unmarshal(body, &result) == nil && (result.Username == "nacos" || result.Data.Username == "nacos") {
 					return map[string]any{"result": "ok", "username": "nacos"}, nil
 				}
 				return nil, fmt.Errorf("Nacos 管理员初始化响应无效")

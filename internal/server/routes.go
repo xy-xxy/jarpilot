@@ -127,6 +127,8 @@ func serviceRoutes() []routeRule {
 		routeRule{node: "services/*/remote-web/*", action: "service.file", mutators: allow(opAll, del(roleDeveloper))},
 		opOnly("services/*/remote-web/**", "service.file", "", false),
 
+		// The datasource is a file of the service, password included.
+		devPost("services/+/nacos/database", "service.file", "files", false),
 		devPost("services/+/nacos", "service.edit", "", false),
 		opOnly("services/*/nacos/**", "service.edit", "", false),
 
@@ -171,6 +173,8 @@ func buildRouteTable() []routeRule {
 		{node: "machine-env/**", action: "machine.env"},
 		{node: "system-time/**", action: "machine.time"},
 		{node: "terminal/**", action: "machine.terminal"},
+		// Formatting and mounting is as powerful as a root command.
+		{node: "disks/**", action: "machine.terminal"},
 		{node: "machine-files/upload", action: "machine.files", upload: true},
 		{node: "machine-files/**", action: "machine.files"},
 		{node: "web-proxy/**", action: "machine.web"},
@@ -195,6 +199,7 @@ func buildRouteTable() []routeRule {
 		{node: "tomcat", action: "service.add", mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "tomcat/**", action: "service.add"},
 		{node: "nacos", action: "service.add", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "nacos/database", action: "service.add", mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "nacos/**", action: "service.add"},
 		{node: "binary-service", action: "service.add", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "binary-service/**", action: "service.add"},

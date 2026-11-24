@@ -76,6 +76,19 @@ function siTile(label, valueHtml, pct, extraClass = '') {
   return `<div class="sit ${extraClass}"><div class="sit-l">${label}</div><div class="sit-v">${valueHtml}</div>${meter}</div>`;
 }
 
+function cpuTile(info) {
+  const known = info.cpu_percent != null && info.cpu_percent >= 0;
+  return siTile('CPU', `<span class="cpu-summary"><b>${known ? info.cpu_percent.toFixed(1) + '%' : '-'}</b><span class="lbl">${info.num_cpu} 核</span></span>${cpuLoadLine(info)}${cpuCoreBars(info)}`, null);
+}
+
+// Windows 没有负载指标，旧 Agent 也不上报，这两种情况整行不显示。
+function cpuLoadLine(info) {
+  const load = Array.isArray(info.load) ? info.load : [];
+  if (load.length !== 3 || !load.every(Number.isFinite)) return '';
+  const ratio = info.num_cpu ? load[0] / info.num_cpu : 0;
+  return `<span class="sit-note${ratio >= 2 ? ' err-text' : ratio >= 1 ? ' warn-text' : ''}" title="最近 1 / 5 / 15 分钟的平均负载；长时间超过核心数 ${info.num_cpu} 表示任务在排队">负载 ${load.map(value => value.toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2)).join(' · ')}</span>`;
+}
+
 function cpuCoreBars(info) {
   const cores = Array.isArray(info.cpu_cores) ? info.cpu_cores : [];
   if (!cores.length) return '<span class="cpu-core-note">每核数据不可用</span>';
@@ -92,7 +105,28 @@ function memoryMiniView(info) {
   if (!info.mem_total) return '<b>内存容量不可用</b>';
   const used = Math.max(0, Math.min(info.mem_total, info.mem_used || 0));
   const percent = used / info.mem_total * 100;
-  return `<b>${percent.toFixed(1)}%</b><div class="memory-inline"><div class="memory-ring" style="--memory-used:${percent.toFixed(1)}%" role="img" aria-label="内存已使用 ${percent.toFixed(1)}%"><span></span></div><div class="memory-amounts"><span>已用：${fmtGB(used)}</span><span>总计：${fmtGB(info.mem_total)}</span></div></div>`;
+  return `<span class="cpu-summary"><b>${percent.toFixed(1)}%</b><span class="lbl">可用 ${fmtGB(info.mem_total - used)}</span></span><div class="memory-inline"><div class="memory-ring" style="--memory-used:${percent.toFixed(1)}%" role="img" aria-label="内存已使用 ${percent.toFixed(1)}%"><span></span></div><div class="memory-amounts"><span>已用：${fmtGB(used)}</span><span>总计：${fmtGB(info.mem_total)}</span>${memorySwapLine(info)}</div></div>`;
+}
+
+// Linux / macOS 是交换分区；Windows 是提交内存（物理内存加页面文件），接近上限时程序会申请不到内存。
+function memorySwapLine(info) {
+  const commit = !info.swap_total && info.commit_total > 0, total = commit ? info.commit_total : info.swap_total, used = Math.max(0, (commit ? info.commit_used : info.swap_used) || 0);
+  if (!(total > 0)) return '';
+  const percent = used / total * 100, limits = commit ? [80, 90] : [50, 80];
+  const name = commit ? '提交' : '交换', title = commit ? '已提交的内存 / 上限（物理内存加页面文件）' : '已用的交换分区 / 总量；持续增长说明内存不够';
+  return `<span class="${percent >= limits[1] ? 'err-text' : percent >= limits[0] ? 'warn-text' : ''}" title="${title}：${used ? fmtGB(used) : '0'} / ${fmtGB(total)}">${name}：${used ? fmtGB(used) : '0'}</span>`;
+}
+
+// 整盘总量看不出某个分区快满，这一行给出占用最高的挂载点；文件数（inode）更紧张时显示它。
+function fullestMountLine(info) {
+  const list = (Array.isArray(info.mounts) ? info.mounts : []).map(mount => {
+    // 与 df 一样向上取整
+    const room = (mount.used || 0) + (mount.available || 0), space = room > 0 ? Math.ceil(mount.used / room * 100) : 0, inode = Math.ceil(mount.inode_percent || 0);
+    return { path: String(mount.path || ''), used: mount.used || 0, room, space, inode, byInode: inode > space, percent: Math.max(space, inode) };
+  }).filter(mount => mount.path && mount.room > 0).sort((a, b) => b.percent - a.percent);
+  if (!list.length) return '';
+  const top = list[0], title = list.map(mount => `${mount.path}  ${mount.space}%（${fmtGB(mount.used)} / ${fmtGB(mount.room)}${mount.inode >= 50 ? '，文件数 ' + mount.inode + '%' : ''}）`).join('\n');
+  return `<span class="sit-note sit-mount${top.percent >= 90 ? ' err-text' : top.percent >= 75 ? ' warn-text' : ''}" title="${esc('各挂载点占用，最满的在前\n' + title)}"><span class="sit-mount-path">最满 ${esc(top.path)}</span><b>${top.byInode ? '文件数 ' : ''}${top.percent}%</b></span>`;
 }
 
 function physicalDisksInline(info) {
@@ -112,7 +146,16 @@ function systemInfoTile(info) {
   const detail = [version, bits].filter(Boolean).join(' · ');
   const kernel = info.kernel_version ? '内核 ' + info.kernel_version : '';
   const title = [name, detail, kernel].filter(Boolean).join(' · ');
-  return `<div class="system-card" title="${esc(title)}"><span class="system-name">${esc(name)}</span>${detail ? `<span class="system-detail">${esc(detail)}</span>` : ''}${kernel ? `<span class="system-detail">${esc(kernel)}</span>` : ''}<span class="system-uptime">运行 ${esc(fmtUpDays(info.uptime_sec))}</span></div>`;
+  return `<div class="system-card" title="${esc(title)}"><span class="system-name">${esc(name)}</span>${detail ? `<span class="system-detail">${esc(detail)}</span>` : ''}${kernel ? `<span class="system-detail">${esc(kernel)}</span>` : ''}${clockOffsetLine(info)}<span class="system-uptime">运行 ${esc(fmtUpDays(info.uptime_sec))}</span></div>`;
+}
+
+function clockOffsetLine(info) {
+  const ms = info.clock_offset_ms;
+  if (!Number.isFinite(ms)) return '';
+  const seconds = Math.abs(ms) / 1000;
+  if (seconds < 2) return '<span class="system-detail" title="机器时间与控制端相差不到 2 秒">时间与控制端一致</span>';
+  const text = seconds < 60 ? seconds.toFixed(0) + ' 秒' : seconds < 3600 ? Math.floor(seconds / 60) + ' 分 ' + Math.floor(seconds % 60) + ' 秒' : seconds < 86400 ? (seconds / 3600).toFixed(1) + ' 小时' : (seconds / 86400).toFixed(1) + ' 天';
+  return `<span class="system-detail${seconds >= 60 ? ' err-text' : seconds >= 5 ? ' warn-text' : ''}" title="机器时间与控制端不一致会影响登录、证书和日志排查；可用“机器操作 → 同步时间/时区”校正">比控制端${ms > 0 ? '快' : '慢'} ${text}</span>`;
 }
 
 const serviceMetricHistory = new Map();
@@ -181,10 +224,11 @@ function renderServiceMetrics(node) {
 function serviceMetricTile(node) {
   const running = (node?.services || []).filter(service => service.pid);
   const top = running.slice().sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0))[0];
-  const note = top ? `<span class="lbl" title="CPU 最高的服务：${esc(top.name)}">最高 CPU ${Number.isFinite(top.cpu_percent) ? top.cpu_percent.toFixed(1) + '%' : '采样中'} · 内存 ${fmtGB(top.mem_rss)}</span>` : '';
+  const problems = node?.online ? (node.services || []).filter(serviceHasProblem).length : 0, restarts = (node?.services || []).reduce((sum, service) => sum + (service.restarts || 0), 0);
+  const note = [top ? `<span title="CPU 最高的服务：${esc(top.name)}">最高 CPU ${Number.isFinite(top.cpu_percent) ? top.cpu_percent.toFixed(1) + '%' : '采样中'} · 内存 ${fmtGB(top.mem_rss)}</span>` : '', restarts ? `<span title="受管服务异常退出后被自动拉起的次数合计">重启 ${restarts} 次</span>` : ''].filter(Boolean).join(' · ');
   const samples = top ? serviceMetricHistory.get(node.id + '\u0000' + top.name)?.points || [] : [];
   const chart = metricSpark(samples, 'cpu', 'var(--accent)') || '<span class="metric-mini-placeholder">积累趋势中…</span>';
-  return `<div id="serviceTrendTile" class="sit sit-extra"><div class="sit-l">受管服务</div><div class="sit-v"><button class="metric-count-link" type="button" onclick="openServiceMetrics()" title="查看受管服务 CPU / 内存趋势">${running.length} 个运行中</button><br>${note}<span class="metric-tile-footer">${chart}</span></div></div>`;
+  return `<div id="serviceTrendTile" class="sit sit-extra"><div class="sit-l">受管服务</div><div class="sit-v"><span class="cpu-summary"><button class="metric-count-link" type="button" onclick="openServiceMetrics()" title="查看受管服务 CPU / 内存趋势">${running.length} 个运行中</button>${problems ? `<button class="sit-problem" type="button" onclick="openProblem(${jsArg(node.id)})" title="在服务列表中只看异常的服务">${problems} 异常</button>` : ''}</span><span class="lbl service-tile-note">${note}</span><span class="metric-tile-footer">${chart}</span></div></div>`;
 }
 
 function openServiceMetrics() {
@@ -195,17 +239,34 @@ function openServiceMetrics() {
   renderServiceMetrics(node);
 }
 
+function fmtCount(value) {
+  const n = Math.max(0, Number(value) || 0);
+  return n >= 10000 ? (n / 10000).toFixed(1) + ' 万' : n < 10 && n % 1 ? n.toFixed(1) : n.toFixed(0);
+}
+
+function tcpLine(info) {
+  const tcp = info?.tcp;
+  if (!tcp || !(tcp.established >= 0)) return '';
+  const waiting = tcp.time_wait >= 0;
+  return `<br><span class="lbl" title="整台机器已建立的 TCP 连接（含 CLOSE_WAIT）${waiting ? ' ' + tcp.established + '，TIME_WAIT ' + tcp.time_wait : ''}；持续增长可能是连接泄漏">连接 ${fmtCount(tcp.established)}${waiting ? ' · TW ' + fmtCount(tcp.time_wait) : ''}</span>`;
+}
+
 function machineIOTiles(info, nodeID) {
   const unavailable = !info ? '节点离线' : info.error ? '采集失败' : '不可用';
   const io = info?.disk_io, net = info?.network_io;
   const samples = machineMetricHistory.get(nodeID) || [];
-  const pressure = io?.pressure_some >= 0 ? ` · 压力 ${io.pressure_some.toFixed(1)}%` : '';
+  const pressure = io?.pressure_some >= 0 ? ` · <span title="最近 10 秒有任务在等待磁盘的时间占比">压力 ${io.pressure_some.toFixed(1)}%</span>` : '';
   const diskValue = !io ? `<b>${unavailable}</b>` : !io.device ? `<b>读写不可用</b><br><span class="lbl">I/O 压力 ${io.pressure_some.toFixed(1)}%</span>` : !io.sampled ? '<b>采样中…</b>' :
-    `<span class="metric-main"><b style="color:var(--accent)">读 ${fmtSize(io.read_bps)}/s</b><br><b style="color:var(--warn)">写 ${fmtSize(io.write_bps)}/s</b><br><span class="lbl">延迟 ${io.operations_ps > 0 ? io.latency_ms.toFixed(1) + ' ms' : '—'}${pressure}</span></span><span class="metric-tile-footer">${metricPairSpark(samples, 'diskRead', 'diskWrite', 'var(--warn)', '磁盘读写')}</span>`;
+    `<span class="metric-main"><b style="color:var(--accent)">读 ${fmtSize(io.read_bps)}/s</b><br><b style="color:var(--warn)">写 ${fmtSize(io.write_bps)}/s</b><br><span class="lbl"><span title="平均每次读写耗时">延迟 ${io.operations_ps > 0 ? io.latency_ms.toFixed(1) + ' ms' : '—'}</span> · <span title="每秒读写次数（IOPS）">${fmtCount(io.operations_ps)} 次/秒</span>${pressure}</span></span><span class="metric-tile-footer">${metricPairSpark(samples, 'diskRead', 'diskWrite', 'var(--warn)', '磁盘读写')}</span>`;
   const netValue = !net ? `<b>${unavailable}</b>` : !net.sampled ? '<b>采样中…</b>' :
-    `<span class="metric-main"><b style="color:var(--accent)">↓ ${fmtSize(net.receive_bps)}/s</b><br><b style="color:var(--ok)">↑ ${fmtSize(net.send_bps)}/s</b><br><span class="lbl" title="网卡累计计数">错误 ${net.receive_errors + net.send_errors}${net.drops_available ? ' · 丢弃 ' + (net.receive_drops + net.send_drops) : ''}</span></span><span class="metric-tile-footer">${metricPairSpark(samples, 'netReceive', 'netSend', 'var(--ok)', '网络收发')}</span>`;
+    `<span class="metric-main"><b style="color:var(--accent)">↓ ${fmtSize(net.receive_bps)}/s</b><br><b style="color:var(--ok)">↑ ${fmtSize(net.send_bps)}/s</b><br><span class="lbl" title="网卡累计计数">错误 ${net.receive_errors + net.send_errors}${net.drops_available ? ' · 丢弃 ' + (net.receive_drops + net.send_drops) : ''}</span>${tcpLine(info)}</span><span class="metric-tile-footer">${metricPairSpark(samples, 'netReceive', 'netSend', 'var(--ok)', '网络收发')}</span>`;
   return siTile('磁盘 I/O', diskValue, null, 'sit-extra') + siTile('网络', netValue, null, 'sit-extra');
 }
+
+// The whole disk tile opens the disk drawer; its title is the keyboard target.
+document.addEventListener('click', event => {
+  if (event.target.closest('#siData .sit-disk') && !event.target.closest('.sit-link')) openDisks();
+});
 
 async function pollSysInfo() {
   const box = document.getElementById('siData');
@@ -218,12 +279,11 @@ async function pollSysInfo() {
   try {
     const d = await api('GET', `/api/nodes/${encodeURIComponent(nodeId)}/sysinfo`);
     if (ticket !== siRequest || selId !== nodeId || box !== document.getElementById('siData')) return;
-    const cpuOk = d.cpu_percent != null && d.cpu_percent >= 0;
     rememberMachineMetrics(nodeId, d);
     box.innerHTML =
-      siTile('CPU', `<span class="cpu-summary"><b>${cpuOk ? d.cpu_percent.toFixed(1) + '%' : '-'}</b><span class="lbl">${d.num_cpu} 核</span></span>${cpuCoreBars(d)}`, null) +
+      cpuTile(d) +
       siTile('内存', memoryMiniView(d), null) +
-      siTile('物理磁盘', physicalDisksInline(d), null) +
+      siTile(canManageDisks(n) ? '<button type="button" class="sit-link" data-role-action="machine.terminal" onclick="openDisks()" title="查看磁盘、挂载未使用的盘">物理磁盘 ›</button>' : '物理磁盘', fullestMountLine(d) + physicalDisksInline(d), null, canManageDisks(n) ? 'sit-click sit-disk' : '') +
       machineIOTiles(d, nodeId) + serviceMetricTile(n) +
       siTile('系统信息', systemInfoTile(d), null);
   } catch (e) {

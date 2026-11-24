@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -339,9 +340,11 @@ func (s *Supervisor) loop(stopCh, detachCh chan struct{}, done chan struct{}, fi
 			log.Printf("服务 %s 已停止", name)
 			return
 		}
-		if err != nil {
-			s.lastErr = err.Error()
+		if err == nil {
+			err = errors.New("进程已退出")
 		}
+		reason := err.Error()
+		s.lastErr = reason
 		name := s.spec.Name
 		s.failures++
 		pol := s.spec.Restart
@@ -349,13 +352,15 @@ func (s *Supervisor) loop(stopCh, detachCh chan struct{}, done chan struct{}, fi
 			s.state = StateFailed
 			s.desired = false
 			s.mu.Unlock()
-			log.Printf("服务 %s 已失败，停止自动重试: %v", name, err)
+			log.Printf("服务 %s 已失败，停止自动重试: %s", name, reason)
+			s.noteServiceLog(name, reason+"；已停止自动重试")
 			return
 		}
 		delay := backoffDelay(pol.BackoffSeconds, s.failures)
 		s.state = StateBackoff
 		s.mu.Unlock()
-		log.Printf("服务 %s 进程退出或启动失败: %v；%s 后重试", name, err, delay)
+		log.Printf("服务 %s 进程退出或启动失败: %s；%s 后重试", name, reason, delay)
+		s.noteServiceLog(name, fmt.Sprintf("%s；%s 后重试", reason, delay))
 		select {
 		case <-detachCh:
 			return
@@ -367,6 +372,29 @@ func (s *Supervisor) loop(stopCh, detachCh chan struct{}, done chan struct{}, fi
 		case <-time.After(delay):
 		}
 	}
+}
+
+// noteServiceLog records why a process ended next to its own output: a program
+// that cannot be executed, or dies from a signal, prints nothing itself.
+func (s *Supervisor) noteServiceLog(name, text string) {
+	f, err := openServiceLog(s.paths, name)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "--- jarpilot: %s ---\n", text)
+}
+
+func describeStartError(program string, err error) error {
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return fmt.Errorf("启动失败: %w（程序没有执行权限，请在本机执行 chmod +x %s；若已有权限，检查所在磁盘是否以 noexec 挂载）", err, program)
+	case errors.Is(err, syscall.ENOEXEC):
+		return fmt.Errorf("启动失败: %w（程序与本机的系统或 CPU 不匹配，或文件不完整）", err)
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("启动失败: %w（程序文件不存在，或缺少它需要的动态加载器）", err)
+	}
+	return fmt.Errorf("启动失败: %w", err)
 }
 
 func backoffDelay(baseSeconds, failures int) time.Duration {
@@ -420,7 +448,7 @@ func (s *Supervisor) runOnce(stopCh, detachCh chan struct{}) error {
 
 	fmt.Fprintf(logF, "\n--- jarpilot: starting %s at %s ---\n", spec.Name, time.Now().Format(time.RFC3339))
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动失败: %w", err)
+		return describeStartError(cmd.Path, err)
 	}
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- cmd.Wait() }()

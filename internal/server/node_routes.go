@@ -43,6 +43,36 @@ func (a *apiServer) writeAgentReply(w http.ResponseWriter, nodeID string, data j
 	_, _ = w.Write(data)
 }
 
+// diskRoute relays a disk request to the Agent, for managers only: reading
+// included, because it lists directories of the whole machine.
+func diskRoute(action string, timeout time.Duration) nodeHandler {
+	return func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+		if !canManage(a.roleOf(r)) {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("仅超级管理员或管理员可管理磁盘"))
+			return
+		}
+		a.hub.mu.Lock()
+		entry := a.hub.nodes[nodeID]
+		supported := entry != nil && entry.conn != nil && entry.info.DiskMount
+		a.hub.mu.Unlock()
+		if !supported {
+			writeErr(w, http.StatusConflict, fmt.Errorf("目标 Agent 离线或版本过旧，请先升级并连接"))
+			return
+		}
+		var payload json.RawMessage
+		if r.Method == http.MethodPost {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
+			if err != nil || !json.Valid(body) {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("磁盘请求参数无效"))
+				return
+			}
+			payload = body
+		}
+		data, err := a.hub.CallT(nodeID, action, "", payload, timeout)
+		a.writeAgentReply(w, nodeID, data, err, false)
+	}
+}
+
 // forwardBody relays the raw request body to an Agent action for parts[2]
 // (the service name).
 func forwardBody(action string, mutating bool) nodeHandler {
@@ -86,6 +116,9 @@ func buildNodeRoutes() []nodeRoute {
 		{pattern: "metrics", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleNodeMetrics(w, r, nodeID)
 		}},
+		{pattern: "disks", method: get, serve: diskRoute(proto.ActionDiskList, 60*time.Second)},
+		{pattern: "disks/dirs", method: post, serve: diskRoute(proto.ActionDiskDirs, 30*time.Second)},
+		{pattern: "disks/mount", method: post, serve: diskRoute(proto.ActionDiskMount, 35*time.Minute)},
 		{pattern: "terminal", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleTerminalExec(w, r, nodeID)
 		}},
@@ -112,6 +145,12 @@ func buildNodeRoutes() []nodeRoute {
 		}},
 		{pattern: "services/+/nacos", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
 			a.handleNacosManage(w, r, nodeID, parts[2])
+		}},
+		{pattern: "services/+/nacos/database", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
+			a.handleNacosDatabase(w, r, nodeID, parts[2])
+		}},
+		{pattern: "nacos/database", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleNacosDatabase(w, r, nodeID, "")
 		}},
 		{pattern: "services/+/console", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
 			a.handleServiceConsole(w, r, nodeID, parts[2])
@@ -164,7 +203,9 @@ func buildNodeRoutes() []nodeRoute {
 			data, err := a.hub.CallT(nodeID, proto.ActionMachineRebootCancel, "", nil, 20*time.Second)
 			a.writeAgentReply(w, nodeID, data, err, false)
 		}},
-		{pattern: "sysinfo", method: get, serve: forwardCall(proto.ActionSysInfo, false)},
+		{pattern: "sysinfo", method: get, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleNodeSysInfo(w, nodeID)
+		}},
 		{pattern: "nginx/**", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, _ string, parts []string) {
 			a.handleNginx(w, r, parts)
 		}},
@@ -235,6 +276,10 @@ func serviceNodeRoutes() []nodeRoute {
 			a.saveServiceSpec(w, r, nodeID, proto.ActionAdd, "")
 		}},
 		{pattern: "services/*", method: get, serve: forwardCall(proto.ActionGet, true)},
+		{pattern: "services/*/remove-plan", method: get, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
+			data, err := a.hub.CallT(nodeID, proto.ActionRemovePlan, parts[2], nil, 30*time.Second)
+			a.writeAgentReply(w, nodeID, data, err, false)
+		}},
 		{pattern: "services/*", method: put, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
 			a.saveServiceSpec(w, r, nodeID, proto.ActionUpsert, parts[2])
 		}},
@@ -248,7 +293,28 @@ func serviceNodeRoutes() []nodeRoute {
 				writeErr(w, http.StatusConflict, fmt.Errorf("该服务的前端目录正被其他机器关联，请先解除关联"))
 				return
 			}
-			data, err := a.hub.Call(nodeID, proto.ActionRemove, parts[2], nil)
+			var payload *proto.RemovePayload
+			if items := r.URL.Query().Get("items"); items != "" {
+				a.hub.mu.Lock()
+				entry := a.hub.nodes[nodeID]
+				supported := entry != nil && entry.conn != nil && entry.info.RemoveFiles
+				a.hub.mu.Unlock()
+				if !supported {
+					// An older Agent would silently remove only the definition.
+					writeErr(w, http.StatusBadRequest, fmt.Errorf("目标 Agent 未在线或不支持删除服务文件，请先升级 Agent"))
+					return
+				}
+				payload = &proto.RemovePayload{Items: strings.Split(items, ","), Revision: r.URL.Query().Get("revision")}
+				// The audit entry holds the path only; say which files were chosen.
+				log.Printf("%s 请求删除服务 %s/%s 及文件: %s", a.principalOf(r).Username, nodeID, parts[2], items)
+			}
+			var data json.RawMessage
+			var err error
+			if payload == nil {
+				data, err = a.hub.Call(nodeID, proto.ActionRemove, parts[2], nil)
+			} else {
+				data, err = a.hub.CallT(nodeID, proto.ActionRemove, parts[2], payload, 10*time.Minute)
+			}
 			if err == nil {
 				if cleanupErr := a.removeRemoteWebSource(nodeID, parts[2]); cleanupErr != nil {
 					log.Printf("清理服务 %s/%s 的远程前端关联失败: %v", nodeID, parts[2], cleanupErr)

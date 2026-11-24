@@ -37,6 +37,10 @@ const (
 	ActionAdd               = "add" // 严格新建：名称或 jar 路径冲突则拒绝
 	ActionUpsert            = "upsert"
 	ActionRemove            = "remove"
+	ActionRemovePlan        = "remove_plan"
+	ActionDiskList          = "disk_list"
+	ActionDiskDirs          = "disk_dirs"
+	ActionDiskMount         = "disk_mount"
 	ActionStart             = "start"
 	ActionStop              = "stop"
 	ActionRestart           = "restart"
@@ -100,6 +104,7 @@ const (
 	ActionJdkCertImport        = "jdk_cert_import"
 	ActionNacosInstall         = "nacos_install"
 	ActionNacosManage          = "nacos_manage"
+	ActionNacosDatabase        = "nacos_database"
 	ActionBinaryServiceInstall = "binary_service_install"
 	ActionMachineEnvGet        = "machine_env_get"
 	ActionMachineEnvSet        = "machine_env_set"
@@ -191,12 +196,12 @@ func NormalizeTerminalExec(p TerminalExecPayload) (TerminalExecPayload, error) {
 // DBConn 数据库连接定义
 type DBConn struct {
 	Name     string `json:"name" yaml:"name"`
-	Type     string `json:"type" yaml:"type"` // redis | mysql | oracle | dm
+	Type     string `json:"type" yaml:"type"` // see NodeInfo.DBTypes
 	Host     string `json:"host" yaml:"host"`
 	Port     int    `json:"port" yaml:"port"`
 	User     string `json:"user,omitempty" yaml:"user,omitempty"`
 	Password string `json:"password,omitempty" yaml:"password,omitempty"`
-	// DBName redis=库号(0)；mysql=schema；oracle=service name 或 SID；dm=登录后的默认 Schema
+	// DBName redis=库号(0)；mysql/postgresql/sqlserver=数据库；oracle=service name 或 SID；dm=登录后的默认 Schema
 	DBName string `json:"db_name,omitempty" yaml:"db_name,omitempty"`
 	// PasswordSet 仅用于 set 请求：true=按 Password 字段设置（空=清空）；false 且空=保留原密码。不持久化
 	PasswordSet bool   `json:"password_set,omitempty" yaml:"-"`
@@ -273,33 +278,41 @@ type NodeInfo struct {
 	BackupDelete           bool   `json:"backup_delete,omitempty"`
 	BackupNotes            bool   `json:"backup_notes,omitempty"`
 	DBData                 bool   `json:"db_data,omitempty"`
-	SQLBatch               bool   `json:"sql_batch,omitempty"`
-	MachineReboot          bool   `json:"machine_reboot,omitempty"`
-	RebootControl          bool   `json:"reboot_control,omitempty"`
-	FileManage             bool   `json:"file_manage,omitempty"`
-	FileDownload           bool   `json:"file_download,omitempty"`
-	FrontendOnly           bool   `json:"frontend_only,omitempty"`
-	NginxDirManage         bool   `json:"nginx_dir_manage,omitempty"`
-	NginxFileRename        bool   `json:"nginx_file_rename,omitempty"`
-	CrestDiscovery         bool   `json:"crest_discovery,omitempty"`
-	LatencyProbe           bool   `json:"latency_probe,omitempty"`
-	JarPreflight           bool   `json:"jar_preflight,omitempty"`
-	SafeDeploy             bool   `json:"safe_deploy,omitempty"`
-	NacosInstall           bool   `json:"nacos_install,omitempty"`
-	NacosManage            bool   `json:"nacos_manage,omitempty"`
-	BinaryServiceInstall   bool   `json:"binary_service_install,omitempty"`
-	ServiceConsole         bool   `json:"service_console,omitempty"`
-	CrestConsole           bool   `json:"crest_console,omitempty"`
-	JdkCertImport          bool   `json:"jdk_cert_import,omitempty"`
-	JdkRegister            bool   `json:"jdk_register,omitempty"`
-	MachineEnv             bool   `json:"machine_env,omitempty"`
-	SystemTime             bool   `json:"system_time,omitempty"`
-	TerminalExec           bool   `json:"terminal_exec,omitempty"`
-	MachineFiles           bool   `json:"machine_files,omitempty"`
-	MachineFileAdvanced    bool   `json:"machine_file_advanced,omitempty"`
-	MachineWebProxy        bool   `json:"machine_web_proxy,omitempty"`
-	RelayPipeline          bool   `json:"relay_pipeline,omitempty"`
-	EncryptedControl       bool   `json:"encrypted_control,omitempty"`
+	// DBTypes lists the database types connections may use; Agents that do not
+	// send it know redis, mysql, oracle and dm.
+	DBTypes              []string `json:"db_types,omitempty"`
+	SQLBatch             bool     `json:"sql_batch,omitempty"`
+	MachineReboot        bool     `json:"machine_reboot,omitempty"`
+	RebootControl        bool     `json:"reboot_control,omitempty"`
+	FileManage           bool     `json:"file_manage,omitempty"`
+	FileDownload         bool     `json:"file_download,omitempty"`
+	FrontendOnly         bool     `json:"frontend_only,omitempty"`
+	NginxDirManage       bool     `json:"nginx_dir_manage,omitempty"`
+	NginxFileRename      bool     `json:"nginx_file_rename,omitempty"`
+	CrestDiscovery       bool     `json:"crest_discovery,omitempty"`
+	LatencyProbe         bool     `json:"latency_probe,omitempty"`
+	JarPreflight         bool     `json:"jar_preflight,omitempty"`
+	SafeDeploy           bool     `json:"safe_deploy,omitempty"`
+	NacosInstall         bool     `json:"nacos_install,omitempty"`
+	NacosManage          bool     `json:"nacos_manage,omitempty"`
+	BinaryServiceInstall bool     `json:"binary_service_install,omitempty"`
+	BinaryPackages       bool     `json:"binary_packages,omitempty"`
+	NacosMode            bool     `json:"nacos_mode,omitempty"`
+	NacosDatabase        bool     `json:"nacos_database,omitempty"`
+	RemoveFiles          bool     `json:"remove_files,omitempty"`
+	DiskMount            bool     `json:"disk_mount,omitempty"`
+	ServiceConsole       bool     `json:"service_console,omitempty"`
+	CrestConsole         bool     `json:"crest_console,omitempty"`
+	JdkCertImport        bool     `json:"jdk_cert_import,omitempty"`
+	JdkRegister          bool     `json:"jdk_register,omitempty"`
+	MachineEnv           bool     `json:"machine_env,omitempty"`
+	SystemTime           bool     `json:"system_time,omitempty"`
+	TerminalExec         bool     `json:"terminal_exec,omitempty"`
+	MachineFiles         bool     `json:"machine_files,omitempty"`
+	MachineFileAdvanced  bool     `json:"machine_file_advanced,omitempty"`
+	MachineWebProxy      bool     `json:"machine_web_proxy,omitempty"`
+	RelayPipeline        bool     `json:"relay_pipeline,omitempty"`
+	EncryptedControl     bool     `json:"encrypted_control,omitempty"`
 }
 
 type Message struct {
@@ -487,24 +500,183 @@ type JdkCertImportPayload struct {
 }
 
 type NacosInstallPayload struct {
-	FileID          string `json:"file_id"`
-	SHA256          string `json:"sha256"`
-	Size            int64  `json:"size"`
-	Name            string `json:"name"`
-	Major           int    `json:"major"`
-	Format          string `json:"format"`
-	JavaHome        string `json:"java_home,omitempty"`
-	Port            int    `json:"port"`
-	MemoryMB        int    `json:"memory_mb"`
-	AutoStart       bool   `json:"auto_start"`
-	Start           bool   `json:"start"`
-	AuthConfigured  bool   `json:"auth_configured,omitempty"`
-	AuthEnabled     bool   `json:"auth_enabled,omitempty"`
-	TokenSecret     string `json:"token_secret,omitempty"`
-	IdentityKey     string `json:"identity_key,omitempty"`
-	IdentityValue   string `json:"identity_value,omitempty"`
-	DownloadBaseURL string `json:"download_base_url,omitempty"`
-	TransferID      string `json:"transfer_id,omitempty"`
+	FileID         string `json:"file_id"`
+	SHA256         string `json:"sha256"`
+	Size           int64  `json:"size"`
+	Name           string `json:"name"`
+	Major          int    `json:"major"`
+	Format         string `json:"format"`
+	JavaHome       string `json:"java_home,omitempty"`
+	Port           int    `json:"port"`
+	MemoryMB       int    `json:"memory_mb"`
+	AutoStart      bool   `json:"auto_start"`
+	Start          bool   `json:"start"`
+	AuthConfigured bool   `json:"auth_configured,omitempty"`
+	AuthEnabled    bool   `json:"auth_enabled,omitempty"`
+	TokenSecret    string `json:"token_secret,omitempty"`
+	IdentityKey    string `json:"identity_key,omitempty"`
+	IdentityValue  string `json:"identity_value,omitempty"`
+	// Mode is written as the default MODE of the startup scripts; empty keeps
+	// the package's own default ("cluster" in official packages).
+	Mode string `json:"mode,omitempty"`
+	// DB is the external datasource; nil keeps the package's configuration.
+	DB *NacosDatabase `json:"db,omitempty"`
+	// Members become conf/cluster.conf.
+	Members         []string `json:"members,omitempty"`
+	DownloadBaseURL string   `json:"download_base_url,omitempty"`
+	TransferID      string   `json:"transfer_id,omitempty"`
+}
+
+// NacosDatabase is the datasource of a Nacos service. An empty Type stands for
+// the embedded database; the others are mysql, postgresql, oracle, sqlserver, dm.
+type NacosDatabase struct {
+	Type string `json:"type"`
+	Host string `json:"host,omitempty"`
+	Port int    `json:"port,omitempty"`
+	Name string `json:"name,omitempty"` // database, Oracle service name or DM schema
+	User string `json:"user,omitempty"`
+	// Password is only sent to the Agent; KeepPassword reuses the stored one.
+	Password     string `json:"password,omitempty"`
+	KeepPassword bool   `json:"keep_password,omitempty"`
+	// URL is a complete JDBC URL replacing Host, Port and Name.
+	URL string `json:"url,omitempty"`
+}
+
+// NacosDatabasePayload: Op is get, test, set or init (create the tables).
+// Without a service name only test is possible.
+type NacosDatabasePayload struct {
+	Op string        `json:"op"`
+	DB NacosDatabase `json:"db"`
+	// Revision is the configuration the change is based on.
+	Revision string `json:"revision,omitempty"`
+	// Force saves although a driver or plugin was not found.
+	Force bool `json:"force,omitempty"`
+}
+
+// NacosDatabaseInfo answers get and set.
+type NacosDatabaseInfo struct {
+	DB          NacosDatabase `json:"db"`
+	PasswordSet bool          `json:"password_set"`
+	Mode        string        `json:"mode,omitempty"`
+	Revision    string        `json:"revision"`
+	// ReadOnly explains why the form cannot represent the configuration.
+	ReadOnly string   `json:"read_only,omitempty"`
+	Missing  []string `json:"missing,omitempty"`
+}
+
+// NacosDatabaseTest answers test and init. Tables is ready, none or partial.
+type NacosDatabaseTest struct {
+	OK        bool     `json:"ok"`
+	Error     string   `json:"error,omitempty"`
+	Version   string   `json:"version,omitempty"`
+	LatencyMs int64    `json:"latency_ms,omitempty"`
+	Tables    string   `json:"tables,omitempty"`
+	Script    string   `json:"script,omitempty"`
+	Created   int      `json:"created,omitempty"`
+	Missing   []string `json:"missing,omitempty"`
+}
+
+// DiskVolume is a disk, partition or mapped device of a Linux machine.
+type DiskVolume struct {
+	Name       string `json:"name"`
+	Device     string `json:"device"`
+	Parent     string `json:"parent,omitempty"`
+	Type       string `json:"type"`
+	Size       uint64 `json:"size"`
+	Model      string `json:"model,omitempty"`
+	FSType     string `json:"fstype,omitempty"`
+	Label      string `json:"label,omitempty"`
+	UUID       string `json:"uuid,omitempty"`
+	MountPoint string `json:"mount_point,omitempty"`
+	Used       uint64 `json:"used,omitempty"`
+	Available  uint64 `json:"available,omitempty"`
+	// Persistent: an fstab entry mounts it at boot, at ConfiguredPoint.
+	Persistent      bool   `json:"persistent,omitempty"`
+	ConfiguredPoint string `json:"configured_point,omitempty"`
+	// Action the Agent offers: "mount", "format" (blank device), "persist"
+	// (mounted, no fstab entry) or none.
+	Action  string `json:"action,omitempty"`
+	Blocked string `json:"blocked,omitempty"`
+}
+
+type DiskListResult struct {
+	Supported   bool         `json:"supported"`
+	Reason      string       `json:"reason,omitempty"`
+	Volumes     []DiskVolume `json:"volumes"`
+	Filesystems []string     `json:"filesystems,omitempty"`
+	Suggested   []string     `json:"suggested,omitempty"`
+}
+
+type DiskDirsPayload struct {
+	Path string `json:"path"`
+}
+
+type DiskDir struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Usable  bool   `json:"usable,omitempty"`
+	Mounted bool   `json:"mounted,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type DiskDirsResult struct {
+	Path      string    `json:"path"`
+	Usable    bool      `json:"usable,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	Dirs      []DiskDir `json:"dirs"`
+	Truncated bool      `json:"truncated,omitempty"`
+}
+
+// DiskMountPayload repeats Size and UUID from the list, so that a volume that
+// changed in between is refused.
+type DiskMountPayload struct {
+	Device     string `json:"device"`
+	Size       uint64 `json:"size"`
+	UUID       string `json:"uuid,omitempty"`
+	Action     string `json:"action"`
+	MountPoint string `json:"mount_point,omitempty"`
+	FSType     string `json:"fstype,omitempty"`
+	// Confirm is the device name typed by the operator, required to format.
+	Confirm    string `json:"confirm,omitempty"`
+	Persistent bool   `json:"persistent,omitempty"`
+}
+
+type DiskMountResult struct {
+	Device     string `json:"device"`
+	MountPoint string `json:"mount_point"`
+	FSType     string `json:"fstype"`
+	UUID       string `json:"uuid"`
+	Formatted  bool   `json:"formatted,omitempty"`
+	Persistent bool   `json:"persistent,omitempty"`
+	Warning    string `json:"warning,omitempty"`
+}
+
+// RemoveItem is something on disk that belongs to a service.
+type RemoveItem struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Path  string `json:"path"`
+	Files int    `json:"files,omitempty"`
+	Bytes int64  `json:"bytes,omitempty"`
+	// Partial marks Files and Bytes as lower bounds of a large tree.
+	Partial bool `json:"partial,omitempty"`
+	// Data marks items holding the service's data, which are never preselected.
+	Data bool `json:"data,omitempty"`
+	// Blocked explains why the Agent will not delete it.
+	Blocked string `json:"blocked,omitempty"`
+}
+
+type RemovePlan struct {
+	Items []RemoveItem `json:"items"`
+	// Revision identifies the listed paths; a removal must quote it.
+	Revision string `json:"revision"`
+}
+
+// RemovePayload selects plan items to delete with the service. Empty Items
+// removes only the definition, as Agents without RemoveFiles always do.
+type RemovePayload struct {
+	Items    []string `json:"items,omitempty"`
+	Revision string   `json:"revision,omitempty"`
 }
 
 type NacosManagePayload struct {
@@ -531,13 +703,14 @@ type BinaryServiceInstallPayload struct {
 	SHA256          string `json:"sha256"`
 	Size            int64  `json:"size"`
 	Name            string `json:"name"`
-	Kind            string `json:"kind"` // redis | minio | rustfs
+	Kind            string `json:"kind"` // redis | cdm | minio | rustfs
 	Bind            string `json:"bind"`
 	Port            int    `json:"port"`
 	ConsolePort     int    `json:"console_port,omitempty"`
 	DataDir         string `json:"data_dir,omitempty"`
 	Username        string `json:"username,omitempty"`
 	Password        string `json:"password,omitempty"`
+	License         []byte `json:"license,omitempty"` // cdm only: cdm_server.key
 	AutoStart       bool   `json:"auto_start"`
 	Start           bool   `json:"start"`
 	DownloadBaseURL string `json:"download_base_url,omitempty"`

@@ -93,6 +93,18 @@ func handleNacosManage(c *Connector, msg *proto.Message, downloaders []fileDownl
 	return json.Marshal(out)
 }
 
+func handleNacosDatabase(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	var p proto.NacosDatabasePayload
+	if err := json.Unmarshal(msg.Payload, &p); err != nil {
+		return nil, err
+	}
+	out, err := c.NacosDatabase(msg.Name, p)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
 func handleBinaryServiceInstall(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
 	var p proto.BinaryServiceInstallPayload
 	if err := json.Unmarshal(msg.Payload, &p); err != nil {

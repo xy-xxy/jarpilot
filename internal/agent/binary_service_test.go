@@ -17,6 +17,7 @@ import (
 func TestBinaryServiceInstallRegistersForegroundServices(t *testing.T) {
 	for _, kind := range []string{"redis", "minio", "rustfs"} {
 		t.Run(kind, func(t *testing.T) {
+			skipTrialRun(t)
 			paths := NewPaths(t.TempDir())
 			if err := paths.EnsureDirs(); err != nil {
 				t.Fatal(err)
@@ -29,7 +30,7 @@ func TestBinaryServiceInstallRegistersForegroundServices(t *testing.T) {
 			}
 			p := proto.BinaryServiceInstallPayload{Name: "service", Kind: kind, Bind: "127.0.0.1", Port: 6379, ConsolePort: 9001, Size: 16, TransferID: "test", AutoStart: true}
 			result, err := connector.BinaryServiceInstall(p, func(_, dst, _ string, _ int64, _ string) error {
-				return os.WriteFile(dst, []byte("mock executable"), 0o600)
+				return os.WriteFile(dst, mockProgram(), 0o600)
 			})
 			if err != nil {
 				t.Fatal(err)

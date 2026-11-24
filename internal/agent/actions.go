@@ -55,6 +55,10 @@ func init() {
 		proto.ActionAdd:             handleAdd,
 		proto.ActionUpsert:          handleUpsert,
 		proto.ActionRemove:          handleRemove,
+		proto.ActionRemovePlan:      handleRemovePlan,
+		proto.ActionDiskList:        handleDiskList,
+		proto.ActionDiskDirs:        handleDiskDirs,
+		proto.ActionDiskMount:       handleDiskMount,
 		proto.ActionStart:           handleStart,
 		proto.ActionStop:            handleStart,
 		proto.ActionRestart:         handleStart,
@@ -95,6 +99,7 @@ func init() {
 		proto.ActionJdkCertImport:        handleJdkCertImport,
 		proto.ActionNacosInstall:         handleNacosInstall,
 		proto.ActionNacosManage:          handleNacosManage,
+		proto.ActionNacosDatabase:        handleNacosDatabase,
 		proto.ActionBinaryServiceInstall: handleBinaryServiceInstall,
 		proto.ActionJdkDelete:            handleJdkDelete,
 		// proxy

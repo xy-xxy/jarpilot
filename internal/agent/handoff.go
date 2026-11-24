@@ -171,7 +171,7 @@ func (s *Supervisor) finishRecordedProcess(record processRecord, cause error) er
 	if cause != nil {
 		return fmt.Errorf("进程退出: %v (运行 %s)", cause, ranFor.Round(time.Second))
 	}
-	return fmt.Errorf("进程退出 (运行 %s)", ranFor.Round(time.Second))
+	return fmt.Errorf("进程退出，退出码 0 (运行 %s)", ranFor.Round(time.Second))
 }
 
 func (s *Supervisor) stopRecordedProcess(record processRecord) error {

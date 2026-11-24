@@ -110,7 +110,7 @@ func TestAllUploadRoutesUseControlTransfer(t *testing.T) {
 				ch <- &proto.Message{OK: true, Data: json.RawMessage(`{}`)}
 				return nil
 			}
-			h.nodes["n"] = &nodeEntry{conn: ac, info: proto.NodeInfo{ControlFiles: true, PreserveUpgrade: true, AgentCompressedUpgrade: true, SafeDeploy: true, NacosInstall: true, BinaryServiceInstall: true}}
+			h.nodes["n"] = &nodeEntry{conn: ac, info: proto.NodeInfo{ControlFiles: true, PreserveUpgrade: true, AgentCompressedUpgrade: true, SafeDeploy: true, NacosInstall: true, BinaryServiceInstall: true, BinaryPackages: true}}
 			var body bytes.Buffer
 			mw := multipart.NewWriter(&body)
 			for k, v := range map[string]string{"name": "jdk-test", "path": "app.conf", "targets": "n", "major": "2", "port": "8848", "memory_mb": "512", "kind": "redis", "bind": "127.0.0.1", "auth_configured": "1", "auth_enabled": "1", "token_secret": "example-base64", "identity_key": "key", "identity_value": "value"} {

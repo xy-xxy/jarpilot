@@ -201,12 +201,12 @@ func (m *DBManager) Data(p proto.DBDataPayload) (map[string]any, error) {
 	if !ok {
 		return nil, fmt.Errorf("数据库连接 %q 不存在", p.Name)
 	}
-	switch c.Type {
-	case "mysql", "oracle":
+	switch {
+	case sqlDataSupported(c.Type):
 		return m.SQLData(p)
-	case "dm":
+	case c.Type == "dm":
 		return nil, fmt.Errorf("达梦连接请在 SQL 控制台执行查询或修改；可视化表格管理尚未支持")
-	case "redis":
+	case c.Type == "redis":
 		return m.RedisData(p)
 	default:
 		return nil, fmt.Errorf("未知数据库类型 %q", c.Type)

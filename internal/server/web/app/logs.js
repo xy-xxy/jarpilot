@@ -55,9 +55,9 @@ async function clearCurrentLog() {
   if (cleared && logSvc) await refreshLogs();
 }
 
-async function openLogs(name, file) {
+async function openLogs(name, file, nodeId) {
   logSvc = name;
-  logNodeId = name === '@server' ? null : selId;
+  logNodeId = name === '@server' ? null : nodeId || selId;
   logReadTicket++; logBusy = false;
   logFile = file || '';
   lastLogTxt = null;
@@ -75,7 +75,8 @@ async function openLogs(name, file) {
   document.getElementById('logTitle').textContent = name === '@agent' ? 'Agent 运行日志'
     : name === '@server' ? '控制端日志'
     : name === '@nginx' ? '反向代理日志'
-    : (logFile ? `日志文件 - ${logFile}` : `日志 - ${name}`);
+    : (logFile ? `日志 · ${logFile}` : `日志 · ${name}`);
+  if (logNodeId) document.getElementById('logTitle').textContent += ' · ' + nodeNameOf(logNodeId);
   openDrawer('logDrawer');
   document.getElementById('logBody').textContent = '加载中…';
   updateLogClearButton();

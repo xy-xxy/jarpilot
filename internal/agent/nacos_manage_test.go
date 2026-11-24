@@ -28,7 +28,11 @@ func TestNacosManageAuthenticatedNamespaceAndConfigCRUD(t *testing.T) {
 					return
 				}
 				if strings.HasSuffix(r.URL.Path, "/auth/user/admin") || strings.HasSuffix(r.URL.Path, "/auth/users/admin") {
-					_, _ = w.Write([]byte(`{"username":"nacos","password":"chosen-password-123"}`))
+					user := `{"username":"nacos","password":"chosen-password-123"}`
+					if major == 3 {
+						user = `{"code":0,"message":"success","data":` + user + `}`
+					}
+					_, _ = w.Write([]byte(user))
 					return
 				}
 				if major == 3 {

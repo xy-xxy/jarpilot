@@ -73,6 +73,12 @@ func sqlColumnKind(dialect, dataType string) string {
 		}
 		return "unsupported"
 	}
+	switch dialect {
+	case "postgresql":
+		return postgresColumnKind(t)
+	case "sqlserver":
+		return sqlServerColumnKind(t)
+	}
 	switch t {
 	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
 		return "integer"
@@ -99,10 +105,18 @@ func sqlDataSelectColumns(dialect string, schema sqlDataSchema) string {
 	for _, column := range schema.Columns {
 		name := sqlIdentifier(dialect, column.Name)
 		expr := "'[不支持类型，未读取]'"
+		if dialect == "sqlserver" {
+			expr = "N" + expr
+		}
 		if column.kind != "unsupported" {
-			if dialect == "mysql" {
+			switch dialect {
+			case "mysql":
 				expr = fmt.Sprintf("LEFT(CAST(%s AS CHAR CHARACTER SET utf8mb4), %d)", name, sqlDataCellMax+1)
-			} else {
+			case "postgresql":
+				expr = postgresSelectExpr(name)
+			case "sqlserver":
+				expr = sqlServerSelectExpr(column, name)
+			default:
 				switch column.kind {
 				case "number":
 					expr = "TO_CHAR(" + name + ", 'TM9', 'NLS_NUMERIC_CHARACTERS = ''.,''')"
@@ -166,6 +180,9 @@ func scanSQLDataRow(rows *sql.Rows, schema sqlDataSchema, hasPageNumber bool) (s
 			continue
 		}
 		value := values[i].String
+		if column.kind == "number" {
+			value = plainSQLServerFloat(value)
+		}
 		if !utf8.ValidString(value) {
 			value = strings.ToValidUTF8(value, "�")
 			row.ReadOnlyReason = "该行含非 UTF-8 字节，仅支持浏览"
@@ -194,9 +211,31 @@ func sqlDataBind(dialect string, column sqlDataColumn, input *string, position i
 	bad := func() (any, string, error) {
 		return nil, "", fmt.Errorf("字段 %q 的值不符合 %s 类型", column.Name, column.DataType)
 	}
+	if dialect == "sqlserver" && column.kind != "unsupported" {
+		var err error
+		if bind, err = sqlServerBind(column, bind); err != nil {
+			return nil, "", err
+		}
+	}
 	switch column.kind {
 	case "unsupported":
 		return nil, "", fmt.Errorf("字段 %q 的类型不支持写入", column.Name)
+	case "boolean":
+		switch strings.ToLower(value) {
+		case "true", "t", "1":
+			value = "1"
+		case "false", "f", "0":
+			value = "0"
+		default:
+			return bad()
+		}
+		if dialect == "postgresql" {
+			value = map[string]string{"1": "true", "0": "false"}[value]
+		}
+	case "uuid":
+		if !sqlUUIDValue.MatchString(value) {
+			return bad()
+		}
 	case "text", "json":
 		if column.maxChars > 0 && int64(utf8.RuneCountInString(value)) > column.maxChars {
 			return bad()
@@ -222,7 +261,7 @@ func sqlDataBind(dialect string, column sqlDataColumn, input *string, position i
 		if bits == 0 {
 			return bad()
 		}
-		unsigned := strings.Contains(strings.ToLower(column.DataType), "unsigned")
+		unsigned := strings.Contains(strings.ToLower(column.DataType), "unsigned") || dialect == "sqlserver" && column.baseType == "tinyint"
 		if unsigned {
 			if number.Sign() < 0 || number.BitLen() > int(bits) {
 				return bad()
@@ -280,10 +319,16 @@ func sqlDataBind(dialect string, column sqlDataColumn, input *string, position i
 			}
 			return parsed.Format(layout + ".000000000"), "TO_TIMESTAMP(" + bind + ", 'YYYY-MM-DD HH24:MI:SS.FF9')", nil
 		}
-		if i := strings.IndexByte(value, '.'); i >= 0 && len(value)-i-1 > 6 {
+		if i := strings.IndexByte(value, '.'); i >= 0 && len(value)-i-1 > map[bool]int{true: 7, false: 6}[dialect == "sqlserver"] {
 			return bad()
 		}
 	case "time":
+		if dialect != "mysql" {
+			if !sqlClockValue.MatchString(value) {
+				return bad()
+			}
+			break
+		}
 		if !sqlTimeValue.MatchString(value) {
 			return bad()
 		}
@@ -331,6 +376,15 @@ func sqlDataPrimaryWhere(dialect string, schema sqlDataSchema, values map[string
 	return strings.Join(where, " AND "), args, nil
 }
 
+// PostgreSQL cannot order by json.
+func sqlSortExpr(dialect string, column sqlDataColumn) string {
+	name := sqlIdentifier(dialect, column.Name)
+	if dialect == "postgresql" && column.kind == "json" {
+		return "CAST(" + name + " AS text)"
+	}
+	return name
+}
+
 func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayload, limit int) (string, []any, error) {
 	columns := map[string]sqlDataColumn{}
 	for _, column := range schema.Columns {
@@ -358,6 +412,9 @@ func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayloa
 			if err != nil {
 				return "", nil, err
 			}
+			if dialect == "postgresql" && column.kind == "json" { // json has no equality
+				name, bind = "CAST("+name+" AS jsonb)", "CAST("+bind+" AS jsonb)"
+			}
 			if value == nil {
 				return "", nil, fmt.Errorf("Oracle 空字符串等同 NULL，请使用为空筛选")
 			}
@@ -371,6 +428,12 @@ func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayloa
 				return "", nil, fmt.Errorf("筛选值过长或编码无效")
 			}
 			value := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(p.FilterValue)
+			if dialect == "sqlserver" { // [ opens a character class
+				value = strings.ReplaceAll(value, "[", "![")
+			}
+			if dialect == "postgresql" && column.kind == "json" {
+				name = "CAST(" + name + " AS text)"
+			}
 			query += " WHERE " + name + " LIKE " + sqlPlaceholder(dialect, 1) + " ESCAPE '!'"
 			args = append(args, "%"+value+"%")
 		default:
@@ -390,7 +453,7 @@ func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayloa
 		if p.SortDesc {
 			direction = " DESC"
 		}
-		order, used[p.SortColumn] = append(order, sqlIdentifier(dialect, p.SortColumn)+direction), true
+		order, used[p.SortColumn] = append(order, sqlSortExpr(dialect, column)+direction), true
 	}
 	for _, key := range schema.PrimaryKey {
 		column, exists := columns[key]
@@ -402,16 +465,19 @@ func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayloa
 	if len(order) == 0 {
 		for _, column := range schema.Columns {
 			if column.kind != "unsupported" {
-				order = append(order, sqlIdentifier(dialect, column.Name)+" ASC")
+				order = append(order, sqlSortExpr(dialect, column)+" ASC")
 				break
 			}
 		}
 	}
-	if len(order) > 0 {
+	if len(order) > 0 && dialect != "sqlserver" {
 		query += " ORDER BY " + strings.Join(order, ", ")
 	}
-	if dialect == "mysql" {
+	switch dialect {
+	case "mysql":
 		return query + " LIMIT ? OFFSET ?", append(args, limit+1, p.Offset), nil
+	case "postgresql":
+		return fmt.Sprintf("%s LIMIT %d OFFSET %d", query, limit+1, p.Offset), args, nil
 	}
 	pageColumn := "JP_PAGE_0"
 	for index := 0; ; index++ {
@@ -428,6 +494,14 @@ func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayloa
 		pageColumn = "JP_PAGE_" + strconv.Itoa(index+1)
 	}
 	pageAlias := sqlIdentifier(dialect, pageColumn)
+	if dialect == "sqlserver" { // ROW_NUMBER instead of OFFSET, for releases before 2012
+		if len(order) == 0 {
+			order = append(order, "(SELECT 0)")
+		}
+		columnList := sqlDataSelectColumns(dialect, schema)
+		query = strings.Replace(query, columnList, columnList+", ROW_NUMBER() OVER (ORDER BY "+strings.Join(order, ", ")+") AS "+pageAlias, 1)
+		return fmt.Sprintf("SELECT * FROM (%s) jp_page WHERE %s > %d AND %s <= %d ORDER BY %s", query, pageAlias, p.Offset, pageAlias, p.Offset+limit+1, pageAlias), args, nil
+	}
 	upper, lower := sqlPlaceholder(dialect, len(args)+1), sqlPlaceholder(dialect, len(args)+2)
 	query = "SELECT jp_page.* FROM (SELECT jp_source.*, ROWNUM AS " + pageAlias + " FROM (" + query + ") jp_source WHERE ROWNUM <= " + upper + ") jp_page WHERE jp_page." + pageAlias + " > " + lower + " ORDER BY jp_page." + pageAlias
 	return query, append(args, p.Offset+limit+1, p.Offset), nil

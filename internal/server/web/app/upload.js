@@ -426,12 +426,3 @@ async function batchAct(action, onlySelected = false) {
   if (!fails.length) toast(`${nodeLabel}：批量${label}完成（${okc} 个）`);
   else toast(`${nodeLabel}：批量${label}成功 ${okc}，失败 ${fails.length}（${fails.join('、')}）`, true);
 }
-
-async function removeSvc(name) {
-  if (!confirm(`确认删除服务 ${name}？（会先停止进程，日志保留）`)) return;
-  try {
-    await api('DELETE', svcBase(name));
-    toast('已删除 ' + name);
-    refresh();
-  } catch (e) { toast(e.message, true); }
-}

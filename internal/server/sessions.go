@@ -32,6 +32,7 @@ type principalContextKey struct{}
 type browserSession struct {
 	principal
 	Expires time.Time
+	Seen    time.Time
 }
 
 type sessionStore struct {
@@ -70,7 +71,7 @@ func (s *sessionStore) issue(w http.ResponseWriter, p principal, secure bool) er
 		}
 		delete(s.items, oldestKey)
 	}
-	s.items[sha256.Sum256([]byte(id))] = browserSession{principal: p, Expires: time.Now().Add(sessionLifetime)}
+	s.items[sha256.Sum256([]byte(id))] = browserSession{principal: p, Expires: time.Now().Add(sessionLifetime), Seen: time.Now()}
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: secure, MaxAge: int(sessionLifetime.Seconds())})
 	return nil
@@ -88,6 +89,10 @@ func (s *sessionStore) lookup(r *http.Request, accounts *accountStore) (principa
 		delete(s.items, key)
 		ok = false
 	}
+	if ok {
+		item.Seen = time.Now()
+		s.items[key] = item
+	}
 	s.mu.Unlock()
 	if !ok {
 		return principal{}, false
@@ -101,6 +106,21 @@ func (s *sessionStore) lookup(r *http.Request, accounts *accountStore) (principa
 		return principal{}, false
 	}
 	return item.principal, true
+}
+
+// online counts accounts and sessions that made a request within the window.
+func (s *sessionStore) online(window time.Duration) (users, sessions int) {
+	now, names := time.Now(), map[string]bool{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.items {
+		if now.After(item.Expires) || now.Sub(item.Seen) > window {
+			continue
+		}
+		sessions++
+		names[item.Username] = true
+	}
+	return len(names), sessions
 }
 
 func (s *sessionStore) revoke(r *http.Request) {

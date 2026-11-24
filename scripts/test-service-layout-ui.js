@@ -198,11 +198,14 @@ const run = `<script>
         const metricHeights = [...el('siData').querySelectorAll('.sit')].map(tile => tile.getBoundingClientRect().height);
         assert(metricHeights.length >= 7 && Math.max(...metricHeights) - Math.min(...metricHeights) <= 1, 'machine statistic tiles are not equal height: ' + metricHeights.join(','));
       }
-      sameWidth('name', parent.expectedColumnWidth, 'viewport resize changed custom column width');
+      if (width > 640) sameWidth('name', parent.expectedColumnWidth, 'viewport resize changed custom column width');
       const wrapper = document.querySelector('.service-table-scroll');
       const bounds = wrapper.getBoundingClientRect(), main = el('main').getBoundingClientRect();
       assert(bounds.left >= main.left && bounds.right <= main.right + 1, 'table scroll area leaves main bounds at ' + width);
-      if (width <= 1024) {
+      if (width <= 640) {
+        const card = row('alpha').getBoundingClientRect(), actions = row('alpha').querySelector('.svc-actions').getBoundingClientRect();
+        assert(wrapper.scrollWidth <= wrapper.clientWidth + 1 && actions.left >= card.left && actions.right <= card.right + 1 && row('alpha').querySelector('.svc-name').getBoundingClientRect().width > 100, 'phone rows hide the name or the actions');
+      } else if (width <= 1024) {
         assert(wrapper.scrollWidth > wrapper.clientWidth, 'wide table has no internal horizontal scrolling at ' + width);
         wrapper.scrollLeft = 10000; assert(wrapper.scrollLeft > 0, 'table cannot scroll to action buttons at ' + width); wrapper.scrollLeft = 0;
       }
@@ -344,7 +347,7 @@ const run = `<script>
   el('svcResetOrder').click();
   expectedOrder(['beta', 'gamma', 'zulu'], 'storage unavailable prevented resetting order');
   assert(layoutAPI.calls.every(call => call.method === 'GET'), 'sorting emitted backend mutations');
-  layoutAPI.withDB = true; await loadDBs(); await sleep(0); await resize(390);
+  setNodeTab('database'); layoutAPI.withDB = true; await loadDBs(); await sleep(0); await resize(390);
   noOverflow('long database connection list');
   const dbTable = document.querySelector('#dbWrap .table-scroll');
   assert(dbTable && dbTable.scrollWidth > dbTable.clientWidth, 'long database table cannot scroll internally');
@@ -365,7 +368,7 @@ const run = `<script>
   nodes.push({id:'arm-layout',name:'ARM node',os:'linux',arch:'arm64',version:'0.21.0',online:true,preserve_upgrade:true,services:[]});
   batchUpOpen = true; renderBatchUp();
   assert([...document.querySelectorAll('.batch-platform-head strong')].map(item => item.textContent).join(',') === 'linux/amd64,linux/arm64,windows/amd64', 'batch upgrade platform cards are not left/middle/right');
-  document.querySelector('[onclick="toggleDial()"]').click(); await sleep(0);
+  if (!dialOpen) toggleDial(); await sleep(0);
   document.querySelector('[onclick*="auditOpen=!auditOpen"]').click(); await sleep(0);
   assert(el('dialEp') && el('auditTbody') && el('auditTbody').children.length, 'home dial/audit fixtures did not render');
   for (const width of [1920, 1366, 1024, 768, 683, 390]) {

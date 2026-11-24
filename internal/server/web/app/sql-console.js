@@ -5,11 +5,11 @@ function openDBConsole(name, type) {
   dbConsoleName = name; dbConsoleType = type;
   const node = nodes.find(item => item.id === selId);
   const context = dbContext = { target, session: ++dbSession, listed: !!conn, capable: !!(node && node.db_data && type !== 'dm'), tab: node && node.db_data && type !== 'dm' ? 'data' : 'console', query: '', rawResult: null, rawResults: [], activeReadQueries: 0, rawTicket: 0, readTicket: 0, sql: null, rowEditor: null, sqlDrafts: new Map(), redis: { cursor: '0', history: [], pattern: '*', keys: [] }, redisEditor: null };
-  document.getElementById('dbTitle').textContent = `${type} 数据库 - ${target.label}`;
-  const ph = type === 'redis' ? 'redis 命令，如：KEYS *  或  GET foo  或  INFO' : type === 'dm' || type === 'oracle' ? 'SQL，如：SELECT * FROM t FETCH FIRST 50 ROWS ONLY' : 'SQL，如：SELECT * FROM t LIMIT 100';
+  document.getElementById('dbTitle').textContent = `${dbTypeName(type)} · ${target.label}`;
+  const ph = type === 'redis' ? 'redis 命令，如：KEYS *  或  GET foo  或  INFO' : type === 'dm' || type === 'oracle' ? 'SQL，如：SELECT * FROM t FETCH FIRST 50 ROWS ONLY' : type === 'sqlserver' ? 'SQL，如：SELECT TOP 100 * FROM t' : 'SQL，如：SELECT * FROM t LIMIT 100';
   const upgrade = dbAdmin() && node && node.preserve_upgrade ? '<button onclick="upgradeDBAgent()">升级 Agent</button>' : '';
   document.getElementById('dbBody').innerHTML = `<div id="dbContextNotice" class="d-note" role="status"></div><div id="dbIdentityInfo"></div>
-    ${context.capable ? `<div class="responsive-toolbar" style="margin-bottom:10px"><button id="dbDataTab" onclick="dbSelectTab('data')">可视化数据</button>${dbCanRunConsole(type) ? '<button id="dbConsoleTab" onclick="dbSelectTab(\'console\')">SQL / 命令控制台</button>' : ''}</div><div id="dbDataPane"></div>` : `<div class="d-note">${type === 'dm' ? '达梦连接使用 SQL 控制台执行查询和写入；可视化表格管理暂不支持。' : `该 Agent 尚不支持可视化数据管理，请升级 Agent。${upgrade}`}${!dbCanRunConsole(type) ? ' 当前账号不能使用命令控制台。' : ''}</div>`}
+    ${context.capable ? `<div class="page-tabs" role="tablist" aria-label="数据库"><button id="dbDataTab" type="button" role="tab" aria-selected="true" onclick="dbSelectTab('data')">可视化数据</button>${dbCanRunConsole(type) ? '<button id="dbConsoleTab" type="button" role="tab" aria-selected="false" onclick="dbSelectTab(\'console\')">SQL / 命令控制台</button>' : ''}</div><div id="dbDataPane"></div>` : `<div class="d-note">${type === 'dm' ? '达梦连接使用 SQL 控制台执行查询和写入；可视化表格管理暂不支持。' : `该 Agent 尚不支持可视化数据管理，请升级 Agent。${upgrade}`}${!dbCanRunConsole(type) ? ' 当前账号不能使用命令控制台。' : ''}</div>`}
     ${dbCanRunConsole(type) ? `<div id="dbConsolePane" ${context.tab === 'data' ? 'hidden' : ''}>
       <div class="responsive-toolbar" style="margin-bottom:6px"><label>快捷模板 <select id="dbQueryTemplate" onchange="dbApplyQueryTemplate(this.value)">${dbQueryTemplates(type).map((template, index) => `<option value="${index}">${esc(template.name)}</option>`).join('')}</select></label></div>
       <textarea id="dbQ" rows="4" placeholder="${esc(type === 'redis' ? '例如 GET example:key；一次执行一条命令' : ph)}" oninput="dbContext.query=this.value" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){event.preventDefault();runDBQuery()}" style="display:block;width:100%;min-width:0;padding:8px;font-family:ui-monospace,monospace"></textarea>
@@ -25,7 +25,7 @@ function openDBConsole(name, type) {
 function dbRenderIdentity(context = dbContext) {
   const box = document.getElementById('dbIdentityInfo');
   if (!box || !context) return;
-  const target = context.target, sql = target.type === 'mysql' || target.type === 'oracle' || target.type === 'dm';
+  const target = context.target, sql = dbIsSQL(target.type);
   const currentTable = sql ? context.sql && context.sql.table || '' : '';
   const currentKey = target.type === 'redis' ? context.redisEditor && context.redisEditor.key : '';
   const item = (label, value, kind) => `<div style="min-width:0;display:flex;align-items:center;gap:6px"><span class="d-note" style="margin:0;white-space:nowrap">${label}</span><code style="min-width:0;overflow-wrap:anywhere;user-select:text">${value ? esc(value) : '<span class="d-note">（未选择）</span>'}</code><button type="button" data-db-copy="${kind}" title="复制${label}" ${value ? '' : 'disabled'}>复制</button></div>`;
@@ -76,10 +76,12 @@ function dbSelectTab(tab) {
   dbContext.tab = tab;
   const data = document.getElementById('dbDataPane'), consolePane = document.getElementById('dbConsolePane');
   if (data) data.hidden = tab !== 'data'; if (consolePane) consolePane.hidden = tab !== 'console';
+  document.getElementById('dbDataTab')?.setAttribute('aria-selected', String(tab === 'data'));
+  document.getElementById('dbConsoleTab')?.setAttribute('aria-selected', String(tab === 'console'));
 }
 function dbQueryTemplates(type) {
   return type === 'redis' ? [{ name: '选择模板…', query: '' }, { name: '连接测试', query: 'PING' }, { name: '读取字符串', query: 'GET example:key' }, { name: '查看类型', query: 'TYPE example:key' }, { name: '查看剩余时间', query: 'TTL example:key' }]
-    : [{ name: '选择模板…', query: '' }, { name: '列出表', query: type === 'oracle' || type === 'dm' ? 'SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME' : 'SHOW TABLES' }, { name: '查询示例', query: type === 'oracle' ? 'SELECT * FROM your_table WHERE ROWNUM <= 50' : type === 'dm' ? 'SELECT * FROM your_table FETCH FIRST 50 ROWS ONLY' : 'SELECT *\nFROM your_table\nLIMIT 50' }, { name: '统计行数', query: 'SELECT COUNT(*) FROM your_table' }];
+    : [{ name: '选择模板…', query: '' }, { name: '列出表', query: type === 'oracle' || type === 'dm' ? 'SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME' : type === 'postgresql' || type === 'sqlserver' ? "SELECT TABLE_SCHEMA, TABLE_NAME\nFROM INFORMATION_SCHEMA.TABLES\nWHERE TABLE_SCHEMA NOT IN ('pg_catalog', 'information_schema')\nORDER BY 1, 2" : 'SHOW TABLES' }, { name: '查询示例', query: type === 'oracle' ? 'SELECT * FROM your_table WHERE ROWNUM <= 50' : type === 'sqlserver' ? 'SELECT TOP 50 *\nFROM your_table' : type === 'dm' ? 'SELECT * FROM your_table FETCH FIRST 50 ROWS ONLY' : 'SELECT *\nFROM your_table\nLIMIT 50' }, { name: '统计行数', query: 'SELECT COUNT(*) FROM your_table' }];
 }
 function dbApplyQueryTemplate(index) {
   if (!dbRequireContext(dbContext) || !dbCanRunConsole(dbContext.target.type)) return;
@@ -128,24 +130,45 @@ function dbExportCSV(kind, index = -1) {
 }
 function dbResultTools(kind, index = -1) { return `<div class="responsive-toolbar" style="margin:8px 0"><button onclick="dbCopyResult('${kind}',${index})">复制当前结果</button><button onclick="dbExportCSV('${kind}',${index})">导出当前页 CSV</button></div>`; }
 
-function dbSplitSQL(script) {
+// Same rules as splitSQLStatements in the Agent: only MySQL has # comments and
+// backslash escapes, only PostgreSQL has $tag$ quotes, only SQL Server [names].
+function dbSplitSQL(script, type = 'mysql') {
+  const mysql = type === 'mysql', postgres = type === 'postgresql', sqlServer = type === 'sqlserver', word = /[\w$\u0080-￿]/;
   const statements = [];
-  let part = '', quote = '', lineComment = false, blockComment = false, hasSQL = false;
+  let part = '', quote = '', escapes = false, lineComment = false, blockComment = 0, hasSQL = false;
   const flush = () => { if (hasSQL) statements.push(part.trim()); part = ''; hasSQL = false; };
   for (let i = 0; i < script.length; i++) {
-    const ch = script[i], next = script[i + 1] || '';
+    const ch = script[i], next = script[i + 1] || '', before = script[i - 1] || '';
     if (quote) {
       part += ch;
-      if (ch === '\\' && next) part += script[++i];
+      if (ch === '\\' && escapes && next) part += script[++i];
       else if (ch === quote) { if (next === quote) part += script[++i]; else quote = ''; }
       continue;
     }
     if (lineComment) { part += ch; if (ch === '\n') lineComment = false; continue; }
-    if (blockComment) { part += ch; if (ch === '*' && next === '/') { part += script[++i]; blockComment = false; } continue; }
-    if (ch === '-' && next === '-' && (i === 0 || /\s/.test(script[i - 1]) || /\s/.test(script[i + 2] || '')) || ch === '#') { lineComment = true; part += ch; if (ch === '-') part += script[++i]; continue; }
-    if (ch === '/' && next === '*') { blockComment = true; part += ch + script[++i]; continue; }
+    if (blockComment) {
+      part += ch;
+      if (ch === '*' && next === '/') { part += script[++i]; blockComment--; }
+      else if (ch === '/' && next === '*' && (postgres || sqlServer)) { part += script[++i]; blockComment++; }
+      continue;
+    }
+    const dashes = ch === '-' && next === '-' && (!mysql || i === 0 || /\s/.test(before) || /\s/.test(script[i + 2] || ''));
+    if (dashes || ch === '#' && mysql) { lineComment = true; part += ch; if (dashes) part += script[++i]; continue; }
+    if (ch === '/' && next === '*') { blockComment = 1; part += ch + script[++i]; continue; }
     if (ch === ';') { flush(); continue; }
-    if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+    if (ch === '$' && postgres && !(before && word.test(before))) {
+      const tag = (/^\$(?:[A-Za-z_\u0080-￿][\w\u0080-￿]*)?\$/.exec(script.slice(i)) || [''])[0];
+      if (tag) {
+        const end = script.indexOf(tag, i + tag.length);
+        if (end < 0) throw new Error(`SQL 中的 ${tag} 引号未闭合`);
+        part += script.slice(i, end + tag.length); hasSQL = true; i = end + tag.length - 1;
+        continue;
+      }
+    }
+    if (ch === "'" || ch === '"' || ch === '`' && !sqlServer && !postgres) {
+      quote = ch;
+      escapes = mysql && ch !== '`' || postgres && ch === "'" && /[eE]/.test(before) && !(script[i - 2] && word.test(script[i - 2]));
+    } else if (ch === '[' && sqlServer) { quote = ']'; escapes = false; }
     if (!/\s/.test(ch)) hasSQL = true;
     part += ch;
   }
@@ -183,7 +206,7 @@ async function runDBQuery() {
   if (context.rowEditor && context.rowEditor.busy || context.redisEditor && context.redisEditor.busy) { toast('请等待当前数据操作完成。', true); return; }
   let statements = [q];
   if (context.target.type !== 'redis') {
-    try { statements = dbSplitSQL(q); } catch (e) { toast(e.message, true); return; }
+    try { statements = dbSplitSQL(q, context.target.type); } catch (e) { toast(e.message, true); return; }
     if (!statements.length) { toast('请输入 SQL', true); return; }
   }
   const batch = statements.length > 1;

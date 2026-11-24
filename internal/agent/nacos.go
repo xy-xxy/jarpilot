@@ -37,6 +37,9 @@ func (c *Connector) NacosInstall(p proto.NacosInstallPayload, downloaders ...fil
 			return nil, fmt.Errorf("所选 JDK 缺少 bin/java，请检查路径")
 		}
 	}
+	if err := validateNacosMode(p); err != nil {
+		return nil, err
+	}
 	if _, err := c.mgr.Get(p.Name); err == nil {
 		return nil, fmt.Errorf("服务 %q 已存在", p.Name)
 	}
@@ -91,6 +94,9 @@ func (c *Connector) NacosInstall(p proto.NacosInstallPayload, downloaders ...fil
 		if err := configureNacosAuth(properties, p); err != nil {
 			return nil, err
 		}
+	}
+	if err := configureNacosMode(root, p); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Join(root, "logs"), 0o755); err != nil {
 		return nil, err
@@ -226,23 +232,7 @@ func nacosDefaultMode(spec *ServiceSpec) (string, error) {
 				return "", fmt.Errorf("读取 Nacos 启动脚本失败: %w", err)
 			}
 			for _, line := range strings.Split(string(data), "\n") {
-				line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-				if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(strings.ToLower(line), "rem ") {
-					continue
-				}
-				if strings.HasPrefix(line, "export ") {
-					line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
-				}
-				if strings.HasPrefix(strings.ToLower(line), "set ") {
-					line = strings.TrimSpace(line[4:])
-				}
-				line = strings.Trim(line, `"`)
-				key, value, ok := strings.Cut(line, "=")
-				if !ok || !strings.EqualFold(strings.TrimSpace(key), "MODE") {
-					continue
-				}
-				value = strings.Trim(strings.TrimSpace(value), `"'`)
-				if value == "cluster" || value == "standalone" {
+				if value, ok := nacosModeValue(line); ok {
 					return value, nil
 				}
 			}

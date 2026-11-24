@@ -69,7 +69,8 @@ const run = `<script>(async () => {
   assert(tools.contains(el('svSel')) && tools.contains(el('serverBackupSlot')) && rate.right <= download.left + 1, 'sampling rate is not left of the backup button in the title row');
 
   selNode('n1'); await sleep(20);
-  el('historyBox').open = true; historyToggled(true); await sleep(50);
+  setNodeTab('history'); await sleep(50);
+  assert(!el('nodePanelHistory').hidden && el('nodePanelServices').hidden, 'history tab did not replace the service list');
   const charts = document.querySelectorAll('#historyWrap .hchart');
   assert(charts.length === 4, 'expected 4 history charts, got ' + charts.length);
   assert(document.querySelectorAll('#historyWrap .hline')[0].getAttribute('d').split('M').length - 1 === 2, 'outage gap did not break the CPU line');
@@ -79,7 +80,7 @@ const run = `<script>(async () => {
   assert(!el('htip0').hidden && el('htip0').textContent.includes('CPU'), 'hover tooltip missing');
   assert(document.querySelector('#historyWrap .history-table tbody tr'), 'data table missing');
   setHistoryRange('7d'); await sleep(30);
-  assert(document.querySelector('#historyBox .history-range.active').dataset.range === '7d', 'range button not active');
+  assert(document.querySelector('#historyBox .history-range[aria-pressed="true"]').dataset.range === '7d', 'range button not active');
 
   openCompare('app'); await runCompare(); await sleep(20);
   const table = el('compareBody').querySelector('.compare-table');

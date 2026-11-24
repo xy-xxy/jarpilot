@@ -14,9 +14,10 @@ function openCompare(service) {
   const selected = new Set(candidates.filter(n => n.online).slice(0, 4).map(n => n.id));
   if (selId && candidates.some(n => n.id === selId)) selected.add(selId);
   compareState = { service, selected, results: null, file: '', fileResults: null, busy: false };
-  document.getElementById('compareTitle').textContent = `多机对比 - ${service}`;
+  document.getElementById('compareTitle').textContent = `多机对比 · ${service}`;
   openDrawer('compareDrawer');
   renderCompare();
+  if ([...selected].filter(id => nodes.some(n => n.id === id && n.online)).length > 1) runCompare();
 }
 
 function toggleCompareNode(id, checked) {
@@ -30,7 +31,7 @@ function renderCompare() {
   const s = compareState, candidates = compareCandidates(s.service);
   let html = `<p class="d-note">选择部署了同名服务 <b>${esc(s.service)}</b> 的机器，对比服务定义、JAR 文件与配置文件。对比只读取数据，不修改任何机器。</p>
     <div class="compare-nodes">${candidates.map(n => `<label><input type="checkbox" ${s.selected.has(n.id) ? 'checked' : ''} ${n.online ? '' : 'disabled'} onchange="toggleCompareNode(${jsArg(n.id)}, this.checked)"> ${esc(n.label || n.name)}${n.online ? '' : '（离线）'}</label>`).join('')}</div>
-    <div class="responsive-toolbar"><button type="button" class="primary" ${s.busy ? 'disabled' : ''} onclick="runCompare()">${s.busy ? '对比中…' : '开始对比'}</button></div>`;
+    <div class="responsive-toolbar"><button type="button" class="primary" ${s.busy ? 'disabled' : ''} onclick="runCompare()">${s.busy ? '对比中…' : s.results ? '重新对比' : '开始对比'}</button></div>`;
   if (s.results) html += compareResultHtml(s);
   body.innerHTML = html;
 }

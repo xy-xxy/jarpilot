@@ -5,13 +5,12 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"jarpilot/internal/sysinfo"
-	"jarpilot/internal/version"
 	"log"
 	"mime/multipart"
 	"net/http"
@@ -72,6 +71,7 @@ type apiServer struct {
 	events      *eventStore
 	metrics     *metricsStore
 	releases    *releaseStore
+	tlsExpires  time.Time // zero when this server does not terminate TLS itself
 }
 
 func NewHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, updaters ...*ServerUpdater) http.Handler {
@@ -644,7 +644,7 @@ func (a *apiServer) receiveUpload(w http.ResponseWriter, r *http.Request, ext st
 			part = p
 			break
 		}
-		val, _ := io.ReadAll(io.LimitReader(p, 4096))
+		val, _ := io.ReadAll(io.LimitReader(p, int64(uploadFieldLimit(p.FormName()))))
 		fields[p.FormName()] = string(val)
 	}
 	if fields["filename"] == "" {
@@ -1117,26 +1117,6 @@ func (a *apiServer) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // 控制端所在机器的设备信息 + 服务端元信息
-func (a *apiServer) handleServerInfo(w http.ResponseWriter, r *http.Request) {
-	nodes := a.visibleNodes(a.principalOf(r), a.hub.Nodes())
-	online := 0
-	for _, n := range nodes {
-		if n.Online {
-			online++
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"sysinfo":     sysinfo.Collect(a.paths.Base),
-		"version":     version.Version,
-		"listen_addr": a.cfg.ListenAddr,
-		"data_dir":    a.paths.Base,
-		"nodes":       len(nodes),
-		"online":      online,
-		"started_at":  a.startedAt.Format("2006-01-02 15:04:05"),
-		"upgrade":     a.updater.Info(),
-	})
-}
-
 func (a *apiServer) handleNodes(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
@@ -1182,6 +1162,16 @@ func (a *apiServer) rebootAllowed(nodeID string) bool {
 }
 
 // /api/nodes/{id}/services[...]
+// sqlConnType reports whether a connection is a SQL database. Redis commands
+// and types this server does not know stay with the managing roles.
+func sqlConnType(kind string) bool {
+	switch kind {
+	case "mysql", "postgresql", "oracle", "sqlserver", "dm":
+		return true
+	}
+	return false
+}
+
 // /api/nodes/{id}/db[...]：数据库连接管理与查询
 func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []string) {
 	nodeID := parts[0]
@@ -1214,14 +1204,14 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 		}
 		allowed := false
 		for _, conn := range current.Conns {
-			if conn.Name == parts[2] && (conn.Type == "mysql" || conn.Type == "oracle" || conn.Type == "dm") {
+			if conn.Name == parts[2] && sqlConnType(conn.Type) {
 				allowedRevision = conn.Revision
 				allowed = true
 				break
 			}
 		}
 		if !allowed {
-			writeErr(w, http.StatusForbidden, fmt.Errorf("开发角色只能在已配置的 MySQL/Oracle/达梦连接执行 SQL"))
+			writeErr(w, http.StatusForbidden, fmt.Errorf("开发角色只能在已配置的 SQL 数据库连接执行 SQL"))
 			return
 		}
 	}
@@ -1407,6 +1397,7 @@ func (a *apiServer) handleNacosInstall(w http.ResponseWriter, r *http.Request, n
 	a.hub.mu.Lock()
 	e := a.hub.nodes[nodeID]
 	supported := e != nil && e.conn != nil && e.info.NacosInstall
+	modes, databases := e != nil && e.info.NacosMode, e != nil && e.info.NacosDatabase
 	a.hub.mu.Unlock()
 	if !supported {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("目标 Agent 未在线或不支持 Nacos 安装，请先升级 Agent"))
@@ -1446,6 +1437,24 @@ func (a *apiServer) handleNacosInstall(w http.ResponseWriter, r *http.Request, n
 		AutoStart: fields["auto_start"] == "1", Start: fields["start"] == "1",
 		AuthConfigured: fields["auth_configured"] == "1", AuthEnabled: fields["auth_enabled"] == "1",
 		TokenSecret: strings.TrimSpace(fields["token_secret"]), IdentityKey: strings.TrimSpace(fields["identity_key"]), IdentityValue: strings.TrimSpace(fields["identity_value"]),
+		Mode: fields["mode"], Members: strings.Fields(fields["members"]),
+	}
+	if kind := strings.TrimSpace(fields["db_type"]); kind != "" {
+		p.DB = &proto.NacosDatabase{Type: kind, Host: strings.TrimSpace(fields["db_host"]), Name: strings.TrimSpace(fields["db_name"]), User: strings.TrimSpace(fields["db_user"]), Password: fields["db_password"], URL: strings.TrimSpace(fields["db_url"])}
+		if p.DB.URL == "" {
+			if p.DB.Port, err = strconv.Atoi(fields["db_port"]); err != nil {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("数据库端口无效"))
+				return
+			}
+		}
+	}
+	if !modes && (p.Mode != "" || len(p.Members) > 0) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("目标 Agent 版本不支持选择 Nacos 运行模式，请先升级 Agent"))
+		return
+	}
+	if !databases && p.DB != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("目标 Agent 版本不支持配置 Nacos 数据库，请先升级 Agent"))
+		return
 	}
 	data, err := a.callFile(nodeID, proto.ActionNacosInstall, "", p, proto.FileTransferTimeout(size)+15*time.Minute)
 	if err != nil {
@@ -1485,12 +1494,72 @@ func (a *apiServer) handleNacosManage(w http.ResponseWriter, r *http.Request, no
 	_, _ = w.Write(data)
 }
 
-// POST /api/nodes/{id}/binary-service: upload one platform executable and
-// register Redis, MinIO or RustFS as a supervised foreground process.
+// handleNacosDatabase reads, tests and changes the datasource of a Nacos
+// service; without a service it only tests a connection from the machine.
+func (a *apiServer) handleNacosDatabase(w http.ResponseWriter, r *http.Request, nodeID, service string) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+		return
+	}
+	a.hub.mu.Lock()
+	entry := a.hub.nodes[nodeID]
+	supported := entry != nil && entry.conn != nil && entry.info.NacosDatabase
+	a.hub.mu.Unlock()
+	if !supported {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("目标 Agent 未在线或不支持配置 Nacos 数据库，请先升级 Agent"))
+		return
+	}
+	var payload proto.NacosDatabasePayload
+	if err := decodeDBJSON(r, &payload); err != nil {
+		writeErr(w, requestErrorStatus(http.StatusBadRequest, err), fmt.Errorf("Nacos 数据库参数无效: %w", err))
+		return
+	}
+	if service == "" && payload.Op != "test" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("部署前只能测试数据库连接"))
+		return
+	}
+	data, err := a.hub.CallT(nodeID, proto.ActionNacosDatabase, service, payload, 3*time.Minute)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
+}
+
+// uploadFieldLimit bounds one form field sent along with an upload.
+func uploadFieldLimit(name string) int {
+	if name == "license" {
+		return 64 << 10 // base64 of a license file of at most 32 KiB
+	}
+	return 4096
+}
+
+// packageFilename reports whether an upload is an archive rather than a bare
+// program; Agents without BinaryPackages would run the archive itself.
+func packageFilename(name string) bool {
+	name = strings.ToLower(name)
+	for _, suffix := range []string{".rpm", ".zip", ".tar.gz", ".tgz"} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// POST /api/nodes/{id}/binary-service: upload one platform executable (or a
+// package containing it) and register Redis, CDM, MinIO or RustFS as a
+// supervised foreground process.
 func (a *apiServer) handleBinaryServiceInstall(w http.ResponseWriter, r *http.Request, nodeID string) {
 	a.hub.mu.Lock()
 	e := a.hub.nodes[nodeID]
 	supported := e != nil && e.conn != nil && e.info.BinaryServiceInstall
+	packages, nodeOS := e != nil && e.info.BinaryPackages, ""
+	if e != nil {
+		nodeOS = e.info.OS
+	}
 	a.hub.mu.Unlock()
 	if !supported {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("目标 Agent 未在线或不支持缓存/文件服务部署，请先升级 Agent"))
@@ -1512,18 +1581,32 @@ func (a *apiServer) handleBinaryServiceInstall(w http.ResponseWriter, r *http.Re
 		}
 	}
 	kind := fields["kind"]
-	if fields["name"] == "" || (kind != "redis" && kind != "minio" && kind != "rustfs") || portErr != nil || port < 1 || port > 65535 || size <= 0 || size > 1<<30 {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("请填写有效的服务名、类型、端口并上传不超过 1 GB 的可执行文件"))
+	cache := kind == "redis" || kind == "cdm"
+	if fields["name"] == "" || (!cache && kind != "minio" && kind != "rustfs") || portErr != nil || port < 1 || port > 65535 || size <= 0 || size > 1<<30 {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("请填写有效的服务名、类型、端口并上传不超过 1 GB 的程序文件"))
 		return
 	}
-	if kind != "redis" && (consolePort < 1 || consolePort > 65535 || consolePort == port) {
+	if kind == "cdm" && nodeOS != "linux" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("达梦新云缓存数据库（CDM）只支持 Linux"))
+		return
+	}
+	if !packages && (kind == "cdm" || packageFilename(fields["filename"])) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("目标 Agent 版本只能接收可执行文件，部署安装包或 CDM 请先升级 Agent"))
+		return
+	}
+	license, err := base64.StdEncoding.DecodeString(fields["license"])
+	if err != nil || len(license) > 32<<10 || len(license) > 0 && kind != "cdm" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("授权文件无效或超过 32 KB"))
+		return
+	}
+	if !cache && (consolePort < 1 || consolePort > 65535 || consolePort == port) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("控制台端口必须与服务端口不同"))
 		return
 	}
 	p := proto.BinaryServiceInstallPayload{
 		FileID: id, SHA256: sha, Size: size, Name: strings.TrimSpace(fields["name"]), Kind: kind,
 		Bind: strings.TrimSpace(fields["bind"]), Port: port, ConsolePort: consolePort,
-		DataDir: strings.TrimSpace(fields["data_dir"]), Username: fields["username"], Password: fields["password"],
+		DataDir: strings.TrimSpace(fields["data_dir"]), Username: fields["username"], Password: fields["password"], License: license,
 		AutoStart: fields["auto_start"] == "1", Start: fields["start"] == "1",
 	}
 	data, err := a.callFile(nodeID, proto.ActionBinaryServiceInstall, "", p, proto.FileTransferTimeout(size)+10*time.Minute)

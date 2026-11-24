@@ -481,6 +481,15 @@
   .d-body { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 16px 18px; }
   .d-sec { font-size: 13px; margin: 14px 0 8px; overflow-wrap: anywhere; }
   .d-sec:first-child { margin-top: 0; }
+  .redis-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 16px; font-size: 13px; background: var(--bg); border-radius: 8px; padding: 10px 12px; }
+  .redis-kv > span { color: var(--muted); }
+  .redis-kv > div { overflow-wrap: anywhere; }
+  .redis-hint { color: var(--muted); font-size: 12px; }
+  .redis-warn { color: var(--warn); }
+  .redis-form { max-width: none; }
+  .redis-form select { width: 100%; }
+  .redis-advanced { margin: 10px 0; }
+  .redis-advanced summary { cursor: pointer; font-size: 13px; margin-bottom: 8px; }
   .d-note { color: var(--muted); font-size: 12px; word-break: break-all; margin-bottom: 8px; }
   .d-hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   .logpre { flex: 1; min-height: 0; min-width: 0; overflow: auto; margin: 0; padding: 14px 10px; font-size: 12px; line-height: 1.5;
@@ -604,8 +613,6 @@
   .event-time { color: var(--muted); font-size: 12px; white-space: nowrap; }
   .event-message { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
   .event-actions { display: inline-flex; gap: 6px; align-items: center; }
-  .history-box { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
-  .history-box > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
   .history-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
   .history-range.active { background: var(--selected); border-color: var(--accent); color: var(--accent); }
   .history-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
@@ -630,7 +637,10 @@
   .table-scroll { overflow: auto; max-width: 100%; }
   .compare-nodes { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; }
   .compare-nodes input { width: auto; }
-  .compare-table td { vertical-align: top; overflow-wrap: anywhere; font-size: 12px; }
+  .compare-table { table-layout: fixed; }
+  .compare-table th:first-child { width: 24%; }
+  .compare-table td { vertical-align: top; white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+  #compareBody h3 { margin: 16px 0 8px; font-size: 14px; } #compareBody h4 { margin: 10px 0 6px; }
   .compare-table tr.diff td { background: var(--warn-bg); }
   .diff-view { font-size: 12px; max-height: 420px; overflow: auto; background: var(--filebox); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
   .diff-add { color: var(--ok); } .diff-del { color: var(--bad); } .diff-ctx { color: var(--muted); } .diff-gap { color: var(--muted); }
@@ -663,6 +673,297 @@
   .home-server-tools #serverRestoreState { order: -1; }
   #serverRestoreState { font-size: 12px; font-weight: 400; color: var(--muted); line-height: 1.4; }
   #serverRestoreState:empty { display: none; }
+  /* ---- 0.64.0 页面与抽屉重排 ---- */
+  /* A class that sets display must never reveal an element marked hidden. */
+  [hidden] { display: none !important; }
+  .warn-text { color: var(--warn); }
+  .err-text { color: var(--bad); overflow-wrap: anywhere; }
+
+  /* 分页签与分段按钮 */
+  .page-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; gap: 2px; margin: 0 0 12px; border-bottom: 1px solid var(--border); }
+  .page-tabs::-webkit-scrollbar { display: none; }
+  .page-tabs > button { position: relative; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 9px 14px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
+  .page-tabs > button:hover:not(:disabled) { color: var(--text); box-shadow: none; border-color: var(--border); }
+  .page-tabs > button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+  .drawer .d-body { --pad-y: 16px; --pad-x: 18px; }
+  @media (max-width: 768px) { .drawer .d-body { --pad-y: 12px; --pad-x: 12px; padding: 12px; } }
+  .drawer .page-tabs { position: sticky; top: calc(-1 * var(--pad-y)); z-index: 5; margin: 0 calc(-1 * var(--pad-x)) 14px; padding: 0 var(--pad-x); background: var(--panel); }
+  .drawer .d-body .page-tabs > button:not(.primary):not(.danger) { border-radius: 0; }
+  .tab-count { padding: 0 7px; border-radius: 9px; background: var(--stripe); color: var(--muted); font-size: 11px; line-height: 18px; font-weight: 600; }
+  .tab-count.bad { background: var(--tag-bad-bg); color: var(--bad); }
+  .tab-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .tab-dot.running { background: var(--ok); } .tab-dot.failed { background: var(--bad); }
+  .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--panel); }
+  .seg > button { margin: 0; padding: 5px 11px; border: 0; border-right: 1px solid var(--border); border-radius: 0 !important; background: transparent; color: var(--muted); font-weight: 600; }
+  .seg > button:last-child { border-right: 0; }
+  .seg > button:hover:not(:disabled) { box-shadow: none; color: var(--text); background: var(--hover); }
+  .seg > button[aria-pressed="true"] { background: var(--selected); color: var(--accent); }
+  .seg > button.seg-bad { color: var(--bad); }
+
+  /* 顶栏与侧栏 */
+  .header-control-group { border-color: transparent; background: transparent; padding: 0; }
+  .sidebar-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .node .node-move-btn, .node .node-drag-handle { opacity: 0; transition: opacity .12s; }
+  .node:hover .node-move-btn, .node:hover .node-drag-handle, .node:focus-within .node-move-btn, .node:focus-within .node-drag-handle { opacity: 1; }
+  .node .node-drag-handle { position: absolute; left: -2px; top: 50%; transform: translateY(-50%); min-width: 16px; padding: 4px 1px; background: transparent; }
+  .node { position: relative; }
+  .node .node-actions .rmnode { order: 1; }
+  @media (hover: none) { .node .node-move-btn, .node .node-drag-handle { opacity: 1; } .node .node-drag-handle { position: static; transform: none; } }
+
+  /* 机器头 */
+  .node-info-head { align-items: flex-start; }
+  .node-info-title { flex: 1 1 420px; min-width: 0; }
+  .node-info-head #nodeHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 17px; }
+  .node-info-head #nodeHead .tag { font-size: 11px; font-weight: 600; }
+  .node-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 5px; color: var(--muted); font-size: 12px; }
+  .node-meta > span { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .node-meta i { font-style: normal; opacity: .75; margin-right: 4px; }
+  .node-actions-bar { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+  .node-actions-bar .node-head-action { display: inline-flex; align-items: center; min-height: 31px; margin: 0; padding: 5px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); color: var(--text); font-size: 12px; font-weight: 600; line-height: 1.25; }
+  .node-actions-bar .node-head-action { border-color: transparent; }
+  .node-actions-bar .node-head-action:hover:not(:disabled), .node-actions-bar .node-head-action:focus-visible { border-color: currentColor; }
+  .node-actions-bar .node-head-log { background: var(--stripe); color: var(--text); }
+  .node-actions-bar .node-head-machine { background: var(--action-machine-bg); color: var(--action-machine); }
+  .node-actions-bar .node-head-jdk { background: var(--action-edit-bg); color: var(--action-edit); }
+  .node-actions-bar .node-head-add { background: var(--ok-bg); color: var(--ok); }
+  .node-actions-bar .node-head-upgrade { background: var(--warn-bg); color: var(--warn); }
+  .node-info-head .node-more-menu .node-config-action { display: block; min-height: 0; margin: 0; padding: 7px 9px; background: transparent; color: var(--text); font-weight: 500; }
+  .sibar > #siData, .sibar > #svData { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(134px, 1fr)); width: 100%; flex: 1 1 100%; }
+  .sibar :is(#siData, #svData) .sit, .sibar #siData .sit-extra { width: auto; flex: none; }
+  .sibar { padding: 8px; border: 0; background: transparent; padding-left: 0; padding-right: 0; }
+
+  /* 服务列表 */
+  .service-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+  .service-filter #svcSearch { width: 210px; }
+  .service-list-controls { border: 0; background: transparent; padding: 0; }
+  .service-selection-toolbar { margin-bottom: 10px; padding: 7px 9px; border-radius: 10px; background: var(--selected); }
+  .service-selection-toolbar #svcSelectedCount { background: transparent; }
+  #serviceTable th, #serviceTable td { padding: 8px; }
+  #serviceTable tbody > tr:nth-child(even) > td { background: var(--panel); }
+  #serviceTable tbody > tr:hover > td { background: var(--hover); }
+  #serviceTable tbody > tr.svc-selected > td { background: var(--selected); }
+  #serviceTable .svc-name strong, #serviceTable .svc-name .svc-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #serviceTable .svc-title > span { flex: 1 1 auto; }
+  #serviceTable :is(.svc-pid, .svc-port) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .svc-none { color: var(--muted); }
+  .svc-reason > .svc-error { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 11.5px; line-height: 1.35; overflow-wrap: anywhere; }
+  .svc-sub { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+  .svc-error { color: var(--bad); }
+  .svc-num { font-variant-numeric: tabular-nums; }
+  .svc-many { color: var(--warn); font-weight: 600; }
+  .svc-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+  #serviceTable .svc-actions { position: sticky; right: 0; z-index: 1; min-width: 0; max-width: none; white-space: nowrap; overflow: visible; }
+  #serviceTable thead th.svc-actions { background: var(--panel); z-index: 2; }
+  .service-table-scroll.scrolled #serviceTable .svc-actions { box-shadow: -8px 0 10px -8px rgba(15, 23, 42, .25); }
+  .svc-action-row { display: flex; flex-wrap: nowrap; gap: 4px; }
+  #serviceTable .svc-actions .svc-action-row button { flex: 0 0 auto; margin: 0; min-height: 27px; padding: 3px 7px; border: 1px solid transparent; border-radius: 8px; font-size: 12px; }
+  .service-list-island.reordering .svc-action-row { visibility: hidden; }
+  @media (max-width: 640px) {
+    #serviceTable { width: 100% !important; }
+    #serviceTable, #serviceTable tbody, #serviceTable tr, #serviceTable td { display: block; }
+    #serviceTable thead, #serviceTable colgroup { display: none; }
+    #serviceTable tbody > tr[data-service] { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 2px 6px; padding: 9px 2px; border-bottom: 1px solid var(--border); }
+    #serviceTable tbody > tr[data-service] > td { padding: 0; border: 0; background: transparent !important; }
+    #serviceTable tbody > tr[data-service] > .svc-check-column { width: auto; min-width: 0; text-align: left; }
+    #serviceTable tbody > tr[data-service] > .svc-name { min-width: 0; max-width: none; }
+    #serviceTable tbody > tr[data-service] > .svc-state { grid-area: 2 / 2; }
+    #serviceTable tbody > tr[data-service] > .svc-health { grid-area: 2 / 3; text-align: right; }
+    #serviceTable tbody > tr[data-service] > .svc-pid { grid-area: 3 / 2; }
+    #serviceTable tbody > tr[data-service] > .svc-port { grid-area: 3 / 3; text-align: right; }
+    #serviceTable tbody > tr[data-service] > .svc-reason { grid-area: 3 / 2 / auto / -1; }
+    #serviceTable tbody > tr[data-service] > :is(.svc-reason, .svc-blank + .svc-blank) + .svc-port { grid-row: 2; }
+    #serviceTable tbody > tr[data-service] > :is(.svc-pid, .svc-port) { color: var(--muted); font-size: 12px; }
+    #serviceTable tbody > tr[data-service] > :is(.svc-pid, .svc-port)::before { content: attr(data-label) ' '; }
+    #serviceTable tbody > tr[data-service] > .svc-blank { display: none; }
+    #serviceTable tbody > tr[data-service] > .svc-num, #serviceTable tbody > tr[data-service] > .jar { display: none; }
+    #serviceTable tbody > tr[data-service] > .svc-actions { grid-column: 2 / -1; position: static; margin-top: 4px; }
+    #serviceTable .svc-action-row { flex-wrap: wrap; }
+    .service-list-island.reordering #serviceTable tbody > tr[data-service] { grid-template-columns: minmax(0, 1fr); }
+    .service-list-island.reordering #serviceTable tbody > tr[data-service] > td { grid-column: 1; }
+    .service-list-island.reordering .svc-action-row, .service-list-island.reordering #serviceTable .svc-fact { display: none; }
+  }
+  @media (max-width: 768px) {
+    .drawer .d-head { position: relative; flex-wrap: wrap; padding: 10px 12px; }
+    .drawer .d-head > strong { flex: 1 1 100%; padding-right: 40px; line-height: 32px; }
+    .drawer .d-head > span { width: 100%; justify-content: flex-start; }
+    .drawer .d-head > span:has(> button:only-child) { display: contents; }
+    .drawer .d-head button[onclick="closeDrawers()"] { position: absolute; top: 10px; right: 8px; }
+    .d-toolbar { padding: 8px 12px; }
+  }
+  .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 12px; }
+  .panel-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; }
+  .panel-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .panel-actions button { margin: 0; min-height: 31px; border-radius: 9px; }
+  .panel-actions button[class^="svc-action-"] { border: 1px solid var(--border); background: var(--panel); color: var(--text); font-weight: 600; }
+  .panel-actions .svc-action-start { color: var(--ok); } .panel-actions .svc-action-stop { color: var(--warn); }
+  .kv-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 18px; font-size: 13px; }
+  .kv-grid > span { color: var(--muted); }
+  .kv-grid > div { min-width: 0; overflow-wrap: anywhere; }
+  .empty-guide { padding: 26px 18px; text-align: center; border: 1px dashed var(--border); border-radius: 12px; color: var(--muted); }
+  .empty-guide p { max-width: 560px; margin: 0 auto 14px; line-height: 1.6; }
+
+  /* 抽屉头：标题在左，操作居中，关闭固定在右上角 */
+  .drawer .d-head { flex-wrap: nowrap; align-items: center; padding: 10px 14px 10px 18px; max-height: none; overflow: visible; }
+  .drawer .d-head > strong { flex: 1 1 auto; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drawer .d-head > span { flex: 0 1 auto; justify-content: flex-end; }
+  .drawer .d-head button[onclick="closeDrawers()"] { flex: 0 0 auto; width: 32px; min-height: 32px; padding: 0; overflow: hidden; font-size: 0; border-color: transparent; background: transparent; color: var(--muted); }
+  .drawer .d-head button[onclick="closeDrawers()"]::before { margin: 0; font-size: 20px; line-height: 30px; }
+  .drawer .d-head button[onclick="closeDrawers()"]:hover { color: var(--bad); background: var(--bad-bg); }
+  .d-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 18px; border-bottom: 1px solid var(--border); background: var(--panel); flex-shrink: 0; }
+  .d-toolbar > * { margin: 0; }
+  .d-toolbar .d-toolbar-gap { flex: 1 1 auto; }
+  .d-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--border); background: var(--filebox); flex-shrink: 0; }
+  .d-foot > button { margin: 0; min-height: 32px; }
+  .d-foot > .d-foot-note { flex: 1 1 200px; margin: 0; color: var(--muted); font-size: 12px; }
+
+  /* 表单：标签短、说明在下、分节、不常用的折叠 */
+  .form-sec { margin: 0 0 14px; padding: 14px 16px 4px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); min-width: 0; }
+  .form-sec > h3 { margin: 0 0 10px; font-size: 13px; }
+  details.form-sec { padding-bottom: 4px; }
+  details.form-sec > summary { margin: 0 0 10px; cursor: pointer; font-size: 13px; font-weight: 600; }
+  details.form-sec > summary > small { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+  .form-sec .form-grid { max-width: none; align-items: start; }
+  .form-grid .f-wide { grid-column: 1 / -1; }
+  .form-grid select { width: 100%; min-height: 31px; margin: 0; }
+  .form-grid .f-hint { margin-top: 4px; color: var(--muted); font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
+  .form-grid .chk { align-self: start; padding-top: 0; }
+  .form-grid > .chk:not(.f-wide) { padding-top: 22px; }
+  .form-grid .f-inline { display: flex; align-items: center; gap: 6px; }
+  .form-grid .f-inline > input { flex: 1 1 auto; min-width: 0; }
+  .form-grid .f-inline > button, .form-grid .f-inline > input[type="checkbox"] { flex: 0 0 auto; margin: 0; }
+  .form-grid .f-inline > input.f-num { flex: 0 0 76px; width: 76px; }
+  .jdk-select { flex-wrap: nowrap; }
+  .jdk-select > select { flex: 0 1 46%; min-width: 0; }
+  .jdk-select > input { flex: 1 1 54%; min-width: 0; }
+
+  /* 主页 */
+  .home-problems { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+  .home-problems-label { color: var(--bad); font-size: 12px; font-weight: 600; margin-right: 2px; }
+  .home-problem { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 0; padding: 3px 4px 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--filebox); font-size: 12px; font-weight: 500; }
+  .home-problem-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .home-problem .tag { margin: 0; font-size: 11px; }
+  #eventsWrap .event-list { max-height: 290px; overflow-y: auto; }
+  .home-section-card > h2:not([onclick]) { margin-bottom: 8px; }
+  .home-section-card > h2:hover { color: inherit; }
+  .home-section-card > h2[onclick]:hover { color: var(--accent); }
+
+  .sit { height: 118px; }
+  .sit .sit-note { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10px; line-height: 1.35; }
+  .sit .sit-note.warn-text, .sit .warn-text { color: var(--warn); }
+  .sit .sit-note.err-text, .sit .err-text { color: var(--bad); }
+  .sit .sit-mount { display: flex; gap: 4px; }
+  .sit .sit-mount-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sit .sit-mount b { flex: 0 0 auto; margin-left: auto; }
+  .sit .sit-lines { display: flex; flex-direction: column; gap: 3px; min-width: 0; margin-top: auto; color: var(--muted); font-size: 10.5px; line-height: 1.35; }
+  .sit .sit-lines > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sit .metric-main .lbl > span { white-space: nowrap; }
+  .sibar .sit .metric-main .lbl, .sibar .sit .service-tile-note { font-size: 10.5px; }
+  .sit .sit-slowest .sit-link { font-size: inherit; }
+  .sit .sit-problem { flex: 0 0 auto; margin: 0 0 0 2px; padding: 0 6px; border: 0; border-radius: 9px; background: var(--tag-bad-bg); color: var(--bad); font-size: 11px; font-weight: 600; line-height: 17px; }
+  .sit .service-tile-note { display: block; margin-top: 2px; }
+  .sit .sit-link { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 600; }
+  .sit .sit-link:hover:not(:disabled) { box-shadow: none; text-decoration: underline; }
+  .sit.sit-click { cursor: pointer; }
+  .sit.sit-click:hover { border-color: var(--accent); }
+  .disk-list { display: grid; gap: 8px; }
+  .disk-item { padding: 10px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--panel); min-width: 0; }
+  .disk-item .disk-child { margin: 8px 0 0 14px; }
+  .disk-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .disk-row > button { flex: 0 0 auto; margin: 0; }
+  .disk-main { flex: 1 1 auto; min-width: 0; }
+  .disk-main .tag { margin-left: 4px; font-size: 11px; }
+  .disk-usage { display: flex; align-items: center; gap: 10px; margin-top: 6px; max-width: 380px; }
+  .disk-usage .physical-disk-track { flex: 1 1 auto; height: 6px; border-radius: 4px; background: var(--border); overflow: hidden; }
+  .disk-usage .physical-disk-track span { display: block; height: 100%; }
+  .disk-usage small { color: var(--muted); white-space: nowrap; }
+  .disk-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .disk-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; color: var(--muted); font-size: 12px; }
+  .disk-suggest button { margin: 0; padding: 2px 9px; }
+  .disk-browse { margin-top: 8px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--filebox); }
+  .disk-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-bottom: 6px; color: var(--muted); }
+  .disk-crumbs button { margin: 0; padding: 1px 7px; }
+  .disk-dirs { max-height: 220px; overflow: auto; border-top: 1px solid var(--border); }
+  .disk-dir { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 2px; border-bottom: 1px solid var(--border); }
+  .disk-dir > button { margin: 0; padding: 2px 9px; }
+  .disk-dir .disk-dir-name { flex: 1 1 auto; min-width: 0; padding: 3px 4px; border: 0; background: transparent; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .disk-dir small { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+  .disk-newdir { margin-top: 8px; }
+  .notice-ok { margin: 0 0 10px; padding: 9px 13px; border: 1px solid var(--ok); border-radius: 10px; background: var(--ok-bg); color: var(--ok); font-size: 12.5px; overflow-wrap: anywhere; }
+  .notice-bad { margin: 12px 0 4px; padding: 10px 13px; border: 1px solid var(--bad); border-radius: 10px; background: var(--bad-bg); font-size: 12.5px; line-height: 1.6; }
+  .notice-bad b { color: var(--bad); }
+  .form-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .jdk-list { display: grid; gap: 6px; }
+  .jdk-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; }
+  .jdk-item-main { flex: 1 1 auto; min-width: 0; }
+  .jdk-item-certs { margin-top: 3px; font-size: 12px; }
+  .jdk-item-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; flex: 0 0 auto; }
+  .jdk-item-actions button { margin: 0; }
+  #accountDrawer .form-grid label { margin: 0; }
+  .svc-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 14px; padding: 10px 13px; border: 1px solid var(--border); border-radius: 12px; background: var(--filebox); }
+  .svc-strip-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; color: var(--muted); font-size: 12px; }
+  .svc-strip-facts .tag + .tag { margin-left: -6px; }
+  .svc-strip-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .svc-strip-actions button { margin: 0; }
+  .svc-strip-error { flex: 1 1 100%; color: var(--bad); font-size: 12px; overflow-wrap: anywhere; }
+  /* 文件树：名称占满，信息与操作靠右，悬停高亮 */
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) li[role="treeitem"] { margin: 0 !important; padding: 5px 4px; border-bottom: 1px solid var(--border); }
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) li[role="treeitem"]:not([aria-expanded]) { flex-wrap: wrap; }
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) li[role="treeitem"]:not([aria-expanded]) { gap: 2px 4px !important; }
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) li[role="treeitem"]:not([aria-expanded]) > span:first-child { flex: 1 1 110px; }
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) li[role="treeitem"] button[data-icon]::before { display: none; }
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) li[role="treeitem"] > button { margin-right: 0; }
+  @media (hover: hover) { :is(#serviceFileTreeBody, #ngFileTreeBody) button:is([data-cfg-tree-action="mkdir"], [data-ng-tree-action="upload"]) { opacity: 0; } :is(#serviceFileTreeBody, #ngFileTreeBody) li[role="treeitem"]:hover > button, :is(#serviceFileTreeBody, #ngFileTreeBody) button:focus-visible { opacity: 1; } }
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) li[role="treeitem"]:not([aria-expanded]):hover { background: var(--hover); }
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) li[role="treeitem"] li[role="treeitem"]:last-child { border-bottom: 0; }
+  :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) button:is([data-cfg-tree-action="edit"], [data-cfg-tree-action="rename"], [data-cfg-tree-action="move"], [data-tree-action="edit"], [data-ng-tree-action="edit"], [data-ng-tree-action="rename"]) { color: var(--accent); }
+  .kind-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; margin-bottom: 14px; }
+  .kind-picker .kind-group { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; font-weight: 600; }
+  .kind-picker .kind-group:not(:first-child) { margin-top: 4px; }
+  .kind-picker > button { display: block; margin: 0; padding: 8px 10px; text-align: left; border: 1px solid var(--border); border-radius: 10px !important; background: var(--panel); }
+  .kind-picker > button b { display: block; font-size: 13px; }
+  .kind-picker > button small { display: block; margin-top: 1px; color: var(--muted); font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kind-picker > button.primary { background: var(--selected); border-color: var(--accent); color: var(--accent); }
+  .kind-picker > button.primary:hover:not(:disabled) { background: var(--selected); color: var(--accent); opacity: 1; }
+  .plain-fieldset { border: 0; padding: 0; min-width: 0; }
+  .check-line { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 13px; cursor: pointer; }
+  .sub-details { margin: 0 0 10px; }
+  .sub-details > summary { margin-bottom: 8px; color: var(--muted); font-size: 12px; cursor: pointer; }
+  .form-actions { position: sticky; bottom: calc(-1 * var(--pad-y)); z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin: 14px calc(-1 * var(--pad-x)) calc(-1 * var(--pad-y)); padding: 10px var(--pad-x); border-top: 1px solid var(--border); background: var(--filebox); }
+  .form-actions > button { margin: 0; min-height: 33px; padding: 6px 14px; }
+  .form-actions > .d-foot-note { flex: 1 1 180px; color: var(--muted); font-size: 12px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  /* 选择卡片与对话框 */
+  .choice-list { display: grid; gap: 8px; margin: 12px 0; }
+  .choice { display: flex !important; align-items: flex-start; gap: 10px; margin: 0 !important; padding: 11px 13px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; color: var(--text) !important; }
+  .choice:has(input:checked) { border-color: var(--accent); background: var(--selected); }
+  .choice:has(input:disabled) { opacity: .6; cursor: not-allowed; }
+  .choice input { width: auto !important; min-height: 0 !important; margin: 2px 0 0 !important; display: inline-block !important; }
+  .choice b { display: block; font-size: 13px; }
+  .choice small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .app-dialog { width: min(600px, calc(100vw - 28px)); max-height: min(88vh, 780px); margin: auto; padding: 0; border: 1px solid var(--border); border-radius: 15px; background: var(--panel); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.32); overflow: hidden; }
+  .app-dialog[open] { display: flex; flex-direction: column; }
+  .app-dialog::backdrop { background: rgba(5, 11, 24, .62); }
+  .app-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+  .app-dialog-head h3 { margin: 0; font-size: 16px; }
+  .app-dialog-body { padding: 14px 18px 16px; overflow: auto; font-size: 13px; line-height: 1.6; }
+  .db-test-result > div { margin: 0 0 6px; font-size: 13px; line-height: 1.7; }
+  .db-test-result:not(:empty) { margin: 8px 0; }
+  .db-test-result .warn-text { margin-right: 6px; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .dialog-actions button { margin: 0; min-height: 33px; padding: 6px 14px; }
+  .dialog-actions button.danger:not(:disabled) { background: #dc2626; border-color: #dc2626; color: #fff; }
+  .remove-items { display: grid; gap: 6px; margin: 4px 0 12px; }
+  .remove-item { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; cursor: pointer; }
+  .remove-item.remove-data { border-color: var(--bad); }
+  .remove-item.remove-data b { color: var(--bad); }
+  .remove-item input { margin-top: 4px; }
+  .remove-item span, .remove-blocked > div { display: block; min-width: 0; }
+  .remove-item small, .remove-blocked small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+  .remove-blocked { padding: 9px 11px; border-radius: 9px; background: var(--stripe); font-size: 12px; }
+  .remove-blocked > div { padding-top: 6px; }
+  .remove-confirm { display: block; font-size: 12px; color: var(--muted); }
+  .remove-confirm input { display: block; width: 100%; margin-top: 5px; min-height: 34px; }
 </style>
 </head>
 <body>
@@ -722,14 +1023,16 @@
     <span><button onclick="closeDrawers()">关闭</button></span>
   </div>
   <div class="d-body">
-    <div id="serviceDrawerTabs" class="responsive-toolbar" style="margin-bottom:14px">
-      <button id="serviceTabAdd" type="button" onclick="toggleAdd(true)">新建 JAR 服务</button>
-      <button id="serviceTabExisting" type="button" onclick="toggleExistingService(true)">添加服务</button>
-      <button id="serviceTabMiddleware" type="button" onclick="toggleExistingService(true, true)">接手现有中间件</button>
-      <button id="serviceTabTomcat" type="button" onclick="toggleTomcat(true)">添加 Tomcat</button>
-      <button id="serviceTabNacos" type="button" onclick="toggleNacos(true)">部署 Nacos</button>
-      <button id="serviceTabCache" type="button" onclick="toggleBinaryService('cache', true)">缓存服务</button>
-      <button id="serviceTabStorage" type="button" onclick="toggleBinaryService('storage', true)">文件服务</button>
+    <div id="serviceDrawerTabs" class="kind-picker">
+      <span class="kind-group">部署新服务</span>
+      <button id="serviceTabAdd" type="button" onclick="toggleAdd(true)"><b>JAR 服务</b><small>上传 JAR 或填路径</small></button>
+      <button id="serviceTabNacos" type="button" onclick="toggleNacos(true)"><b>Nacos</b><small>官方离线安装包</small></button>
+      <button id="serviceTabCache" type="button" onclick="toggleBinaryService('cache', true)"><b>缓存服务</b><small>Redis / 达梦 CDM</small></button>
+      <button id="serviceTabStorage" type="button" onclick="toggleBinaryService('storage', true)"><b>文件服务</b><small>MinIO / RustFS</small></button>
+      <button id="serviceTabTomcat" type="button" onclick="toggleTomcat(true)"><b>Tomcat</b><small>机器上已有安装</small></button>
+      <span class="kind-group">登记或接管已有</span>
+      <button id="serviceTabExisting" type="button" onclick="toggleExistingService(true)"><b>JAR 或进程</b><small>登记文件、接管 PID</small></button>
+      <button id="serviceTabMiddleware" type="button" onclick="toggleExistingService(true, true)"><b>中间件</b><small>接管 Nacos、Redis 等</small></button>
     </div>
     <div id="addWrap" hidden></div>
     <div id="existingWrap" hidden></div>
@@ -740,54 +1043,53 @@
   </div>
 </div>
 
-<div class="drawer" id="logDrawer">
+<div class="drawer" id="logDrawer" role="dialog" aria-modal="true" aria-labelledby="logTitle">
   <div class="d-resize" onmousedown="startResize(event, 'logDrawer')"></div>
   <div class="d-head"><strong id="logTitle">日志</strong>
-    <span>
-      <input id="logFilter" placeholder="过滤关键字" oninput="renderLogView(false)"
-        style="width:120px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-right:4px">
-      <select id="logLiveSel" onchange="logLiveChanged()" title="自动刷新频率">
-        <option value="0">不自动刷新</option>
-        <option value="1000">实时（1秒）</option>
-        <option value="3000" selected>实时（3秒）</option>
-        <option value="5000">实时（5秒）</option>
-        <option value="10000">实时（10秒）</option>
-      </select>
-      <select id="logFileSel" onchange="refreshLogs()">
-        <option value="">当前日志</option>
-        <option value="1">轮转旧日志(.1)</option>
-      </select>
-      <select id="logNgSel" onchange="refreshLogs()" style="display:none"></select>
-      <select id="logSystemSel" onchange="refreshLogs()" style="display:none"></select>
-      <select id="logEncSel" onchange="refreshLogs()" title="日志编码：自动=逐行识别，UTF-8 与 GBK 混排也不乱码">
-        <option value="auto" selected>编码:自动</option>
-        <option value="">UTF-8</option>
-        <option value="gbk">GBK(强制)</option>
-      </select>
-      <select id="logLinesSel" onchange="refreshLogs()">
-        <option value="200">尾部 200 行</option>
-        <option value="500">尾部 500 行</option>
-        <option value="1000">尾部 1000 行</option>
-        <option value="3000">尾部 3000 行</option>
-      </select>
-      <button onclick="refreshLogs()">刷新</button>
-      <button onclick="downloadLogs()" title="下载当前所选日志文件的尾部最多 10000 行">下载</button>
-      <button id="clearLogBtn" class="danger" onclick="clearCurrentLog()" style="display:none">清空日志</button>
-      <button onclick="closeDrawers()">关闭</button>
-    </span>
+    <span><button data-icon="↻" onclick="refreshLogs()">刷新</button>
+      <button data-icon="⇩" onclick="downloadLogs()" title="下载当前所选日志文件的尾部最多 10000 行">下载</button>
+      <button id="clearLogBtn" class="danger" data-icon="×" onclick="clearCurrentLog()" style="display:none">清空日志</button>
+      <button onclick="closeDrawers()" title="关闭" aria-label="关闭">关闭</button></span>
+  </div>
+  <div class="d-toolbar">
+    <input id="logFilter" placeholder="过滤关键字" aria-label="过滤关键字" oninput="renderLogView(false)" style="flex:1 1 150px;min-width:110px">
+    <select id="logFileSel" onchange="refreshLogs()" aria-label="日志文件">
+      <option value="">当前日志</option>
+      <option value="1">轮转旧日志（.1）</option>
+    </select>
+    <select id="logNgSel" onchange="refreshLogs()" style="display:none" aria-label="反向代理日志文件"></select>
+    <select id="logSystemSel" onchange="refreshLogs()" style="display:none" aria-label="系统日志"></select>
+    <select id="logLinesSel" onchange="refreshLogs()" aria-label="读取行数">
+      <option value="200">最后 200 行</option>
+      <option value="500">最后 500 行</option>
+      <option value="1000">最后 1000 行</option>
+      <option value="3000">最后 3000 行</option>
+    </select>
+    <select id="logEncSel" onchange="refreshLogs()" aria-label="日志编码" title="日志编码：自动=逐行识别，UTF-8 与 GBK 混排也不乱码">
+      <option value="auto" selected>编码自动</option>
+      <option value="">UTF-8</option>
+      <option value="gbk">GBK（强制）</option>
+    </select>
+    <select id="logLiveSel" onchange="logLiveChanged()" aria-label="自动刷新频率" title="自动刷新频率">
+      <option value="0">不自动刷新</option>
+      <option value="1000">每 1 秒刷新</option>
+      <option value="3000" selected>每 3 秒刷新</option>
+      <option value="5000">每 5 秒刷新</option>
+      <option value="10000">每 10 秒刷新</option>
+    </select>
   </div>
   <div class="logpre" id="logBody"></div>
 </div>
 
 <div class="drawer" id="updDrawer">
   <div class="d-resize" onmousedown="startResize(event, 'updDrawer')"></div>
-  <div class="d-head"><strong id="updTitle">更新</strong>
+  <div class="d-head"><strong id="updTitle">修改</strong>
     <span>
-      <button onclick="loadUpdData()" title="重新读取文件列表与历史版本">刷新</button>
-      <button data-icon="⇄" onclick="openCompare(updSvc)" title="与其它机器上的同名服务对比服务定义、JAR 与配置文件">多机对比</button>
-      <button data-icon="≡" onclick="openReleases(updSvc)" title="查看该服务的 JAR 发布记录并整批回退">发布记录</button>
-      <button onclick="restartFromDrawer()">重启服务</button>
-      <button onclick="closeDrawers()">关闭</button>
+      <button data-icon="↻" onclick="reloadUpdDrawer()" title="重新读取文件列表、配置与历史版本">刷新</button>
+      <button id="updCompareBtn" data-icon="⇄" onclick="openCompare(updSvc)" title="与其它机器上的同名服务对比服务定义、JAR 与配置文件">多机对比</button>
+      <button id="updReleaseBtn" data-icon="≡" onclick="openReleases(updSvc)" title="查看该服务的 JAR 发布记录并整批回退">发布记录</button>
+      <button id="updRestartBtn" data-icon="↻" onclick="restartFromDrawer()">重启服务</button>
+      <button onclick="closeDrawers()" title="关闭" aria-label="关闭">关闭</button>
     </span>
   </div>
   <input id="u_jar" type="file" accept=".jar" multiple style="position:absolute;width:1px;height:1px;opacity:0;clip-path:inset(50%)" onchange="updateJarFileChanged()">
@@ -848,18 +1150,9 @@
   <div class="d-body">
     <div class="card account-summary"><strong id="currentAccount">当前账号</strong><button type="button" onclick="openOwnPasswordDialog()">修改我的密码</button></div>
     <div id="accountAdminArea" hidden>
+      <div id="accountTabs" class="page-tabs" role="tablist" aria-label="账号与角色" hidden><button type="button" role="tab" data-account-tab="users" aria-selected="true" onclick="setAccountTab('users')">账号</button><button type="button" role="tab" data-account-tab="roles" aria-selected="false" onclick="setAccountTab('roles')">角色与权限</button></div>
+      <div id="accountUsersPanel" role="tabpanel">
       <div class="card"><div class="account-list-head"><h3>账号列表</h3><button id="openCreateAccountBtn" class="primary" data-role-action="accounts.manage" type="button" onclick="openCreateAccountDialog()">添加账号</button></div><div id="accountList" style="margin-top:10px"></div></div>
-      <div class="card" id="roleAdminCard" hidden><h3>角色管理</h3>
-        <p class="d-note">开发、运维是基础角色；新角色直接选择菜单和操作按钮。超级管理员固定全权，不在这里配置。</p>
-        <label>编辑已有角色 / 新建角色<select id="roleEditorSelect" onchange="renderRoleEditor()"></select></label>
-        <div id="roleEditorMode" class="d-note"></div>
-        <label>角色标识（新建时可留空自动生成）<input id="roleEditorID" maxlength="32" placeholder="如 release_operator；留空自动生成"></label>
-        <label>角色名称（必填）<input id="roleEditorName" maxlength="40" placeholder="如 发布运维"></label>
-        <h4>可见菜单</h4><div id="roleMenuChoices" class="role-grid"></div>
-        <h4>操作按钮</h4><div id="roleActionChoices" class="role-grid"></div>
-        <p class="d-note">机器文件和网页代理按各自按钮授权，不要求勾选“机器列表”；账号仍须在账号行的“机器权限”中获准查看目标机器，权限变更后重新登录。</p>
-        <div class="responsive-toolbar"><button class="primary" type="button" onclick="saveRoleEditor()">保存角色</button><button id="deleteRoleButton" class="danger" type="button" onclick="deleteRoleEditor()">删除角色</button></div>
-      </div>
       <div class="card" id="accountNodeAccess" hidden>
         <div class="node-access-head"><div><h3 id="accountNodeAccessTitle">机器查看权限</h3><p class="d-note">未授权的机器不会出现在此账号的节点列表中，也不能直接调用对应接口。</p></div><span class="node-access-count" id="accountNodeSelectedCount">已选 0 台</span></div>
         <label class="node-access-all"><input id="accountAllNodes" type="checkbox" onchange="accountAllNodesChanged()"><span class="node-access-all-copy"><strong>查看全部机器</strong><small>自动包含今后新增的机器；开启后无需逐台选择</small></span></label>
@@ -867,10 +1160,32 @@
         <div id="accountNodeChoices" role="group" aria-label="可查看的机器"></div>
         <div class="node-access-actions"><button class="primary" type="button" onclick="saveAccountNodeAccess()">保存机器权限</button><button type="button" onclick="document.getElementById('accountNodeAccess').hidden=true">取消</button></div>
       </div>
+      </div>
+      <div id="accountRolesPanel" role="tabpanel" hidden>
+      <div class="card" id="roleAdminCard" hidden><h3>角色管理</h3>
+        <p class="d-note">开发、运维是基础角色；新角色直接选择菜单和操作按钮。超级管理员固定全权，不在这里配置。</p>
+        <label>编辑已有角色 / 新建角色<select id="roleEditorSelect" onchange="renderRoleEditor()"></select></label>
+        <div id="roleEditorMode" class="d-note"></div>
+        <div class="form-grid"><label>角色标识（新建时可留空自动生成）<input id="roleEditorID" maxlength="32" placeholder="如 release_operator；留空自动生成"></label>
+        <label>角色名称（必填）<input id="roleEditorName" maxlength="40" placeholder="如 发布运维"></label></div>
+        <h4>可见菜单</h4><div id="roleMenuChoices" class="role-grid"></div>
+        <h4>操作按钮</h4><div id="roleActionChoices" class="role-grid"></div>
+        <p class="d-note">机器文件和网页代理按各自按钮授权，不要求勾选“机器列表”；账号仍须在账号行的“机器权限”中获准查看目标机器，权限变更后重新登录。</p>
+        <div class="responsive-toolbar"><button class="primary" type="button" onclick="saveRoleEditor()">保存角色</button><button id="deleteRoleButton" class="danger" type="button" onclick="deleteRoleEditor()">删除角色</button></div>
+      </div>
+      </div>
     </div>
   </div>
 </div>
 
+<dialog id="removeServiceDialog" class="app-dialog" aria-labelledby="removeServiceTitle" oncancel="event.preventDefault();closeRemoveDialog()">
+  <div class="app-dialog-head"><h3 id="removeServiceTitle">删除服务</h3><button type="button" onclick="closeRemoveDialog()">关闭</button></div>
+  <div class="app-dialog-body" id="removeServiceBody"></div>
+</dialog>
+<dialog id="nacosDatabaseDialog" class="app-dialog" aria-labelledby="nacosDatabaseTitle" oncancel="event.preventDefault();closeNacosDatabase()">
+  <div class="app-dialog-head"><h3 id="nacosDatabaseTitle">数据库设置</h3><button type="button" onclick="closeNacosDatabase()">关闭</button></div>
+  <div class="app-dialog-body" id="nacosDatabaseBody"></div>
+</dialog>
 <dialog id="ownPasswordDialog" class="account-dialog" aria-labelledby="ownPasswordDialogTitle">
   <div class="account-dialog-head"><h3 id="ownPasswordDialogTitle">修改我的密码</h3><button type="button" onclick="closeAccountDialog('ownPasswordDialog')">关闭</button></div>
   <form id="changePasswordForm" class="account-dialog-body" onsubmit="event.preventDefault();changeOwnPassword()">
@@ -898,7 +1213,7 @@
   <div class="d-body">
     <p class="d-note">每行填写 KEY=VALUE，作用于本 Agent 以后启动的所有受管服务，包括按 PID 接手的服务；单个服务的环境变量可覆盖同名值。已运行进程需在合适时间重启后才会使用新值。</p>
     <label for="machineEnvText">环境变量</label>
-    <textarea id="machineEnvText" rows="13" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace" placeholder="JAVA_HOME=/opt/jdk17\nAPP_PROFILE=production"></textarea>
+    <textarea id="machineEnvText" rows="13" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace" placeholder="JAVA_HOME=/opt/jdk17&#10;APP_PROFILE=production"></textarea>
     <div class="responsive-toolbar" style="margin-top:10px"><button type="button" onclick="refreshMachineEnv()">重新读取</button><button id="machineEnvSave" class="primary" type="button" onclick="saveMachineEnv()">保存</button></div>
     <div id="machineEnvMessage" class="d-note" role="status"></div>
   </div>
@@ -909,8 +1224,7 @@
   <div class="d-head"><strong id="systemTimeTitle">同步系统时间与时区</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
   <div class="d-body">
     <p class="d-note">使用当前浏览器所在电脑的时间和时区，经 JarPilot 连接同步到该机器。无需外网。请先确认电脑时间准确；修改系统时间需要 Agent 具有系统权限，运行中的服务可能需要重启才能采用新时区。</p>
-    <p>电脑：<strong id="systemTimeClient">—</strong></p>
-    <p>机器：<strong id="systemTimeAgent">读取中…</strong></p>
+    <div class="kv-grid" style="margin:12px 0"><span>电脑</span><div><strong id="systemTimeClient">—</strong></div><span>机器</span><div><strong id="systemTimeAgent">读取中…</strong></div></div>
     <p id="systemTimeDelay" class="d-note"></p>
     <div class="responsive-toolbar"><button type="button" onclick="refreshSystemTime()">重新读取</button><button id="systemTimeSubmit" type="button" class="primary" onclick="submitSystemTime()">同步电脑时间和时区</button></div>
     <div id="systemTimeMessage" class="d-note" role="status"></div>
@@ -924,9 +1238,8 @@
     <p class="d-note">命令以目标 Agent 服务的系统账号运行，工作目录为 Agent 数据目录。每次执行都是独立命令；关闭抽屉不会终止已经下发的命令。请勿在命令中填写密码等敏感信息。</p>
     <label for="terminalCommand">命令</label>
     <textarea id="terminalCommand" rows="5" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace" onkeydown="handleTerminalCommandKeydown(event)"></textarea>
+    <div class="responsive-toolbar" style="margin:8px 0 10px"><button id="terminalExecute" class="primary" type="button" onclick="executeTerminal()">执行命令</button><label>最长运行 <select id="terminalTimeout"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="120">120 秒</option></select></label><span class="d-note" style="margin:0">Enter 执行 · Shift+Enter 换行</span></div>
     <details id="terminalHistory"><summary>最近执行的命令</summary><div class="d-note">仅保存在此浏览器，不保存执行结果。</div><div id="terminalHistoryList" class="command-history-list"></div></details>
-    <div class="d-note">Enter 执行命令 · Shift+Enter 换行</div>
-    <div class="responsive-toolbar" style="margin:10px 0"><label>最长运行 <select id="terminalTimeout"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="120">120 秒</option></select></label><button id="terminalExecute" class="primary" type="button" onclick="executeTerminal()">执行命令</button></div>
     <div id="terminalStatus" class="d-note" role="status"></div>
     <div class="output-panel" style="margin-top:10px"><button class="output-copy" type="button" title="复制输出" aria-label="复制输出" onclick="copyOutputText(this)">⧉</button><pre id="terminalOutput" data-copy-source style="padding:12px;background:#0f172a;color:#e2e8f0;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto;min-height:80px"></pre></div>
   </div>
@@ -937,7 +1250,7 @@
   <div class="d-head"><strong id="machineWebTitle">机器网页代理</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
   <div class="d-body">
     <p class="d-note">通过 Agent 打开其本机 HTTP 页面。仅允许 127.0.0.1、::1 或该 Agent 自身的 IP；代理端口须能从当前浏览器访问。每次手动开启，无连接 10 分钟或运行满 2 小时自动关闭，也可提前关闭。</p>
-    <div class="form-grid"><div><label>Agent 本机 IP</label><input id="machineWebHost" value="127.0.0.1" placeholder="127.0.0.1"></div><div><label>网页端口</label><input id="machineWebPort" type="number" min="1" max="65535" placeholder="8080"></div><div><label>页面路径</label><input id="machineWebPath" value="/" placeholder="/"></div></div>
+    <div class="form-grid form-grid-3"><div><label for="machineWebHost">Agent 本机 IP</label><input id="machineWebHost" value="127.0.0.1" placeholder="127.0.0.1"></div><div><label for="machineWebPort">网页端口</label><input id="machineWebPort" type="number" min="1" max="65535" placeholder="8080"></div><div><label for="machineWebPath">页面路径</label><input id="machineWebPath" value="/" placeholder="/"></div></div>
     <div class="responsive-toolbar" style="margin:10px 0"><button id="machineWebOpenButton" class="primary" onclick="machineWebOpen()">打开页面</button><button onclick="machineWebRefresh()">刷新代理</button></div>
     <div id="machineWebMessage" class="d-note" role="status"></div>
     <div id="machineWebList"></div>
@@ -955,6 +1268,12 @@
     <div id="machineFilesEditor" hidden></div>
     <div id="machineFilesTree" role="tree" aria-label="机器文件目录树"></div>
   </div>
+</div>
+
+<div class="drawer" id="diskDrawer" role="dialog" aria-modal="true" aria-labelledby="diskTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'diskDrawer')"></div>
+  <div class="d-head"><strong id="diskTitle">磁盘</strong><span><button data-icon="↻" onclick="loadDisks()">刷新</button><button onclick="closeDrawers()">关闭</button></span></div>
+  <div class="d-body" id="diskBody"></div>
 </div>
 
 <div class="drawer" id="serviceMetricsDrawer" role="dialog" aria-modal="true" aria-labelledby="serviceMetricsTitle">
@@ -984,6 +1303,8 @@
 
 <!-- Application scripts: classic scripts sharing one global scope, executed in this order. -->
 <script src="assets/app/core.js"></script>
+<script src="assets/app/service-list.js"></script>
+<script src="assets/app/home.js"></script>
 <script src="assets/app/editor.js"></script>
 <script src="assets/app/upload.js"></script>
 <script src="assets/app/navigation.js"></script>
@@ -993,7 +1314,10 @@
 <script src="assets/app/logs.js"></script>
 <script src="assets/app/service-update.js"></script>
 <script src="assets/app/service-spec.js"></script>
+<script src="assets/app/redis-service.js"></script>
+<script src="assets/app/nacos-service.js"></script>
 <script src="assets/app/machine-info.js"></script>
+<script src="assets/app/disks.js"></script>
 <script src="assets/app/server-info.js"></script>
 <script src="assets/app/dial.js"></script>
 <script src="assets/app/agent-upgrade.js"></script>

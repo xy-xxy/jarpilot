@@ -87,7 +87,8 @@ const run = `<script>
   assert(JSON.stringify(actionLabels('alpha')) === JSON.stringify(['停止', '重启']), 'status change did not switch visible buttons');
   selectionAPI.nodes[0].services.find(service => service.name === 'alpha').state = 'stopped'; await refresh(); await sleep(0);
   assert(el('svcSelectAll') && rows().length === 6 && document.querySelectorAll('#svcTbody input.svc-select').length === 6, 'managed service checkboxes are missing or include nginx');
-  assert(document.querySelectorAll('#svcTbody tr').length > rows().length, 'nginx fixture did not render');
+  assert(document.querySelectorAll('#svcTbody tr').length === rows().length && el('nodePanelProxy').textContent.includes('反向代理') && el('nodePanelProxy').hidden, 'reverse proxy is mixed into the service list');
+  assert(el('svcSelectionBar').hidden, 'batch buttons are shown without a selection');
   expectChosen([], 'initial selection is not empty');
   assert(!el('svcSelectAll').checked && !el('svcSelectAll').indeterminate, 'empty header selection is incorrect');
   box('alpha').click();
@@ -195,7 +196,7 @@ const run = `<script>
   myRole = 'admin'; renderMain();
 
   assert(![...document.querySelectorAll('button')].some(button => ["batchAct('start')", "batchAct('stop')", "batchAct('restart')"].includes(button.getAttribute('onclick'))), 'obsolete all-service actions remain visible');
-  assert(el('svcSearch').nextElementSibling === el('svcSelectedStart'), 'service filter is not immediately before selected start');
+  assert(el('svcSearch').nextElementSibling === el('svcStateFilter'), 'state filter is not beside the service search');
   assert(selectionAPI.posts.every(request => request.name !== 'nginx'), 'selection actions targeted nginx');
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer);
   document.documentElement.setAttribute('data-selection-test', 'PASS');

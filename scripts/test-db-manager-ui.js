@@ -7,6 +7,18 @@ for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.
 const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(p => fs.existsSync(p));
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
 
+// The same cases as TestSplitSQLStatementsPerDialect in the Agent.
+const splitCases = [
+  ['mysql', "SELECT 'a\\';b'; SELECT 2 # x;y", ["SELECT 'a\\';b'", 'SELECT 2 # x;y']],
+  ['mysql', 'SELECT 5--1; SELECT `a;b`', ['SELECT 5--1', 'SELECT `a;b`']],
+  ['postgresql', "SELECT 'C:\\'; SELECT 2", ["SELECT 'C:\\'", 'SELECT 2']],
+  ['postgresql', "SELECT E'a\\';b'; SELECT 2", ["SELECT E'a\\';b'", 'SELECT 2']],
+  ['postgresql', "SELECT j #> '{a;b}' FROM t; SELECT 2", ["SELECT j #> '{a;b}' FROM t", 'SELECT 2']],
+  ['postgresql', 'DO $x$ a; $y$ b; $x$; SELECT $1 + 2; SELECT a$b$c', ['DO $x$ a; $y$ b; $x$', 'SELECT $1 + 2', 'SELECT a$b$c']],
+  ['postgresql', 'SELECT 1 /* a /* ; */ ; */; SELECT 2--;', ['SELECT 1 /* a /* ; */ ; */', 'SELECT 2--;']],
+  ['sqlserver', "SELECT [a;]]b] FROM #tmp; SELECT 'C:\\'", ['SELECT [a;]]b] FROM #tmp', "SELECT 'C:\\'"]],
+  ['oracle', "SELECT 'C:\\' FROM dual; SELECT \"a;b\" FROM t", ["SELECT 'C:\\' FROM dual", 'SELECT "a;b" FROM t']],
+];
 const setup = String.raw`<script>
 const sqlName = "main' <img src=x onerror=window.dbInjected=1>";
 const sqlColumns = [
@@ -141,6 +153,7 @@ const run = String.raw`<script>
   assert(!document.querySelector('#dbWrap img')&&!window.dbInjected,'connection name executed markup');
 
   // Pings and list refreshes must not replace connection-editor drafts.
+  setNodeTab('database');
   [...document.querySelectorAll('[data-db-action="edit"]')].find(b=>b.dataset.dbName===sqlName).click();
   change('db_host','unsaved-host');const host=el('db_host');host.focus();host.setSelectionRange(2,6);
   dbTest.holdPing=true;const ping=pingDB(sqlName);await sleep(0);const pendingPing=dbTest.pings.shift();pendingPing.resolve(response({ok:true,version:'late ping'}));await ping;dbTest.holdPing=false;
@@ -198,7 +211,14 @@ const run = String.raw`<script>
   change('dbTableSelect','truncated','change');await sleep(0);assert(!el('dbDataTable').querySelector('button')&&el('dbDataTable').textContent.includes('截断'),'truncated row is writable');
   await open('n1','oracle');assert(el('dbDataTable'),'Oracle metadata did not open');el('dbInsertRowBtn').click();assert(el('dbRowEditor').textContent.includes('Oracle')&&el('dbRowEditor').textContent.includes('空字符串'),'Oracle NULL behavior not explained');dbCloseRowEditor();
   dbTest.conns.n1.push(conn('dameng','dm','dm-v1'));await loadDBs();
-  toggleDBAdd();change('db_type','dm','change');assert(el('db_port').value==='5236'&&el('dbConnectionForm').textContent.includes('达梦=Schema'),'Dameng connection form is missing its default port or schema hint');closeDBEditor();
+  toggleDBAdd();change('db_type','dm','change');assert(el('db_port').value==='5236'&&el('dbConnectionForm').textContent.includes('填 Schema'),'Dameng connection form is missing its default port or schema hint');
+  assert(![...el('db_type').options].some(option=>option.value==='postgresql')&&el('dbConnectionForm').textContent.includes('PostgreSQL、SQL Server 需 Agent 0.64.0'),'an old Agent offers types it cannot open');closeDBEditor();
+  {const node=nodes.find(item=>item.id===selId);node.db_types=['redis','mysql','postgresql','oracle','sqlserver','dm'];toggleDBAdd();
+  for(const [type,port,hint] of [['postgresql','5432','postgres'],['sqlserver','1433','默认库']]){change('db_type',type,'change');assert(el('db_port').value===port&&el('db_dbname_hint').textContent.includes(hint),type+' form defaults are wrong');}
+  assert(!el('dbConnectionForm').textContent.includes('需 Agent'),'a new Agent still asks for an upgrade');closeDBEditor();delete node.db_types;}
+  assert(dbIsSQL('postgresql')&&dbIsSQL('sqlserver')&&!dbIsSQL('redis')&&!dbIsSQL('toString'),'SQL types are misjudged');
+  assert(dbQueryTemplates('sqlserver')[2].query.includes('TOP')&&dbQueryTemplates('postgresql')[1].query.includes('INFORMATION_SCHEMA'),'query templates use another dialect');
+  assert(dbQueryNeedsConfirmation('sqlserver',"EXEC sp_help 't'")&&!dbQueryNeedsConfirmation('postgresql','SELECT 1'),'write detection differs per dialect');
   openDBConsole('dameng','dm');assert(el('dbQ')&&!el('dbDataTab')&&el('dbBody').textContent.includes('可视化表格管理暂不支持'),'Dameng should open the SQL console without a broken visual-data tab');
   assert(dbQueryTemplates('dm')[1].query.includes('USER_TABLES')&&dbQueryTemplates('dm')[2].query.includes('FETCH FIRST'),'Dameng SQL templates are not compatible');
   dbStatus[dbTarget('n1',dbList.find(item=>item.name==='dameng')).key]={ok:false,error:'DM login failed'};renderDBs();
@@ -226,6 +246,9 @@ const run = String.raw`<script>
   assert(dbTest.clipboard.at(-1)===el('dbResult').querySelector('[data-copy-source]').textContent,'SQL text output copy changed content');
   assert(dbSplitSQL("UPDATE items SET name='a;b'; /* note; */ SELECT name FROM items;").length===2,'SQL splitter broke quoted or commented semicolons');
   assert(dbSplitSQL('UPDATE items SET name=1; --comment;\nSELECT name FROM items;').length===2,'SQL splitter broke line comments');
+  const splits=${JSON.stringify(splitCases)};
+  for(const [type,script,want] of splits)assert(JSON.stringify(dbSplitSQL(script,type))===JSON.stringify(want),type+' split '+script+' into '+JSON.stringify(dbSplitSQL(script,type)));
+  for(const [type,script] of [['postgresql','SELECT $q$a'],['postgresql','/* a /* b */'],['sqlserver','SELECT [a'],['mysql',"SELECT 'a"]]){let failed=false;try{dbSplitSQL(script,type);}catch(e){failed=true;}assert(failed,type+' accepted unterminated '+script);}
   change('dbQ',"UPDATE items SET name='a;b'; SELECT name FROM items;");prompts=dbTest.prompts.length;el('dbQueryRun').click();await sleep(0);
   assert(dbTest.prompts.length===prompts+1&&dbTest.calls.filter(call=>call.url.endsWith('/query')).at(-1).body.batch===true
     && el('dbResult').textContent.includes('2 条 SQL 已提交')&&el('dbResult').textContent.includes('第 2 条'),'multi-SQL transaction or per-statement result missing');

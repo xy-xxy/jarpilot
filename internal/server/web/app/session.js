@@ -70,7 +70,9 @@ function roleControlAction(button) {
     [/addSvc|addTomcat|addNacos|addBinaryService|saveExistingService|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleExistingService/, 'service.add'],
     [/batchAct|act\(['"](?:start|stop|restart)|restartFromDrawer/, 'service.control'],
     [/deployJar|pickUpdateJar|doRollback/, 'service.jar'],
-    [/editSpec|saveSpec|removeSvc|openNacosManager|nacosSaveNamespace|nacosEdit|nacosDelete|nacosPublishConfig|nacosInitializeAdmin/, 'service.edit'],
+    [/editSpec|saveSpec|removeSvc|submitRemoveSvc|switchNacosMode|openNacosManager|nacosSaveNamespace|nacosEdit|nacosDelete|nacosPublishConfig|nacosInitializeAdmin/, 'service.edit'],
+    [/openNacosDatabase|saveNacosDatabase|testNacosDatabase|initNacosDatabase|uploadNacosJars/, 'service.file'],
+    [/testNacosDeployDatabase/, 'service.add'],
     [/pickFiles|pickWebUp|pushFile|uploadWeb|webUpload|serviceFileTree|createServiceFolder|confirmServiceFileMove|saveRemoteWebLink|removeWebDir|renameWebDir|editWebDirNote|saveCfg/, 'service.file'],
     [/deleteBackup|editBackupNote|rollbackWebBackup/, 'service.backup'],
     [/clearLog|clearCurrentLog/, 'service.logs'],
@@ -155,8 +157,20 @@ function openAccountDrawer() {
   if (myRole === 'manager' && document.getElementById('newAccountRole').value === 'admin') document.getElementById('newAccountRole').value = 'developer';
   updateAccountRoleHint();
   document.getElementById('accountNodeAccess').hidden = true;
+  setAccountTab('users');
   openDrawer('accountDrawer');
   if (canManageAccounts() && roleMenuAllowed('accounts') && roleActionAllowed('accounts.manage')) loadAccountUsers();
+}
+
+// Accounts and roles are separate tabs; only the super administrator edits roles.
+let accountTab = 'users';
+function setAccountTab(key) {
+  const roles = !document.getElementById('roleAdminCard').hidden;
+  accountTab = roles && key === 'roles' ? 'roles' : 'users';
+  document.getElementById('accountTabs').hidden = !roles;
+  document.querySelectorAll('[data-account-tab]').forEach(tab => tab.setAttribute('aria-selected', String(tab.dataset.accountTab === accountTab)));
+  document.getElementById('accountUsersPanel').hidden = accountTab !== 'users';
+  document.getElementById('accountRolesPanel').hidden = accountTab !== 'roles';
 }
 
 function closeAccountDialog(id) {
@@ -242,6 +256,7 @@ async function loadAccountUsers() {
       </div></details></div>
       <div class="account-reset-inline" hidden><input type="password" minlength="8" autocomplete="new-password" placeholder="新密码（至少 8 个字符）" aria-label="${esc(u.username)} 的新密码"><button type="button" class="primary" onclick="resetAccountPassword(this)">确认重置</button><button type="button" onclick="this.parentElement.hidden=true">取消</button></div></div>`).join('') || '<div class="empty">暂无可配置账号；超级管理员在上方管理本人密码。</div>';
     document.getElementById('roleAdminCard').hidden = myRoleID !== 'admin' || !roleData;
+    setAccountTab(accountTab);
     if (myRoleID === 'admin' && roleData) renderRoleEditorSelect();
   } catch (e) { toast(e.message, true); }
 }

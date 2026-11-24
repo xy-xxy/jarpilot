@@ -42,11 +42,15 @@ type networkCounters struct {
 	dropsAvailable            bool
 }
 
+const minMetricsInterval = 200 * time.Millisecond
+
 var machineMetrics struct {
 	sync.Mutex
 	path                string
 	at                  time.Time
 	disk                diskCounters
+	lastDisk            *DiskIO
+	lastNet             *NetworkIO
 	net                 networkCounters
 	diskValid, netValid bool
 }
@@ -61,6 +65,11 @@ func counterDelta(current, previous uint64) (uint64, bool) {
 func collectMachineMetrics(path string) (*DiskIO, *NetworkIO) {
 	machineMetrics.Lock()
 	defer machineMetrics.Unlock()
+	// Several viewers may ask at once; a rate over a few milliseconds is useless
+	// and would restart the sampling window, so they share the latest result.
+	if machineMetrics.path == path && !machineMetrics.at.IsZero() && time.Since(machineMetrics.at) < minMetricsInterval {
+		return copyMetrics(machineMetrics.lastDisk, machineMetrics.lastNet)
+	}
 	disk, diskOK := readDiskCounters(path)
 	net, netOK := readNetworkCounters()
 	some, full, pressureOK := readIOPressure()
@@ -110,5 +119,18 @@ func collectMachineMetrics(path string) (*DiskIO, *NetworkIO) {
 		machineMetrics.net = net
 	}
 	machineMetrics.diskValid, machineMetrics.netValid, machineMetrics.at = diskOK, netOK, now
-	return diskResult, netResult
+	machineMetrics.lastDisk, machineMetrics.lastNet = diskResult, netResult
+	return copyMetrics(diskResult, netResult)
+}
+
+func copyMetrics(disk *DiskIO, net *NetworkIO) (*DiskIO, *NetworkIO) {
+	if disk != nil {
+		value := *disk
+		disk = &value
+	}
+	if net != nil {
+		value := *net
+		net = &value
+	}
+	return disk, net
 }

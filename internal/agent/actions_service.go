@@ -115,7 +115,25 @@ func handleUpsert(c *Connector, msg *proto.Message, downloaders []fileDownloader
 }
 
 func handleRemove(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
-	return okResult(c.mgr.Remove(msg.Name))
+	var p proto.RemovePayload
+	if len(msg.Payload) > 0 {
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			return nil, fmt.Errorf("删除参数无效: %w", err)
+		}
+	}
+	out, err := c.RemoveService(msg.Name, p)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+func handleRemovePlan(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	plan, err := c.RemovePlan(msg.Name)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(plan)
 }
 
 func handleStart(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {

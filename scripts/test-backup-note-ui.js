@@ -62,6 +62,7 @@ const run = `<script>
   }
   openDrawer('updDrawer');
   for (const kind of ['jar','web']) {
+    setUpdTab(kind==='jar'?'deploy':'web');
     const more=document.querySelector((kind==='jar'?'#jarBackupTable':'#webBackupTable')+' .backup-more'),row=more.closest('tr'),height=row.getBoundingClientRect().height;
     more.scrollIntoView({block:'center'});await sleep();
     more.open=true;await sleep();

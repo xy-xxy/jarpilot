@@ -81,7 +81,7 @@ func (a *apiServer) handleStagedUpload(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		for key, value := range input.Fields {
-			if key == "file" || len(key) > 128 || len(value) > 4096 || strings.IndexFunc(key, func(c rune) bool { return c < 32 }) >= 0 {
+			if key == "file" || len(key) > 128 || len(value) > uploadFieldLimit(key) || strings.IndexFunc(key, func(c rune) bool { return c < 32 }) >= 0 {
 				writeErr(w, http.StatusBadRequest, fmt.Errorf("上传字段无效"))
 				return
 			}

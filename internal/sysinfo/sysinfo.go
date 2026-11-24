@@ -20,16 +20,24 @@ type Info struct {
 	NumCPU        int            `json:"num_cpu"`
 	CPUPercent    float64        `json:"cpu_percent"` // -1 未知
 	CPUCores      []float64      `json:"cpu_cores,omitempty"`
+	Load          []float64      `json:"load,omitempty"` // 1, 5 and 15 minutes; absent on Windows
 	MemTotal      uint64         `json:"mem_total"`
 	MemUsed       uint64         `json:"mem_used"`
+	SwapTotal     uint64         `json:"swap_total,omitempty"`
+	SwapUsed      uint64         `json:"swap_used,omitempty"`
+	CommitTotal   uint64         `json:"commit_total,omitempty"` // Windows: physical memory plus page files
+	CommitUsed    uint64         `json:"commit_used,omitempty"`
 	DiskPath      string         `json:"disk_path"`
 	DiskTotal     uint64         `json:"disk_total"`
 	DiskUsed      uint64         `json:"disk_used"`
 	PhysicalDisks []PhysicalDisk `json:"physical_disks,omitempty"`
+	Mounts        []MountUsage   `json:"mounts,omitempty"` // fullest first
 	DiskIO        *DiskIO        `json:"disk_io,omitempty"`
 	NetworkIO     *NetworkIO     `json:"network_io,omitempty"`
+	TCP           *TCPStats      `json:"tcp,omitempty"`
 	UptimeSec     int64          `json:"uptime_sec"` // 系统开机时长，-1 未知
 	AgentVer      string         `json:"agent_ver"`
+	TimeMS        int64          `json:"time_ms,omitempty"` // wall clock when collection finished
 }
 
 // PhysicalDisk represents a whole block device. Used contains the sum of
@@ -90,6 +98,12 @@ func Collect(dataDir string) Info {
 	si.PhysicalDisks = physicalDisks()
 	populatePhysicalDiskUsage(si.PhysicalDisks)
 	si.UptimeSec = uptimeSec()
+	si.Load = loadAverage()
+	si.SwapTotal, si.SwapUsed = swapInfo()
+	si.CommitTotal, si.CommitUsed = commitInfo()
+	si.Mounts = mounts()
+	si.TCP = tcpStats()
 	si.DiskIO, si.NetworkIO = collectMachineMetrics(dataDir)
+	si.TimeMS = time.Now().UnixMilli()
 	return si
 }

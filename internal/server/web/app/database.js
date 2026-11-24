@@ -1,16 +1,22 @@
-// ---- 数据库连接（redis/mysql/oracle/dm，配了才显示；每类可多条）----
+// ---- 数据库连接（每类可多条）----
 let dbList = [], dbFor = null, dbStatus = {}, dbAddOpen = false, dbEditName = null;
 let dbProxyPanelOpen = false, dbProxyList = [];
 let dbLoadTicket = 0, dbOpenTicket = 0, dbEditor = null, dbConsoleName = null, dbConsoleType = null, dbContext = null, dbSession = 0;
 const dbPingBusy = new Set(), dbWriteBusy = new Set();
-const DB_PORTS = { redis: 6379, mysql: 3306, oracle: 1521, dm: 5236 };
+const DB_PORTS = { redis: 6379, mysql: 3306, postgresql: 5432, oracle: 1521, sqlserver: 1433, dm: 5236 };
 
+const DB_TYPE_NAMES = { redis: 'Redis', mysql: 'MySQL', postgresql: 'PostgreSQL', oracle: 'Oracle', sqlserver: 'SQL Server', dm: '达梦 DM8' };
+const DB_NAME_HINTS = { redis: '填库号，默认 0', mysql: '填数据库名', postgresql: '填数据库名，留空为 postgres；可视化数据显示该账号默认模式（通常是 public）里的表', oracle: '填服务名或 SID', sqlserver: '填数据库名，留空为该账号的默认库；命名实例请填它实际监听的端口', dm: '填 Schema，可留空' };
+// Agents older than 0.64.0 do not report their types.
+function dbSupportedTypes(node) { return node && Array.isArray(node.db_types) && node.db_types.length ? node.db_types : ['redis', 'mysql', 'oracle', 'dm']; }
+function dbIsSQL(type) { return type !== 'redis' && Object.keys(DB_TYPE_NAMES).includes(type); }
+function dbTypeName(type) { return DB_TYPE_NAMES[type] || type; }
 function dbAdmin() { return canManage(); }
 function dbCanCheckConnection() { return roleMenuAllowed('database'); }
 function dbCanAddConnection() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
 function dbCanEditConnection() { return dbCanAddConnection(); }
 function dbCanWriteData() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
-function dbCanRunConsole(type) { return assignedRoleAction('database.query', dbAdmin() || myRole === 'developer' && (type === 'mysql' || type === 'oracle' || type === 'dm')); }
+function dbCanRunConsole(type) { return assignedRoleAction('database.query', dbAdmin() || myRole === 'developer' && dbIsSQL(type)); }
 function dbCanProxy() { return roleMenuAllowed('database') && assignedRoleAction('database.proxy', myRole === 'admin'); }
 function dbIdentity(conn) { return JSON.stringify([conn.name, conn.type, conn.host || '', conn.port || 0, conn.user || '', conn.db_name || '', conn.revision || '']); }
 function dbTarget(nodeId, conn) {
@@ -67,9 +73,9 @@ function renderDBs() {
   if (!w || dbFor !== selId) return;
   if (w.dataset.node !== selId) {
     w.dataset.node = selId;
-    w.innerHTML = '<div class="card"><h2>数据库连接 <span id="dbConnectionCount" style="font-weight:400;font-size:12px;color:var(--muted)"></span> <button id="dbAddConnectionBtn" onclick="toggleDBAdd()">＋ 添加</button><button id="dbProxyToggle" data-role-action="database.proxy" onclick="toggleDBProxyPanel()">端口代理</button><button onclick="loadDBs()">刷新连接</button></h2><div id="dbProxyPanel" hidden></div><div id="dbConnectionForm"></div><div id="dbConnectionRows"></div></div>';
+    w.innerHTML = '<div class="card"><div class="panel-head"><h2>数据库连接 <span id="dbConnectionCount" class="card-count"></span></h2><div class="panel-actions"><button data-icon="↻" onclick="loadDBs()">刷新</button><button id="dbProxyToggle" data-role-action="database.proxy" onclick="toggleDBProxyPanel()">端口代理</button><button id="dbAddConnectionBtn" class="primary" onclick="toggleDBAdd()">＋ 添加连接</button></div></div><div id="dbProxyPanel" hidden></div><div id="dbConnectionForm"></div><div id="dbConnectionRows"></div></div>';
   }
-  document.getElementById('dbConnectionCount').textContent = dbList.length ? dbList.length + ' 个' : '（未配置）';
+  document.getElementById('dbConnectionCount').textContent = dbList.length ? dbList.length + ' 个' : '';
   document.getElementById('dbAddConnectionBtn').hidden = !dbCanAddConnection();
   document.getElementById('dbProxyToggle').hidden = !dbCanProxy();
   const rows = dbList.map(c => {
@@ -80,7 +86,7 @@ function renderDBs() {
     const ver = st && st.ok && st.version ? `<span style="color:var(--muted);font-size:11px"> ${esc(st.version)}</span>` : '';
     const problem = st && !st.ok ? `<div style="font-size:11px;color:var(--bad);max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(st.error || '')}">${esc(st.error || '连接失败')}</div>` : '';
     return `<tr>
-      <td><strong>${esc(c.name)}</strong> <span class="tag ${c.type === 'redis' ? 'ok' : 'running'}" style="font-size:11px">${esc(c.type)}</span></td>
+      <td><strong>${esc(c.name)}</strong> <span class="tag ${c.type === 'redis' ? 'ok' : 'running'}" style="font-size:11px">${esc(dbTypeName(c.type))}</span></td>
       <td class="jar">${esc(c.host)}:${c.port}${c.db_name ? '/' + esc(c.db_name) : ''}</td>
       <td>${tag}${ver}${problem}</td>
       <td>
@@ -90,7 +96,7 @@ function renderDBs() {
         ${dbAdmin() ? `<button class="danger" data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="remove" onclick="dbConnectionAction(this)">删除</button>` : ''}
       </td></tr>`;
   }).join('');
-  document.getElementById('dbConnectionRows').innerHTML = rows ? `<div class="table-scroll"><table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : '';
+  document.getElementById('dbConnectionRows').innerHTML = rows ? `<div class="table-scroll"><table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : dbAddOpen ? '' : '<div class="empty-guide"><p>这台机器还没有数据库连接。连接由该机器的 Agent 发起，可访问只允许本机连接的 Redis、MySQL、PostgreSQL、Oracle、SQL Server 和达梦。</p></div>';
   document.getElementById('dbConnectionForm').hidden = !dbCanAddConnection() || !dbAddOpen;
   const proxyPanel = document.getElementById('dbProxyPanel');
   if (proxyPanel && proxyPanel.hidden !== !dbProxyPanelOpen) { proxyPanel.hidden = !dbProxyPanelOpen; if (dbProxyPanelOpen) renderDBProxyPanel(); }
@@ -186,25 +192,28 @@ function closeDBEditor() { if (dbEditor && dbEditor.busy) return; dbAddOpen = fa
 
 function dbAddForm(edit) {
   const c = edit || { type: 'redis', port: 6379 };
-  return `<div class="form-grid" style="margin-top:10px">
-    <div><label>连接名 *（唯一）</label><input id="db_name" value="${esc(c.name || '')}" placeholder="prod-redis"></div>
-    <div><label>类型</label>
-      <select id="db_type" onchange="document.getElementById('db_port').value=DB_PORTS[this.value]">
-        <option value="redis" ${c.type === 'redis' ? 'selected' : ''}>redis</option>
-        <option value="mysql" ${c.type === 'mysql' ? 'selected' : ''}>mysql</option>
-        <option value="oracle" ${c.type === 'oracle' ? 'selected' : ''}>oracle</option>
-        <option value="dm" ${c.type === 'dm' ? 'selected' : ''}>达梦 DM8</option>
-      </select></div>
-    <div><label>主机 *</label><input id="db_host" value="${esc(c.host || '127.0.0.1')}"></div>
-    <div><label>端口 *</label><input type="number" id="db_port" value="${c.port || 6379}"></div>
-    <div><label>用户名</label><input id="db_user" value="${esc(c.user || '')}"></div>
-    <div><label>密码${edit ? '' : '（可留空=无密码）'}</label><input type="password" id="db_pass" value="" ${edit ? 'disabled' : ''}>
-      ${edit ? '<label style="font-weight:400;font-size:12px;margin-top:4px"><input type="checkbox" id="db_passset" onchange="document.getElementById(\'db_pass\').disabled=!this.checked;document.getElementById(\'db_pass\').value=\'\'"> 修改密码（勾选后输入新密码，留空=清空）</label>' : ''}</div>
-    <div><label>库/模式（redis=库号；mysql=数据库；oracle=服务名/SID；达梦=Schema，可留空）</label><input id="db_dbname" value="${esc(c.db_name || '')}"></div>
+  const supported = dbSupportedTypes(nodes.find(node => node.id === selId));
+  const types = Object.keys(DB_TYPE_NAMES).filter(type => supported.includes(type) || type === c.type), missing = Object.keys(DB_TYPE_NAMES).filter(type => !types.includes(type));
+  const typeOption = type => `<option value="${type}" ${c.type === type ? 'selected' : ''}>${DB_TYPE_NAMES[type]}</option>`;
+  return `<section class="form-sec"><h3>${edit ? '编辑连接 ' + esc(edit.name) : '添加连接'}</h3><div class="form-grid">
+    <div><label for="db_name">连接名 *</label><input id="db_name" value="${esc(c.name || '')}" placeholder="prod-redis"></div>
+    <div><label for="db_type">类型</label>
+      <select id="db_type" onchange="dbTypeChanged()">${types.map(typeOption).join('')}</select>${missing.length ? `<div class="f-hint">${missing.map(dbTypeName).join('、')} 需 Agent 0.64.0</div>` : ''}</div>
+    <div><label for="db_host">主机 *</label><input id="db_host" value="${esc(c.host || '127.0.0.1')}"></div>
+    <div><label for="db_port">端口 *</label><input type="number" id="db_port" value="${c.port || 6379}"></div>
+    <div><label for="db_user">用户名</label><input id="db_user" value="${esc(c.user || '')}"></div>
+    <div><label for="db_pass">密码</label><input type="password" id="db_pass" value="" ${edit ? 'disabled' : ''}>
+      ${edit ? '<label style="font-weight:400;font-size:12px;margin-top:4px"><input type="checkbox" id="db_passset" onchange="document.getElementById(\'db_pass\').disabled=!this.checked;document.getElementById(\'db_pass\').value=\'\'"> 修改密码（勾选后输入新密码，留空=清空）</label>' : ''}${edit ? '' : '<div class="f-hint">留空表示无密码</div>'}</div>
+    <div class="f-wide"><label for="db_dbname">库 / 模式</label><input id="db_dbname" value="${esc(c.db_name || '')}"><div id="db_dbname_hint" class="f-hint">${DB_NAME_HINTS[c.type] || ''}</div></div>
   </div>
-  <button class="primary" onclick="saveDB()">${edit ? '保存' : '添加'}</button>
-  <button onclick="closeDBEditor()">取消</button><div id="dbConnectionMessage" role="status" class="d-note"></div>
-  <span class="d-note" style="display:inline;margin-left:8px">连接由该机器的 agent 发起（DB 需从该节点可达）；密码存于 agent 数据目录</span>`;
+  <div id="dbConnectionMessage" role="status" class="err-text"></div>
+  <div class="responsive-toolbar" style="margin-bottom:10px"><button class="primary" onclick="saveDB()">${edit ? '保存' : '添加'}</button><button onclick="closeDBEditor()">取消</button><span class="d-note" style="margin:0">密码存于该机器的 Agent 数据目录</span></div></section>`;
+}
+
+function dbTypeChanged() {
+  const type = document.getElementById('db_type').value;
+  document.getElementById('db_port').value = DB_PORTS[type];
+  document.getElementById('db_dbname_hint').textContent = DB_NAME_HINTS[type] || '';
 }
 
 function editDB(name) {
@@ -212,7 +221,7 @@ function editDB(name) {
   const c = dbList.find(x => x.name === name);
   if (!c) return;
   dbEditName = name; dbAddOpen = true; dbEditor = { node: selId, target: dbTarget(selId, c), busy: false };
-  document.getElementById('dbConnectionForm').innerHTML = `<h3 class="d-sec">编辑连接 ${esc(name)}</h3>` + dbAddForm(c); renderDBs();
+  document.getElementById('dbConnectionForm').innerHTML = dbAddForm(c); renderDBs();
 }
 
 async function saveDB() {
