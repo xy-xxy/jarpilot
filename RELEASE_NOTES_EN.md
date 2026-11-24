@@ -9,7 +9,7 @@ Adds Dameng CDM deployment, Nacos run modes and database settings, PostgreSQL / 
 - **Trial run before install:** the program is run once with `--version` on the target machine. If it cannot run, deployment is cancelled, nothing is left behind, and the cause is reported (page size, missing shared libraries, outdated OS, noexec mount and others).
 - **Redis / CDM pages:** shows connection, memory and persistence state; edits bind address, port, password, memory, AOF, RDB and related settings.
 - **Nacos run modes:** choose standalone, standalone with an external database, or cluster at deployment; switch an existing Nacos under "Edit → Overview". Fixes startups that followed the package's default cluster mode and failed with `db.num is null`.
-- **Nacos database:** MySQL, PostgreSQL, Oracle, SQL Server and DM; set at deployment and changed at any time later. Test the connection, create the tables, upload datasource plugins and JDBC drivers, or return to the embedded database. Existing data is not migrated.
+- **Nacos database:** MySQL, PostgreSQL, Oracle, SQL Server and DM; set at deployment and changed at any time later. Test the connection, create the tables, upload datasource plugins and JDBC drivers, or return to the embedded database. Existing data is not migrated. **DM only needs its JDBC driver**: the Agent generates the plugin to match the Nacos version, and translates Nacos' MySQL schema.
 - **Database connections:** PostgreSQL and SQL Server join the machine's connections, with status checks, SQL console, transactional batches and table editing.
 - **Delete files together with a service:** everything is kept by default and directories holding data are never preselected; items are selected one by one and confirmed by typing the service name. Files used by other services, system directories, custom data directories and adopted installations are never deleted.
 - **Disk mounting (Linux only):** click the physical disk card to mount an existing file system, or format an empty disk and mount it, optionally via `/etc/fstab` at boot. Root disks, LVM, software RAID, encrypted volumes, swap and partitioned disks are shown but not modified.
@@ -31,8 +31,8 @@ Full list: [CHANGELOG](https://github.com/xy-xxy/jarpilot/blob/v0.64.0/CHANGELOG
 
 ## Not verified
 
-- Nacos 3.2.4 was tested on MySQL 8.4, PostgreSQL 16 and Oracle 26ai (tables, start, administrator, publishing). On SQL Server only connection, table creation and the written settings were tested: the official plugin has no release and its current development version does not match Nacos 3.2.4, so starting Nacos was not verified. DM was not verified.
-- Database connections were tested with MySQL 8.4, PostgreSQL 10 / 16, Oracle 26ai and Azure SQL Edge (SQL Server 15 engine); older SQL Server and Oracle releases were not.
+- Nacos 3.2.4 was tested on MySQL 8.4, PostgreSQL 16, Oracle 26ai and DM 8 (tables, start, administrator, publishing); on DM also Nacos 2.5.1, covering tags, search, gray release, history, namespaces and permissions. DM's Oracle compatibility mode, clusters and other releases were not tested. On SQL Server only connection, table creation and the written settings were tested: the official plugin has no release and its current development version does not match Nacos 3.2.4, so starting Nacos was not verified.
+- Database connections were tested with MySQL 8.4, PostgreSQL 10 / 16, Oracle 26ai, Azure SQL Edge (SQL Server 15 engine) and DM 8; older SQL Server and Oracle releases were not.
 - CDM follows the vendor's installation manual and has not been tested with a real CDM package.
 - TCP connections, commit memory, mount points and trial runs were not tested on a real Windows machine.
 - Disk features were tested on a Debian 12 VM (ext4 format, mount, mount at boot); xfs formatting, CentOS 7 and Kylin were not tested.

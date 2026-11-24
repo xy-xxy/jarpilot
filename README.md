@@ -715,6 +715,8 @@ Agent 会直接启动并监管 Nacos 的 Java 进程，不调用会将 Java 放�
 
 **Nacos 数据库**（Agent 0.64.0 起）支持 MySQL、PostgreSQL、Oracle、SQL Server 和达梦，部署时填写，部署后在“修改 → 概览 → 数据库设置”修改，也可改回内置数据库。“测试连接”由目标机器发起，并检查 Nacos 的表是否已建；“建表”执行安装目录 `conf/` 或插件 JAR 里的建表脚本，只在没有同名表时执行，跳过脚本中的 DROP，含存储过程等语句的脚本不执行；Nacos 3.2.4 的 Oracle 脚本有两处 Oracle 不接受的写法（默认值顺序、保留字 `resource`），执行时自动纠正。首次使用外部数据库的顺序是：只部署 → 测试连接并建表 → 启动。保存时旧文件存为 `application.properties.bak`，密码留空表示不变，重启后生效；**不迁移已有的命名空间、配置和用户**，切换前先在 Nacos 控制台导出；集群的每个节点都要改。多个地址、Oracle SID 等写法可直接填 JDBC 地址。
 
+**达梦**只需上传驱动。保存设置时，Agent 读取该 Nacos 自带的 MySQL 数据源映射，生成 `plugins/jarpilot-nacos-dm-datasource.jar`，把它们注册为 `dm` 并改写达梦不接受的写法（反引号、`GROUP_CONCAT`、大字段 `DISTINCT`）；`plugins/` 里已有其它达梦插件时不再生成。建表由 `conf/mysql-schema.sql` 转换成达梦语法。“模式名”留空为账号的默认模式。Nacos 3.2.4 与 2.5.1 已在达梦 8 上实测；数据库须为默认兼容模式，`COMPATIBLE_MODE=2`（Oracle，空串等同 NULL）未验证。
+
 Nacos 自身只支持 MySQL 和内置数据库，其它数据库要求 Nacos 2.2 或更新，并在 `plugins/` 放入数据源插件和 JDBC 驱动，页面会检查并说明缺什么，可在同一处上传：
 
 | 数据库 | 数据源插件 | JDBC 驱动 |
@@ -723,7 +725,7 @@ Nacos 自身只支持 MySQL 和内置数据库，其它数据库要求 Nacos 2.2
 | PostgreSQL | Nacos 3.2.4 自带 | Nacos 3.2.4 自带 |
 | Oracle | Nacos 3.2.4 自带 | 自备 `ojdbc8.jar` 或更新 |
 | SQL Server | [nacos-plugin](https://github.com/nacos-group/nacos-plugin) 的 `nacos-mssql-datasource-plugin-ext` 与 `ext-base` | 自备 `mssql-jdbc` |
-| 达梦 | nacos-plugin 的 `nacos-dm-datasource-plugin-ext` 与 `ext-base` | 自备 `DmJdbcDriver18.jar` |
+| 达梦 8 | JarPilot 按 Nacos 版本自动生成 | 自备 `DmJdbcDriver18.jar`（达梦安装目录 `drivers/jdbc`；JDK 8 也可用） |
 
 nacos-plugin 没有发布包，须自行编译与 Nacos 版本对应的提交，不对应时 Nacos 会因缺少表映射启动失败。驱动和插件受各自许可约束，JarPilot 不附带。
 

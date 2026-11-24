@@ -414,7 +414,7 @@ func nacosMissingJars(home, kind string) []string {
 	driverEntry := strings.ReplaceAll(platform.driver, ".", "/") + ".class"
 	jars, _ := filepath.Glob(filepath.Join(home, "plugins", "*.jar"))
 	for i, jar := range jars {
-		if i >= nacosJarScanLimit || plugin && driver {
+		if i >= nacosJarScanLimit || driver {
 			break
 		}
 		archive, err := zip.OpenReader(jar)
@@ -423,14 +423,12 @@ func nacosMissingJars(home, kind string) []string {
 		}
 		for _, entry := range archive.File {
 			driver = driver || entry.Name == driverEntry
-			if rest := strings.TrimPrefix(entry.Name, "com/alibaba/nacos/plugin/datasource/impl/"); rest != entry.Name && strings.HasSuffix(rest, ".class") {
-				dir := strings.SplitN(rest, "/", 2)[0]
-				for _, name := range platform.packages {
-					plugin = plugin || dir == name
-				}
-			}
 		}
 		archive.Close()
+	}
+	plugin = plugin || nacosHasPlugin(home, kind, "")
+	if kind == "dm" && !plugin { // installed together with the settings
+		plugin = len(nacosMySQLSource(home).mappers) > 0
 	}
 	var missing []string
 	if !plugin {
@@ -446,10 +444,49 @@ func nacosMissingJars(home, kind string) []string {
 	return missing
 }
 
+// nacosHasPlugin looks for the mappers of a database in plugins/*.jar.
+func nacosHasPlugin(home, kind, except string) bool {
+	jars, _ := filepath.Glob(filepath.Join(home, "plugins", "*.jar"))
+	for i, jar := range jars {
+		if i >= nacosJarScanLimit {
+			break
+		}
+		if except != "" && filepath.Base(jar) == except {
+			continue
+		}
+		archive, err := zip.OpenReader(jar)
+		if err != nil {
+			continue
+		}
+		found := false
+		for _, entry := range archive.File {
+			rest := strings.TrimPrefix(entry.Name, "com/alibaba/nacos/plugin/datasource/impl/")
+			if rest == entry.Name || !strings.HasSuffix(rest, ".class") {
+				continue
+			}
+			for _, name := range nacosPlatforms[kind].packages {
+				found = found || strings.SplitN(rest, "/", 2)[0] == name
+			}
+		}
+		archive.Close()
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+const nacosTranslated = "（转换为达梦语法）"
+
 // nacosSchemaScript finds the script that creates the tables, in conf/ or in a
 // plugin JAR.
 func nacosSchemaScript(home, kind string) (name string, content []byte) {
 	platform := nacosPlatforms[kind]
+	if kind == "dm" { // the MySQL script always fits the installed version
+		if name, content := nacosSchemaScript(home, "mysql"); name != "" {
+			return name + nacosTranslated, content
+		}
+	}
 	for _, script := range platform.scripts {
 		file := filepath.Join(home, "conf", script)
 		if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() && info.Size() <= 1<<20 {
@@ -623,7 +660,13 @@ func initNacosDatabase(home string, db proto.NacosDatabase) (proto.NacosDatabase
 	if script == "" {
 		return proto.NacosDatabaseTest{}, fmt.Errorf("安装目录里没有 %s 的建表脚本", dbTypeLabel(db.Type))
 	}
-	statements, tables, err := nacosSchemaStatements(db.Type, content)
+	var statements, tables []string
+	var err error
+	if strings.HasSuffix(script, nacosTranslated) {
+		statements, tables, err = nacosSchemaForDM(content)
+	} else {
+		statements, tables, err = nacosSchemaStatements(db.Type, content)
+	}
 	if err != nil {
 		return proto.NacosDatabaseTest{}, fmt.Errorf("%s 不能自动执行：%w，请用数据库工具执行", script, err)
 	}
@@ -782,6 +825,11 @@ func (c *Connector) NacosDatabase(name string, p proto.NacosDatabasePayload) (an
 	}
 	if missing := nacosMissingJars(home, p.DB.Type); len(missing) > 0 && !p.Force {
 		return nil, fmt.Errorf("缺少%s，请先上传到 plugins 目录", strings.Join(missing, "、"))
+	}
+	if p.DB.Type == "dm" {
+		if err := ensureNacosDMPlugin(home); err != nil && !p.Force {
+			return nil, err
+		}
 	}
 	if err := backupConfigFile(file, file+".bak"); err != nil {
 		return nil, fmt.Errorf("备份 application.properties 失败: %w", err)

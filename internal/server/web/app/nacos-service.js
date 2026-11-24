@@ -106,7 +106,7 @@ const NACOS_DBS = {
   postgresql: { name: 'PostgreSQL', port: 5432, label: '数据库名', value: 'nacos', jars: 'Nacos 3.2.4 的安装包自带插件和驱动；旧版本要上传 PostgreSQL 数据源插件和 postgresql 驱动。' },
   oracle: { name: 'Oracle', port: 1521, label: '服务名', value: '', jars: '要上传 Oracle 驱动（ojdbc8.jar 或更新）；Nacos 3.2.4 自带数据源插件，旧版本还要上传插件。' },
   sqlserver: { name: 'SQL Server', port: 1433, label: '数据库名', value: 'nacos', jars: '要上传 nacos-plugin 项目的 SQL Server 数据源插件（含 ext-base，须与 Nacos 版本对应）和 mssql-jdbc 驱动。' },
-  dm: { name: '达梦 DM8', port: 5236, label: '模式名', value: 'NACOS', jars: '要上传 nacos-plugin 项目的达梦数据源插件（含 ext-base，须与 Nacos 版本对应）和 DmJdbcDriver18.jar（达梦安装目录 drivers/jdbc）。' },
+  dm: { name: '达梦 DM8', port: 5236, label: '模式名', value: 'NACOS', jars: '只需上传达梦驱动 DmJdbcDriver18.jar（达梦安装目录 drivers/jdbc，或与 JDK 对应的版本）；数据源插件由 JarPilot 按 Nacos 版本自动生成。' },
 };
 let nacosDb = null;
 

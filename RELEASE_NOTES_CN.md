@@ -9,7 +9,7 @@
 - **部署前试运行：**安装前在目标机器执行一次 `--version`，不能运行则取消部署、不留文件，并说明原因（内存页大小不符、缺动态库、系统版本过低、磁盘 noexec 等）。
 - **Redis / CDM 专用页面：**查看连接、内存和持久化状态，直接修改监听地址、端口、密码、内存、AOF、RDB 等参数。
 - **Nacos 运行模式：**部署时选择单机、单机 + 外部数据库或集群；已有 Nacos 可在“修改 → 概览”切换。修复此前按官方包默认的集群模式启动、因没有数据库而报 `db.num is null`。
-- **Nacos 数据库：**支持 MySQL、PostgreSQL、Oracle、SQL Server 和达梦，部署时填写，部署后随时修改；可测试连接、建表、上传数据源插件和驱动 JAR，也可改回内置数据库。不迁移已有数据。
+- **Nacos 数据库：**支持 MySQL、PostgreSQL、Oracle、SQL Server 和达梦，部署时填写，部署后随时修改；可测试连接、建表、上传数据源插件和驱动 JAR，也可改回内置数据库。不迁移已有数据。**达梦只需上传驱动**：插件由 Agent 按 Nacos 版本自动生成，建表由 Nacos 的 MySQL 脚本转换。
 - **数据库连接：**机器的数据库连接新增 PostgreSQL 和 SQL Server，支持探活、SQL 控制台、批量事务和表数据增删改查。
 - **删除服务时可同时删除文件：**默认全部保留，含数据的目录不预选；逐项勾选并输入服务名确认。被其它服务使用、系统目录、自定义数据目录和接管的安装目录不删。
 - **磁盘挂载（仅 Linux）：**点“物理磁盘”卡片挂载已有文件系统，或格式化空盘后挂载，可写入 `/etc/fstab` 开机自动挂载。根盘、LVM、软 RAID、加密卷、交换分区和带分区表的盘只显示不操作。
@@ -31,8 +31,8 @@
 
 ## 尚未验证
 
-- Nacos 3.2.4 已在 MySQL 8.4、PostgreSQL 16、Oracle 26ai 上实测（建表、启动、初始化管理员、发布配置）。SQL Server 只实测到连接、建表和写配置：官方插件没有发布包，其当前开发版与 Nacos 3.2.4 不匹配，Nacos 启动未验证。达梦未验证。
-- 数据库连接已用 MySQL 8.4、PostgreSQL 10 / 16、Oracle 26ai、Azure SQL Edge（SQL Server 15 内核）实测；更早的 SQL Server 与 Oracle 版本未验证。
+- Nacos 3.2.4 已在 MySQL 8.4、PostgreSQL 16、Oracle 26ai 和达梦 8 上实测（建表、启动、初始化管理员、发布配置）；达梦另测了 Nacos 2.5.1，并覆盖标签、搜索、灰度、历史、命名空间和用户权限。达梦的 Oracle 兼容模式、集群和其它版本未验证。SQL Server 只实测到连接、建表和写配置：官方插件没有发布包，其当前开发版与 Nacos 3.2.4 不匹配，Nacos 启动未验证。
+- 数据库连接已用 MySQL 8.4、PostgreSQL 10 / 16、Oracle 26ai、Azure SQL Edge（SQL Server 15 内核）、达梦 8 实测；更早的 SQL Server 与 Oracle 版本未验证。
 - 达梦 CDM 按官方安装手册实现，未用真实安装包验收。
 - Windows 的 TCP 连接数、提交内存、挂载点和部署试运行未在 Windows 真机验证。
 - 磁盘功能在 Debian 12 虚拟机实测（ext4 格式化、挂载、重启自动挂载）；未在 xfs 格式化、CentOS 7、麒麟等环境验证。

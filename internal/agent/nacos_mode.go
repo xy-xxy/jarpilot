@@ -113,6 +113,11 @@ func configureNacosMode(home string, p proto.NacosInstallPayload) error {
 	}
 	properties := filepath.Join(home, "conf", "application.properties")
 	if p.DB != nil {
+		if p.DB.Type == "dm" {
+			if err := ensureNacosDMPlugin(home); err != nil && p.Start {
+				return err
+			}
+		}
 		if p.Start {
 			if missing := nacosMissingJars(home, p.DB.Type); len(missing) > 0 {
 				return fmt.Errorf("安装包缺少连接 %s 所需的%s；请“只部署”，把 JAR 放入 plugins 目录后再启动", dbTypeLabel(p.DB.Type), strings.Join(missing, "、"))
