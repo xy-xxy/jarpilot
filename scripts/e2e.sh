@@ -42,6 +42,14 @@ if [ -n "${E2E_SERVER_BIN:-}" ]; then cp "$E2E_SERVER_BIN" "$WORK/server"; else 
 if [ -n "${E2E_AGENT_BIN:-}" ]; then cp "$E2E_AGENT_BIN" "$WORK/agent"; else "$GO" build -o "$WORK/agent" ./cmd/jarpilot-agent || { say "构建失败"; exit 1; }; fi
 say "server: $("$WORK/server" --version 2>/dev/null)  agent: $("$WORK/agent" --version 2>/dev/null)"
 
+# Upgrades leave files next to the program; each start keeps the latest 15.
+for name in server agent; do
+  for i in $(seq 10 27); do
+    touch -t "2601${i}1200" "$WORK/$name.upgrade-helper-000000000000000000000000000000$i" "$WORK/$name.old-000000000000000000000000000000$i"
+  done
+  touch -t 202601101200 "$WORK/$name.new-00000000000000000000000000000010"
+done
+
 say "== 启动 server + 2 agents =="
 mkdir -p "$WORK/sd" "$WORK/a1/services" "$WORK/a2/services" "$WORK/apps1" "$WORK/apps2"
 printf 'listen_addr: 127.0.0.1:%s\nbase_path: /jarpilot\ntoken: e2etok\nui_password: e2e-admin-password-123\ndial_agents: [127.0.0.1:17720]\n' "$PORT" > "$WORK/sd/server.yaml"
@@ -102,6 +110,12 @@ try: call('/api/nodes/'+allowed+'/terminal','scoped-e2e','scoped-password-123','
 except urllib.error.HTTPError as error: assert error.code==403
 else: raise AssertionError('developer executed terminal command')
 EOF
+# Mixed-version runs skip this: an older Server or Agent keeps every file.
+if [ -z "${E2E_SERVER_BIN:-}${E2E_AGENT_BIN:-}" ]; then
+  check "启动时只保留最近 15 次升级的残留文件，旧版备份不动" sh -c 'for p in server agent; do
+    [ "$(ls "$1/$p".upgrade-helper-* | wc -l)" -eq 15 ] && [ ! -e "$1/$p.upgrade-helper-00000000000000000000000000000012" ] && [ -e "$1/$p.upgrade-helper-00000000000000000000000000000013" ] &&
+    [ ! -e "$1/$p.new-00000000000000000000000000000010" ] && [ "$(ls "$1/$p".old-* | wc -l)" -eq 18 ] || exit 1; done' sh "$WORK"
+fi
 B1="$BASE/api/nodes/$N1/services/app"
 B2="$BASE/api/nodes/$N2/services/app"
 expect_contains "正向拨号可立即刷新连接" '"result":"reconnecting"' curl -s -X POST "$BASE/api/dial/reconnect" -d '{"endpoint":"127.0.0.1:17720"}'

@@ -1,6 +1,6 @@
 # JarPilot 完整操作手册
 
-适用版本：v0.65.0。本文按控制端网页的实际使用顺序编写。Agent 安装和连接见 [Agent 部署手册](AGENT_INSTALL_CN.md)。截图为演示数据。
+适用版本：v0.65.1。本文按控制端网页的实际使用顺序编写。Agent 安装和连接见 [Agent 部署手册](AGENT_INSTALL_CN.md)。截图为演示数据。
 
 ## 1. 登录与页面
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kardianos/service"
+	"jarpilot/internal/upgradebackup"
 )
 
 const ServerServiceName = "jarpilot-server"
@@ -128,6 +129,7 @@ func (p *Program) serve() {
 		h.consoles.api.startBackground(stopBackground)
 	}
 	log.Printf("jarpilot-server 启动，监听 %s，数据目录 %s", p.cfg.ListenAddr, p.dataDir)
+	go upgradebackup.CleanOnStart()
 	if isExternallyBound(p.cfg.ListenAddr) && p.cfg.TLSCertFile == "" {
 		log.Printf("安全警告：当前监听未启用 TLS，管理密码和 Agent Token 将以明文传输；请仅用于可信内网，公网部署应启用 TLS")
 	}

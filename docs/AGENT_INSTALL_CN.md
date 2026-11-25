@@ -1,6 +1,6 @@
 # JarPilot Agent 部署手册
 
-适用版本：v0.65.0。本文面向离线 Windows/Linux 机器，覆盖首次部署、正向与反向连接、验证、升级和排障。截图使用演示数据，不含真实 Token。**已有 Agent 的机器请先确认原程序和数据目录，不要把首次安装脚本当成升级脚本。**
+适用版本：v0.65.1。本文面向离线 Windows/Linux 机器，覆盖首次部署、正向与反向连接、验证、升级和排障。截图使用演示数据，不含真实 Token。**已有 Agent 的机器请先确认原程序和数据目录，不要把首次安装脚本当成升级脚本。**
 
 ## 部署流程速览
 
@@ -29,7 +29,7 @@
 
 ### 2.1 使用离线安装包
 
-解压对应架构的 `jarpilot-agent-windows-amd64-0.65.0.zip` 或 `jarpilot-agent-windows-386-0.65.0.zip`。可在包内 `install.conf` 填 `SERVER_URL` 和 `TOKEN`，也可运行时输入。以管理员身份运行 `install.bat`。
+解压对应架构的 `jarpilot-agent-windows-amd64-0.65.1.zip` 或 `jarpilot-agent-windows-386-0.65.1.zip`。可在包内 `install.conf` 填 `SERVER_URL` 和 `TOKEN`，也可运行时输入。以管理员身份运行 `install.bat`。
 
 默认安装位置：
 
@@ -66,11 +66,11 @@
 
 ### 3.1 使用离线安装包
 
-解压对应架构的 `jarpilot-agent-linux-amd64-0.65.0.tar.gz` 或 `jarpilot-agent-linux-arm64-0.65.0.tar.gz`。可在 `install.conf` 预填 `SERVER_URL`、`TOKEN`，也可运行时输入。安装包顶层还有一个同名目录，先进入该目录：
+解压对应架构的 `jarpilot-agent-linux-amd64-0.65.1.tar.gz` 或 `jarpilot-agent-linux-arm64-0.65.1.tar.gz`。可在 `install.conf` 预填 `SERVER_URL`、`TOKEN`，也可运行时输入。安装包顶层还有一个同名目录，先进入该目录：
 
 ```bash
-tar -xzf jarpilot-agent-linux-amd64-0.65.0.tar.gz
-cd jarpilot-agent-linux-amd64-0.65.0
+tar -xzf jarpilot-agent-linux-amd64-0.65.1.tar.gz
+cd jarpilot-agent-linux-amd64-0.65.1
 sudo ./install.sh
 ```
 
@@ -228,7 +228,7 @@ tail -n 80 /opt/jarpilot/jarpilot-agent/logs/agent.log
 
 ## 6. 升级、备份与卸载
 
-在网页节点页点击“升级 Agent”，选择目标平台对应的**原始可执行文件**；页面会在目标 Agent 支持时自动压缩后上传，无需手动选择 ZIP/tar.gz。批量升级按平台选择机器。新版 Agent 支持进程交接，正常升级保持受管业务 PID，但旧版首次迁移和异常失败仍需按维护窗口计划。升级后旧程序备份最多保留十份。先升级 Server，再升级需要新功能的 Agent。升级跳板与下级时先升级下级、等待其重新上线，再升级跳板。
+在网页节点页点击“升级 Agent”，选择目标平台对应的**原始可执行文件**；页面会在目标 Agent 支持时自动压缩后上传，无需手动选择 ZIP/tar.gz。批量升级按平台选择机器。新版 Agent 支持进程交接，正常升级保持受管业务 PID，但旧版首次迁移和异常失败仍需按维护窗口计划。升级后旧程序备份最多保留十份；辅助程序等升级残留文件在程序启动时自动清理，保留最近 15 次升级的（0.65.1 起）。先升级 Server，再升级需要新功能的 Agent。升级跳板与下级时先升级下级、等待其重新上线，再升级跳板。
 
 升级后通常几秒内重新上线。Linux 上从 0.64.0 及更早版本升级时约 2 分钟后才上线，期间业务不受影响，不要手动重启 Agent；已运行 0.65.0 后再升级不再等待。CentOS 7、Ubuntu 16.04 等较老的系统，0.64.0 及更早版本不能在线升级，首次升到 0.65.0 须在维护窗口停止服务、替换程序文件、再启动（停止 Agent 会停止其业务）。
 

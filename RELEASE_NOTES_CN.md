@@ -1,40 +1,26 @@
-# JarPilot v0.65.0 发布说明
+# JarPilot v0.65.1 发布说明
 
-新增容器部署（Docker / Podman）和终端实时输出，修复 Linux 上升级 Agent 慢、老系统不能在线升级的问题。
+Server 和 Agent 自动清理历次升级留下的文件。
 
 ## 主要变化
 
-- **容器部署：**“添加服务 → 容器”在目标机器的 Docker 或 Podman 上部署容器。镜像可上传镜像包（`docker save` 导出的 .tar / .tar.gz，最大 2 GB）、选机器上已有的、用机器上的镜像包文件，或从仓库拉取（账号密码只用一次，不保存）。端口、挂载、环境变量按 docker 写法逐行填写，也可粘贴 `docker run` 命令自动填表。
-- **像其它服务一样管理：**启停、批量操作、日志、启动依赖、定时重启、健康检查、崩溃自动重启；显示内存、CPU 和失败原因（退出码、内存超限、最后一行日志）。未设健康检查时使用镜像自带的检查。
-- **Agent 停止、重启或升级不影响容器：**容器由 Docker 运行，Agent 回来后自动恢复监管。
-- **更换镜像：**新镜像不能正常运行时自动恢复原来的容器；保留最近 5 个历史镜像，可一键切回。镜像按 ID 固定，同名标签被覆盖不影响正在使用的版本。
-- **修改配置：**重启后重建容器，新容器启动成功才删除旧的，失败则保留原容器；镜像声明的匿名数据卷自动带到新容器。
-- **部署前检查：**Docker 是否可用、CPU 架构、容器重名、端口占用、要挂载的配置文件是否存在。
-- **删除容器服务：**可选删除容器、数据卷、镜像和服务目录；机器上另行挂载的目录只列出，不删除。
-- **终端实时输出：**`ping`、`tail -f` 这类命令的输出随运行显示，可用“停止”按钮或 Ctrl+C 结束；关闭抽屉或刷新页面不停止命令，重新打开可继续查看。最长运行可选 1 分钟、10 分钟、1 小时。
-- **修复：Linux 升级 Agent 慢。**systemd 机器上升级 Agent 后约 2 分钟才上线，现在两三秒。
-- **修复：老系统不能在线升级。**CentOS 7、Ubuntu 16.04 等较老的 systemd 上，Server 和 Agent 在线升级报 `unrecognized option '--no-block'` 或 `Unknown assignment TimeoutStartSec=120`。
-- **修复：**终端命令启动后台进程（如 `nohup … &`）曾报“启动终端命令失败”。
+- **自动清理升级残留文件：**每次升级会在程序目录留下一个 `.upgrade-helper-*` 辅助程序（Agent 约 36 MB、Server 约 15 MB），失败或中断的升级还会留下 `.new-*`、`.failed-*`，此前从不清理。现在程序每次启动时保留最近 15 次升级的文件，更早的删除。升到 0.65.1 后首次启动即清理以前积累的文件。
+- 最近 1 小时内的文件不动，以免影响正在进行的升级；只处理本程序名加固定编号格式的普通文件。
+- `.old-*` 旧版程序备份的规则不变，升级成功后仍保留最近 10 份。
 
-完整列表见 [CHANGELOG](https://github.com/xy-xxy/jarpilot/blob/v0.65.0/CHANGELOG.md)。
+容器部署、终端实时输出和 Linux 升级修复见 [v0.65.0](https://github.com/xy-xxy/jarpilot/releases/tag/v0.65.0)，完整列表见 [CHANGELOG](https://github.com/xy-xxy/jarpilot/blob/v0.65.1/CHANGELOG.md)。
 
 ## 升级注意
 
-- **先升级 Server，再升级 Agent**，始终沿用原 `--data-dir`。容器部署和终端实时输出需要 Server 与 Agent 均为 0.65.0；旧 Agent 上容器不可用，终端仍在命令结束后一次显示，其它功能照常。
-- **升级由旧程序执行：**Linux 上从 0.64.0 及更早版本升级 Agent，这一次仍需约 2 分钟才上线，业务不受影响，期间不要手动重启 Agent。之后再升级只需几秒。
-- **CentOS 7、Ubuntu 16.04 等较老的系统：**0.64.0 及更早版本的系统服务不能在线升级（升级会取消，旧程序照常运行），首次升到 0.65.0 须停止服务、替换程序文件、再启动。停止 Agent 会停止其业务，请安排维护窗口；停止 Server 不影响 Agent 和业务。
-- 容器功能要求目标机器已安装并运行 Docker 或 Podman，Agent 的系统账号能使用它。JarPilot 不安装 Docker，不支持 Compose 文件，不接管已在运行的容器。
-- **能部署容器等于能以 Docker 的权限在该机器上运行程序**（通常相当于 root）。权限与“添加服务”一致，运维和开发角色默认拥有。
-- 没有挂载出来的文件在重建容器后不会保留。
-- 降级到 0.65.0 之前的 Agent 时，容器服务的定义保留但不显示，容器照常运行，升级回来后恢复。
+- **先升级 Server，再升级 Agent**，始终沿用原 `--data-dir`。两者互不依赖，升级了哪台就清理哪台。
+- **从 0.64.0 或更早版本升级：**Linux 上的 Agent 这一次仍需约 2 分钟才上线，期间不要手动重启；CentOS 7、Ubuntu 16.04 等较老的系统须手动替换程序。详见 [v0.65.0](https://github.com/xy-xxy/jarpilot/releases/tag/v0.65.0) 的升级注意。
 - 从 v0.62.x 或更早版本升级，请先看 [v0.63.0](https://github.com/xy-xxy/jarpilot/releases/tag/v0.63.0) 的升级注意。
 
 ## 尚未验证
 
-- 容器功能在 Debian 12 上用 Docker 20.10 完整实测、Podman 4.3 实测主要流程；Windows 和 macOS 的 Docker Desktop、cgroup v1 的机器（如 CentOS 7）和数 GB 的大镜像未验证。
-- 终端实时输出在 macOS 和 Debian 12 实测；Windows 真机未验证。
-- 升级修复在 systemd 219（CentOS 7）、229（Ubuntu 16.04）、252（Debian 12）、257（Debian 13）实测，其中除 252 外均在虚拟机内的 systemd-nspawn 环境运行；x86 机器和麒麟、统信等系统未验证。
+- 清理功能在 macOS 实测，未在 Windows 和 Linux 真机验证。
+- v0.65.0 的未验证项仍然适用。
 
 ## 附件与验证
 
-使用 Go 1.20.14、`CGO_ENABLED=0` 构建。附件包含 Windows、Linux、macOS 的 12 个 Server/Agent 二进制、4 个 Agent 离线安装包和 `SHA256SUMS`。验证包括 Go 全量测试、竞态测试、43 项浏览器回归、107 项端到端检查，与 v0.64.0 的 Server、Agent 两个方向混用各 96 项，以及从 v0.64.0 自升级 Server 和 Agent（业务进程不中断，启动失败自动回滚），全部通过。跨平台编译不能替代在每种目标系统上的实际运行验收。
+使用 Go 1.20.14、`CGO_ENABLED=0` 构建。附件包含 Windows、Linux、macOS 的 12 个 Server/Agent 二进制、4 个 Agent 离线安装包和 `SHA256SUMS`。验证包括 Go 全量测试、竞态测试、43 项浏览器回归、108 项端到端检查，与 v0.65.0 的 Server、Agent 两个方向混用各 96 项，以及从 v0.65.0 自升级 Server 和 Agent（业务进程不中断，启动失败自动回滚），全部通过。跨平台编译不能替代在每种目标系统上的实际运行验收。

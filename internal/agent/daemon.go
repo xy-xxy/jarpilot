@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kardianos/service"
+	"jarpilot/internal/upgradebackup"
 )
 
 const AgentServiceName = "jarpilot-agent"
@@ -152,6 +153,7 @@ func (p *Program) setup() (err error) {
 
 func (p *Program) serve() {
 	log.Printf("jarpilot-agent %s 启动，数据目录 %s", Version, p.dataDir)
+	go upgradebackup.CleanOnStart()
 	p.dailyStop = make(chan struct{})
 	go p.mgr.RunDailyRestarts(p.dailyStop)
 	if p.ctlListener != nil && p.connector != nil {
