@@ -89,6 +89,9 @@ func handleAdd(c *Connector, msg *proto.Message, downloaders []fileDownloader) (
 	if err := json.Unmarshal(msg.Payload, &spec); err != nil {
 		return nil, err
 	}
+	if spec.Container != nil {
+		return nil, fmt.Errorf("容器服务请在“添加服务 → 容器”部署")
+	}
 	if err := c.mgr.Add(&spec); err != nil {
 		return nil, err
 	}
@@ -226,6 +229,14 @@ func handleLogs(c *Connector, msg *proto.Message, downloaders []fileDownloader) 
 	if p.Lines > 10000 {
 		p.Lines = 10000
 	}
+	if sup.isContainer() && p.File == "" && !p.Prev {
+		lines, err := c.containerLogs(sup, p.Lines)
+		if err != nil {
+			return nil, err
+		}
+		logfile.Decode(lines, p.Encoding)
+		return json.Marshal(map[string]any{"lines": lines})
+	}
 	base := c.paths.LogsDir()
 	file := msg.Name + ".log"
 	if p.File != "" {
@@ -235,7 +246,7 @@ func handleLogs(c *Connector, msg *proto.Message, downloaders []fileDownloader) 
 			return nil, err
 		}
 		file = p.File
-	} else if p.Prev {
+	} else if p.Prev && !sup.isContainer() {
 		file += ".1"
 	}
 	path, err := containedPath(base, file)

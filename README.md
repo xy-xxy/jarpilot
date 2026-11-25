@@ -2,7 +2,7 @@
 
 **离线局域网中的 Java 服务部署与运维平台**
 
-📌 当前版本 **0.64.0** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
+📌 当前版本 **0.65.0** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
 
 在一台机器部署控制端，每台目标机器运行一个 Agent。通过浏览器即可管理 JAR、查看日志、分发文件、接管已有 Java 进程和升级程序，无需逐台登录操作。
 
@@ -30,6 +30,7 @@
 | ☕ 服务 | 注册 JAR、批量启停、崩溃拉起、健康检查、启动顺序、每日定时重启 |
 | 🧩 已有服务 | 登记目标机器上的 JAR 文件，或按 PID 接管已经运行的 `java -jar` 进程 |
 | 📦 发布 | JAR/JDK 预检、批量分发、可选健康验收与失败回滚、历史版本、配置编辑、前端目录上传 |
+| 🐳 容器 | 在 Docker / Podman 上部署容器服务：上传镜像包或从仓库拉取、端口与挂载、换镜像失败自动恢复、历史镜像切回 |
 | 🧰 环境 | JDK 分发、多 JDK 选择、Tomcat/Nacos、缓存服务和文件服务、nginx / crest 管理 |
 | 🗄️ 数据库 | Agent 本地连接 Redis、MySQL、PostgreSQL、Oracle、SQL Server、达梦，探活及执行查询/命令 |
 | 📝 日志 | 尾部查看、刷新、筛选、编码转换、下载、按文件清空、操作审计 |
@@ -597,7 +598,7 @@ Windows 系统服务启动的 JAR，请填写实际 `java.exe` / `javaw.exe` 子
 
 ### 💻 远程终端命令
 
-超级管理员和管理员可在在线节点页点击“终端”，向目标 Agent 发送一次性命令并查看输出、退出码、耗时和超时状态。输入框按 Enter 执行命令、Shift+Enter 换行，也可点“执行命令”按钮。Windows 使用 `cmd.exe /D /C`，Linux/macOS 使用 `/bin/sh -c`；命令以 **Agent 服务进程的系统账号**运行，工作目录为 Agent 数据目录。每条命令独立执行，`cd` 不会影响下一条。执行时限可选 10、30、60、120 秒，输出最多保留 256 KiB；关闭抽屉不会取消已下发的命令。控制端操作记录只记录节点和接口，不保存命令正文或输出；0.62.14 起，当前浏览器按账号和机器保留最近 20 条已执行命令，供填入重用，不保存输出。此功能需要 Server 和目标 Agent 均升级到 0.56.0；运维、开发和只读角色无权执行。
+超级管理员和管理员可在在线节点页点击“终端”，向目标 Agent 发送命令并查看输出、退出码和耗时。输入框按 Enter 执行命令、Shift+Enter 换行，也可点“执行命令”按钮。Windows 使用 `cmd.exe /D /C`，Linux/macOS 使用 `/bin/sh -c`；命令以 **Agent 服务进程的系统账号**运行，工作目录为 Agent 数据目录。每条命令独立执行，`cd` 不会影响下一条。0.65.0 起（Server 与 Agent 均需升级）输出随命令运行实时显示，`ping`、`tail -f` 这类不会自己结束的命令可用“停止”按钮或 Ctrl+C 结束（有选中文字时 Ctrl+C 仍是复制）：Linux/macOS 先发中断信号，`ping` 会照常打印统计，2 秒内没有结束或再点一次则强制结束；Windows 直接结束整个进程树。最长运行可选 1 分钟、10 分钟、1 小时，到时自动结束。关闭抽屉或刷新页面不会停止命令，重新打开该机器的终端可继续查看和停止，只有执行它的账号能看到。Agent 停止时结束仍在运行的命令。Agent 保留最近约 1 MiB 输出供读取，页面最多显示约 512 KiB，超出时省略较早的部分；每台机器最多同时运行 16 条命令。不提供键盘输入，`vi`、`top` 这类交互程序不能用（`top -b` 可以）。程序写到管道时可能自行积攒输出：Linux 上含 `|` 的命令在有 `stdbuf`（coreutils）时多数程序按行输出；仍被积攒时用程序自己的参数，如 `grep --line-buffered`、`tcpdump -l`、`mawk -W interactive`。目标 Agent 低于 0.65.0 时仍在命令结束后一次显示，时限 10–120 秒，输出最多 256 KiB。控制端操作记录只记录节点和接口，不保存命令正文或输出；0.62.14 起，当前浏览器按账号和机器保留最近 20 条已执行命令，供填入重用，不保存输出。此功能需要 Server 和目标 Agent 均升级到 0.56.0；运维、开发和只读角色无权执行。
 
 0.62.25 起，终端、反向代理命令及 SQL 文本输出框右上角的复制图标可复制当前输出。Ctrl+F / ⌘+F 默认查找当前打开的编辑器或结果窗口，也能切换到整个 JarPilot 页面；Enter/Shift+Enter 切换结果，Escape 关闭查找框。
 
@@ -763,6 +764,27 @@ redis.io 和 GitHub 上的 `redis-x.x.x.tar.gz` 是**源码**，须编译后上�
 服务启动失败或退出的原因（如没有执行权限、程序与 CPU 不匹配、退出码或信号）会写入服务日志，需 Agent 0.64.0。“机器文件”上传的新文件没有执行权限，用它替换程序文件后需在目标机器执行 `chmod +x`。ARM64 机器若报 `<jemalloc>: Unsupported system page size`，说明程序不支持该机器的内存页大小（`getconf PAGESIZE` 查看），需换用支持 64K 页的构建。
 
 默认监听 IP 为 `127.0.0.1`；需要远程访问时可填写实际网卡 IP 或 `0.0.0.0`，同时检查防火墙和服务自身认证。密码留空时 Agent 会生成随机初始密码，并在部署成功后显示供复制；文件服务的管理员账号也可自动生成。Redis 密码保存在程序目录的 `redis.conf` 中，文件服务凭据保存在 Agent 的服务定义中；请限制 Agent 数据目录访问。持久化数据默认放在数据目录下的 `cache/服务名`（Redis）或 `storage/服务名`（MinIO/RustFS），与程序文件树分开；也可指定其它绝对路径。删除受管服务定义不会删除数据，数据备份和完整程序升级需按对应产品流程处理。RustFS 官方将 Windows 构建定位为开发调试用途，生产环境建议 Linux。[RustFS 安装说明](https://docs.rustfs.com/en/installation)。
+
+### 🐳 容器服务（Docker / Podman）
+
+需要 Server 与 Agent 均为 0.65.0，目标机器已安装并运行 Docker（或 Podman），Agent 的系统账号能使用它（通常以 root 运行；非 root 账号须加入 `docker` 组并重启 Agent）。JarPilot 不安装 Docker，也不管理 Compose 文件。**能部署容器等于能在该机器上以 Docker 的权限运行程序**，权限与“添加服务”一致，运维和开发角色默认拥有。
+
+在“添加服务 → 容器”选择镜像来源：
+
+| 来源 | 说明 |
+|---|---|
+| 上传镜像包 | `docker save` 导出的 `.tar` / `.tar.gz`，最大 2 GB。`docker export` 导出的是容器文件系统，不能用。 |
+| 机器上已有的镜像 | 从列表选择，可点选镜像声明的端口和数据目录。 |
+| 机器上的镜像包文件 | 填绝对路径，大小不限，适合超过 2 GB 的镜像。 |
+| 从镜像仓库拉取 | 如内网 Harbor。账号密码只用于这一次，不写入机器的 Docker 登录信息。使用 HTTP 或自签证书的仓库须先在该机器的 Docker 中配置。 |
+
+端口映射、目录挂载和环境变量每行一个，写法与 `docker run` 的 `-p`、`-v`、`-e` 相同；“从 docker run 命令填写”可把现成的命令拆到各项。挂载来源有三种：`./` 开头放在服务目录（`apps/服务名`，可在“修改 → 文件”上传和编辑）、`/` 开头是机器上的路径、只写名称是 Docker 数据卷。先“只部署”，上传配置文件后再启动，适合需要挂载配置文件的镜像。其它 `docker run` 选项填到“更多设置 → 其它参数”；`--name`、`--restart`、`-d`、`--rm` 由 JarPilot 管理，不能填写。
+
+容器名就是服务名，重启策略固定为 `no`，崩溃重启、开机启动、启动依赖和定时重启由 Agent 的监管设置负责。容器由 Docker 运行，**Agent 停止、重启或升级时容器继续运行**，Agent 起来后自动恢复监管；开机时 Docker 比 Agent 晚启动会持续重试，不计入失败次数。日志直接读取容器输出；Docker 默认的 json-file 日志自动限制为 3 个 20 MB，不能在页面清空，“启停记录”里是 Agent 记下的启动和退出原因。Linux 上内存与 CPU 按整个容器统计；macOS 和 Windows 的 Docker Desktop 在虚拟机里，不显示 PID 和资源占用。
+
+修改配置保存后，下次启动或重启时重建容器：先改名保留旧容器，新容器启动成功才删除，失败则恢复。**没有挂载出来的文件不会带到新容器**；镜像用 `VOLUME` 声明、又没有挂载的目录是匿名数据卷，会自动带过去。“修改 → 镜像”更换镜像时，新镜像不能正常运行、或健康检查不通过，会自动恢复原来的容器和镜像；保留最近 5 个历史镜像可以切回。镜像按 ID 固定，重新导入同名标签不会改变正在运行的版本。旧镜像占用的磁盘不会自动清理。
+
+删除服务默认只移除登记，容器停止后保留；选择“同时删除文件”可勾选容器、数据卷、镜像和服务目录，其它容器正在使用的镜像和数据卷不会删除，`/` 开头挂载的目录只列出、不删除。降级到 0.65.0 之前的 Agent 时，容器服务的定义会保留但不显示，容器照常运行，升级回来后恢复。
 
 ### 🌐 nginx / crest
 
@@ -936,7 +958,7 @@ HTTP `202` 仅表示已受理。页面按任务 ID 查询，重启期间允许�
 |---|---|
 | 正式二进制 `run` | 可写程序与数据目录；新版改由 helper 后台启动，保留数据目录和工作目录 |
 | Windows 系统服务 | 可停止/启动已注册的 `jarpilot-server` 服务并替换程序 |
-| Linux systemd | root 系统服务，需要 `systemd-run`、`systemctl`；helper 在独立 unit 中运行 |
+| Linux systemd | root 系统服务，需要 `systemd-run`、`systemctl`；helper 在独立 unit 中运行。CentOS 7、Ubuntu 16.04 等较老的 systemd 需已运行 0.65.0 或更高版本 |
 | macOS launchd | root 系统服务，需要 `launchctl`；helper 独立运行 |
 | `go run`、未支持的管理方式 | 不支持，页面显示原因 |
 
@@ -967,9 +989,13 @@ HTTP `202` 仅表示已受理。页面按任务 ID 查询，重启期间允许�
 | 环境 | 保留进程升级要求 |
 |---|---|
 | 前台正式程序 | 由独立 helper 后台启动新版，沿用原数据目录 |
-| Linux 服务 | root systemd 的实际 `jarpilot-agent.service`；确认 `KillMode=process` 生效，必要时建立专用 drop-in 并重载 |
+| Linux 服务 | root systemd 的实际 `jarpilot-agent.service`；确认 `KillMode=process` 生效，必要时建立专用 drop-in 并重载。CentOS 7、Ubuntu 16.04 等较老的 systemd 需已运行 0.65.0 或更高版本 |
 | macOS 服务 | 磁盘和已加载 launchd 配置均具备 `AbandonProcessGroup=true`；仅改文件未重载不算生效 |
 | Windows | 不受会随父进程退出影响业务的 Job Object 绑定；无法确认时拒绝 |
+
+升级后通常几秒内重新上线。Linux 上由 0.64.0 及更早版本升级时，旧程序要等 systemd 的重启间隔，约 2 分钟后上线，期间业务不受影响，不要手动重启 Agent；已运行 0.65.0 后再升级不再等待。
+
+CentOS 7、Ubuntu 16.04 等较老的系统，0.64.0 及更早版本的 Server 和 Agent 不能在线升级（报 `unrecognized option '--no-block'` 或 `Unknown assignment TimeoutStartSec=120`，旧程序照常运行）。首次升到 0.65.0 须停止服务、替换程序文件、再启动；停止 Agent 会停止其业务，请安排维护窗口。
 
 普通 `stop`、`restart` 和卸载 Agent **仍会停止业务**。新安装的系统服务带相应保护配置；旧安装首次迁移需要维护窗口，不能承诺旧版首次升级也保持 PID。
 
@@ -1099,6 +1125,11 @@ jarpilot-agent svc apply -f /opt/configs/order-api.yaml
 | POST | `/api/nodes/{node}/existing-service/inspect` | `{"pid":1234}`，检查现有 Java 进程 |
 | POST | `/api/nodes/{node}/existing-service` | `{"spec":{...},"pid":1234,"identity":"读取返回值"}`；登记文件用 PID 0 |
 | POST | `/api/nodes/{node}/services/{name}/jar`、`file` | multipart JAR / 文件上传 |
+| GET | `/api/nodes/{node}/containers` | Docker / Podman 是否可用、镜像、网络和容器名；`image` 参数查看一个镜像声明的端口和数据目录 |
+| POST | `/api/nodes/{node}/containers` | 部署容器，JSON `{"source":{"type":"local"},"fields":{"spec":{...},"start":true}}`；`type` 为 `local`、`path`、`pull`。上传镜像包用 multipart：先 `request` 字段（同上，不含 `source`），后 `file` |
+| POST | `/api/nodes/{node}/services/{name}/container` | 更换镜像，`fields` 为 `image`；回到历史镜像用 `type` `history` 和 `history_id` |
+| POST | `/api/nodes/{node}/terminal/start`、`/terminal/stop/{id}` | 执行终端命令 / 停止，JSON `command`、`timeout_seconds`（1–3600） |
+| GET | `/api/nodes/{node}/terminal/output/{id}` | 读取终端输出，`offset` 为上次返回的位置，`wait` 为最多等待秒数（0–20） |
 | POST | `/api/nodes/{node}/jar-preflight` | 用目标机器已有 JAR 与所选 JDK 做版本预检，JSON 服务定义 |
 | POST | `/api/nodes/{node}/services/{name}/files/mkdir` | 在服务文件根目录内创建单层文件夹，JSON `path`（相对路径） |
 | POST | `/api/nodes/{node}/services/{name}/files/move` | 移动普通文件到已有文件夹，JSON `path`、`destination`（空字符串为根目录） |
@@ -1199,8 +1230,8 @@ go1.20.14 mod download
 0.63.0 起依赖源码已用 `go mod vendor` 固化在仓库的 `vendor/` 目录，构建时 Go 自动使用它，离线构建机只需 Go 1.20.14 工具链，不再依赖模块缓存或 gitee/GitHub 镜像是否可用。升级依赖后需重新执行 `go1.20.14 mod vendor` 并一并提交 `vendor/`。构建及打包：
 
 ```bash
-GO=go1.20.14 VERSION=0.64.0 ./build.sh
-GO=go1.20.14 VERSION=0.64.0 ./package.sh
+GO=go1.20.14 VERSION=0.65.0 ./build.sh
+GO=go1.20.14 VERSION=0.65.0 ./package.sh
 ```
 
 `package.sh` 自身会调用 `build.sh`，通常只运行打包命令即可。`GO` 可设为工具链绝对路径。产物为：

@@ -52,7 +52,7 @@ var roleActionCatalog = []roleCapability{
 	{ID: "service.add", Label: "添加服务", Method: http.MethodPost, Path: "/api/nodes/n/services"},
 	{ID: "service.edit", Label: "修改与删除服务", Method: http.MethodPut, Path: "/api/nodes/n/services/app"},
 	{ID: "service.control", Label: "启动、停止、重启服务", Method: http.MethodPost, Path: "/api/nodes/n/services/app/start"},
-	{ID: "service.jar", Label: "更新与回滚 JAR", Method: http.MethodPost, Path: "/api/nodes/n/services/app/jar"},
+	{ID: "service.jar", Label: "更新与回滚 JAR、容器镜像", Method: http.MethodPost, Path: "/api/nodes/n/services/app/jar"},
 	{ID: "service.file", Label: "上传与编辑文件", Method: http.MethodPost, Path: "/api/nodes/n/services/app/file"},
 	{ID: "service.backup", Label: "管理备份", Method: http.MethodPost, Path: "/api/nodes/n/services/app/rollback"},
 	{ID: "service.logs", Label: "清空日志", Method: http.MethodPost, Path: "/api/nodes/n/services/app/logs/clear"},

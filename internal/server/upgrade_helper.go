@@ -79,6 +79,13 @@ func SpawnUpgradeHelper(planPath string, p *UpgradePlan) error {
 	return waitUpgradeMarker(planPath+".helper-ready", p.ID, 10*time.Second)
 }
 
+// upgradeSystemdHelperArgs uses no option but --unit: systemd 219 (CentOS 7)
+// knows neither --no-block nor any of the service properties, and a simple
+// service makes systemd-run return as soon as the helper runs.
+func upgradeSystemdHelperArgs(planPath string, p *UpgradePlan) []string {
+	return []string{"--unit=jarpilot-server-upgrade-" + p.ID, p.Helper, "_finish-upgrade", "--plan", planPath}
+}
+
 func RunUpgradeHelper(planPath string) error {
 	return runUpgradeHelperWithOps(planPath, defaultUpgradeHelperOps())
 }

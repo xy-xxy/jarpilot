@@ -12,6 +12,8 @@ func applySysProcAttr(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+func hideWindow(*exec.Cmd) {}
+
 func gracefulStop(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return

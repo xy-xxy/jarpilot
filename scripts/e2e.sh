@@ -112,6 +112,44 @@ done
 expect_contains "刷新连接后正向节点重新上线" '"name":"e2e-n2".*"online":true' curl -s "$BASE/api/nodes"
 expect_contains "管理员经反向 Agent 执行终端命令" 'jarpilot-terminal-reverse' curl -s -X POST "$BASE/api/nodes/$N1/terminal" -d '{"command":"echo jarpilot-terminal-reverse","timeout_seconds":10}'
 expect_contains "管理员经正向 Agent 执行终端命令" 'jarpilot-terminal-forward' curl -s -X POST "$BASE/api/nodes/$N2/terminal" -d '{"command":"echo jarpilot-terminal-forward","timeout_seconds":10}'
+# Mixed-version runs skip this: an older Server or Agent answers at the end.
+if [ -z "${E2E_SERVER_BIN:-}${E2E_AGENT_BIN:-}" ]; then
+  check "终端命令实时返回输出，可停止且只属于执行它的账号" python3 - "$BASE" "$N1" "$N2" <<'EOF'
+import base64,json,sys,time,urllib.error,urllib.request
+base,nodes=sys.argv[1],sys.argv[2:]
+def call(path,method='GET',body=None,user='admin',password='e2e-admin-password-123'):
+    request=urllib.request.Request(base+path,method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Basic '+base64.b64encode((user+':'+password).encode()).decode(),'Content-Type':'application/json'})
+    with urllib.request.urlopen(request,timeout=40) as response: return json.load(response)
+def refused(statuses,*args,**kwargs):
+    try: call(*args,**kwargs)
+    except urllib.error.HTTPError as error: assert error.code in statuses,(args,error.code)
+    else: raise AssertionError(('accepted',args))
+for node in nodes:
+    root='/api/nodes/'+node+'/terminal'
+    began=time.time()
+    run=call(root+'/start','POST',{'command':'echo first; sleep 1; echo second; sleep 300'})['id']
+    read=lambda offset: call(f'{root}/output/{run}?offset={offset}&wait=10')
+    one=read(0); assert one['output']=='first\n' and not one.get('done'),one
+    two=read(one['offset']); assert two['output']=='second\n' and not two.get('done'),two
+    assert time.time()-began<20,'output was held back'
+    # the developer account only sees one of the two machines
+    refused((403,404),f'{root}/output/{run}?offset=0&wait=0',user='scoped-e2e',password='scoped-password-123')
+    refused((403,404),f'{root}/stop/{run}','POST',{},user='scoped-e2e',password='scoped-password-123')
+    refused((404,),f'{root}/output/{"0"*32}?offset=0&wait=0')
+    call(f'{root}/stop/{run}','POST',{})
+    for _ in range(10):
+        end=read(two['offset'])
+        if end.get('done'): break
+    assert end.get('done') and end.get('stopped'),end
+EOF
+fi
+if [ -z "${E2E_SERVER_BIN:-}${E2E_AGENT_BIN:-}" ]; then
+  # Whether Docker is installed depends on the machine running this.
+  expect_contains "反向 Agent 报告容器环境" '"available":' curl -s "$BASE/api/nodes/$N1/containers"
+  expect_contains "正向 Agent 报告容器环境" '"available":' curl -s "$BASE/api/nodes/$N2/containers"
+  expect_contains "容器部署拒绝无效配置" 'error' curl -s -X POST "$BASE/api/nodes/$N1/containers" -d '{"source":{"type":"local"},"fields":{"spec":{"name":"c1","container":{"image":"--privileged"}}}}'
+  expect_contains "容器不能经普通接口登记" 'error' curl -s -X POST "$BASE/api/nodes/$N1/services" -d '{"name":"c1","kind":"container","container":{"image":"web:1"}}'
+fi
 expect_contains "正向与反向 Agent 支持机器环境变量" '"machine_env":true.*"machine_env":true' sh -c "curl -s $BASE/api/nodes | tr -d '\n'"
 expect_contains "反向 Agent 可离线读取系统时间与时区" '"utc_ms":.*"time_zone":' curl -s "$BASE/api/nodes/$N1/system-time"
 expect_contains "正向 Agent 可离线读取系统时间与时区" '"utc_ms":.*"time_zone":' curl -s "$BASE/api/nodes/$N2/system-time"

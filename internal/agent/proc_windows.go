@@ -17,6 +17,8 @@ func applySysProcAttr(cmd *exec.Cmd) {
 		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
 }
 
+func hideWindow(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
+
 // Windows 控制台 java 进程没有通用的优雅关闭信号，直接结束进程树
 func gracefulStop(cmd *exec.Cmd) {
 	_ = killTree(cmd)

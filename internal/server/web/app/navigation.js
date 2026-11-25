@@ -363,7 +363,6 @@ async function machineFilesUpload() {
   if (machineFilesState === state) await machineFilesLoad(target);
 }
 
-let terminalState = null;
 async function copyOutputText(button) {
   const source = button.closest('.output-panel')?.querySelector('[data-copy-source]');
   if (!source || !source.textContent) { toast('暂无可复制的输出', true); return; }
@@ -394,60 +393,8 @@ function rememberCommandHistory(kind, scope, command) {
   const entries = [command, ...readCommandHistory(kind, scope).filter(value => value !== command)].slice(0, commandHistoryLimit);
   try { localStorage.setItem(commandHistoryKey(kind, scope), JSON.stringify(entries)); } catch (_) {}
 }
-function renderTerminalHistory() {
-  const box = document.getElementById('terminalHistoryList');
-  if (!box || !terminalState) return;
-  const entries = readCommandHistory('terminal', terminalState.node);
-  box.innerHTML = entries.length ? entries.map((command, index) => `<button type="button" onclick="restoreTerminalHistory(${index})">${esc(command.replace(/\s+/g, ' ').slice(0, 180))}</button>`).join('') : '<div class="d-note">暂无记录</div>';
-}
-function restoreTerminalHistory(index) {
-  if (!terminalState) return;
-  const command = readCommandHistory('terminal', terminalState.node)[index];
-  if (command) { document.getElementById('terminalCommand').value = command; document.getElementById('terminalCommand').focus(); }
-}
 function closeNodeActionsMenu() { const menu = document.getElementById('nodeActionsMenu'); if (menu) menu.open = false; }
 document.addEventListener('click', event => { const menu = document.getElementById('nodeActionsMenu'); if (menu && !menu.contains(event.target)) menu.open = false; });
-function openTerminal() {
-  const node = nodes.find(item => item.id === selId);
-  if (!canManage() || !node || !node.online || !node.terminal_exec) return;
-  terminalState = { node: node.id, busy: false };
-  document.getElementById('terminalTitle').textContent = '远程终端命令 · ' + (node.label || node.name);
-  document.getElementById('terminalCommand').value = '';
-  document.getElementById('terminalCommand').placeholder = node.os === 'windows' ? '例如：dir D:\\Tools' : '例如：pwd && ls -la';
-  document.getElementById('terminalStatus').textContent = '';
-  document.getElementById('terminalOutput').textContent = '';
-  openDrawer('terminalDrawer');
-  renderTerminalHistory();
-  document.getElementById('terminalCommand').focus();
-}
-function handleTerminalCommandKeydown(event) {
-  if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing || event.keyCode === 229) return;
-  event.preventDefault();
-  executeTerminal();
-}
-async function executeTerminal() {
-  const state = terminalState;
-  if (!state || state.busy) return;
-  const command = document.getElementById('terminalCommand').value;
-  if (!command.trim() || new TextEncoder().encode(command).length > 4096) { toast('请输入不超过 4096 字节的命令', true); return; }
-  state.busy = true;
-  document.getElementById('terminalExecute').disabled = true;
-  document.getElementById('terminalStatus').textContent = '正在目标机器上执行…';
-  document.getElementById('terminalOutput').textContent = '';
-  try {
-    rememberCommandHistory('terminal', state.node, command);
-    renderTerminalHistory();
-    const result = await api('POST', `/api/nodes/${encodeURIComponent(state.node)}/terminal`, { command, timeout_seconds: Number(document.getElementById('terminalTimeout').value) });
-    if (terminalState !== state) return;
-    document.getElementById('terminalOutput').textContent = result.output || '（无输出）';
-    document.getElementById('terminalStatus').textContent = `${result.timed_out ? '已超时' : '执行结束'} · 退出码 ${result.exit_code} · ${result.duration_ms} ms${result.truncated ? ' · 输出已截断（256 KiB）' : ''}`;
-  } catch (e) {
-    if (terminalState === state) { document.getElementById('terminalStatus').textContent = '执行失败：' + e.message; document.getElementById('terminalOutput').textContent = e.message; }
-  } finally {
-    state.busy = false;
-    if (terminalState === state) document.getElementById('terminalExecute').disabled = false;
-  }
-}
 function browserTimeZone() { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Etc/UTC'; }
 function formatSystemLocalTime(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(String(value || ''));

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kardianos/service"
 )
@@ -124,6 +125,10 @@ func spawnAgentUpgradeHelperProcess(helper, dataDir, mode string, args []string)
 }
 
 var agentLaunchdPID = regexp.MustCompile(`(?m)^\s*pid = ([1-9][0-9]*)\s*$`)
+
+func restartAgentUpgradePlatform(ctx context.Context, helper, dataDir string, _ int, _ time.Time) error {
+	return restartAgentUpgradeService(ctx, helper, dataDir, runAgentUpgradeCommand, agentUpgradeServiceRunning)
+}
 
 func agentUpgradeServiceRunning(ctx context.Context) bool {
 	out, err := runAgentUpgradeCommand(ctx, "launchctl", "print", "system/jarpilot-agent")

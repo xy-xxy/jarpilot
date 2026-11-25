@@ -50,6 +50,7 @@ type Connector struct {
 	relayTimers   map[string]*time.Timer
 	relayTimeouts map[string]time.Duration
 	relayOrders   map[string]*relayOrder
+	terminals     terminalManager
 	rebootMu      sync.Mutex
 	rebootAt      time.Time
 	rebootTimer   *time.Timer

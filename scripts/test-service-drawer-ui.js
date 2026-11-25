@@ -60,7 +60,7 @@ const run = `<script>
   openAdd();
   await tick();
   assert([...el('serviceDrawer').querySelectorAll('button')].some(button => button.textContent.trim() === '关闭' && button.dataset.icon === '×') && [...el('serviceDrawer').querySelectorAll('button')].some(button => button.textContent.trim() === '添加并启动' && button.dataset.icon === '＋'), 'drawer action buttons were not given consistent icons');
-  assert(el('serviceDrawerTabs').querySelectorAll('.kind-group').length === 2 && [...el('serviceDrawerTabs').querySelectorAll('button b')].map(b => b.textContent).join() === 'JAR 服务,Nacos,缓存服务,文件服务,Tomcat,JAR 或进程,中间件', 'service kinds are not grouped');
+  assert(el('serviceDrawerTabs').querySelectorAll('.kind-group').length === 2 && [...el('serviceDrawerTabs').querySelectorAll('button b')].map(b => b.textContent).join() === 'JAR 服务,Nacos,缓存服务,文件服务,容器,Tomcat,JAR 或进程,中间件', 'service kinds are not grouped');
   assert(opened('add'), 'new service entry did not open drawer');
   assert(el('serviceDrawerTitle').textContent.includes('First node'), 'drawer target is not visible');
   assert(!el('main').querySelector('#addWrap, #existingWrap, #tcWrap, #nacosWrap'), 'inline creation forms remain in main');

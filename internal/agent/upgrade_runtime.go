@@ -170,6 +170,8 @@ func RunAgentUpgradeHelper(exe, dataDir string, parentPID int, mode string, pare
 	}
 	defer logFile.Close()
 	run := func() error {
+		// The old Agent exits only after it has seen the marker.
+		handedOff := time.Now()
 		if err := writeAgentUpgradeMarker(helper+".ready", parentIdentities[0]); err != nil {
 			return err
 		}
@@ -183,9 +185,9 @@ func RunAgentUpgradeHelper(exe, dataDir string, parentPID int, mode string, pare
 		if mode == "foreground" {
 			return startAgentUpgradeDetached(exe, []string{"run", "--data-dir", dataDir}, dataDir, true)
 		}
-		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		return restartAgentUpgradeService(ctx, helper, dataDir, runAgentUpgradeCommand, agentUpgradeServiceRunning)
+		return restartAgentUpgradePlatform(ctx, helper, dataDir, parentPID, handedOff)
 	}
 	err = run()
 	if err != nil {

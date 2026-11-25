@@ -50,12 +50,13 @@ function serviceStateCells(s) {
   const health = s.frontend_only || s.healthy === undefined || s.healthy === null ? serviceNone
     : s.healthy ? '<span class="tag ok" title="健康检查通过">健康</span>' : '<span class="tag FAIL" title="健康检查不通过">不健康</span>';
   const failing = !s.frontend_only && (s.state === 'failed' || s.state === 'backoff') && s.last_error;
-  const port = servicePort(s.health_target);
+  const published = s.container && !s.health_target ? (s.container.ports || []).map(value => value.replace(/\/\w+$/, '').split(':').slice(-2)[0]).join('、') : '';
+  const port = servicePort(s.health_target) || published;
   const fact = (name, label, value, title = '') => `<td class="svc-fact svc-${name}${value === serviceNone ? ' svc-blank' : ''}" data-label="${label}"${title ? ` title="${esc(title)}"` : ''}>${value}</td>`;
   return `<td class="svc-state" data-label="状态">${state}</td>`
     + (failing ? `<td class="svc-fact svc-reason" data-label="原因" colspan="2"><div class="svc-error" title="${esc(s.last_error)}">${esc(s.last_error)}</div></td>`
       : fact('health', '健康', health) + fact('pid', 'PID', s.pid ? String(s.pid) : serviceNone))
-    + fact('port', '端口', port ? esc(port) : serviceNone, port ? '健康检查 ' + s.health_target : '');
+    + fact('port', '端口', port ? esc(port) : serviceNone, s.health_target ? '健康检查 ' + s.health_target : published ? '映射到容器的端口' : '');
 }
 
 // 健康检查目标可以是端口、主机:端口或 URL；列里只显示端口，完整地址在悬停提示里。
@@ -67,6 +68,10 @@ function servicePort(target) {
 }
 
 function serviceFilesCell(s) {
+  if (s.container) {
+    const ports = (s.container.ports || []).join('、'), title = [s.container.image, ports && '端口 ' + ports].filter(Boolean).join('\n');
+    return `<div class="svc-file" title="${esc(title)}">${esc(s.container.image)}</div>${ports ? `<div class="svc-sub" title="${esc(title)}">${esc(ports)}</div>` : ''}`;
+  }
   const webs = s.web_dirs || [];
   const main = s.jar ? baseName(s.jar) : webs.length ? webs.map(baseName).join('、') : '';
   const sub = s.jar && webs.length ? '前端 ' + webs.map(baseName).join('、') : '';
@@ -211,7 +216,7 @@ async function removeSvc(name) {
     const plan = await api('GET', `/api/nodes/${encodeURIComponent(nodeId)}/services/${encodeURIComponent(name)}/remove-plan`);
     if (removeDialog !== state) return;
     state.plan = plan;
-    for (const item of plan.items || []) if (!item.blocked && !item.data && (item.id === 'program' || item.id === 'jar')) state.items.add(item.id);
+    for (const item of plan.items || []) if (!item.blocked && !item.data && ['program', 'jar', 'container'].includes(item.id)) state.items.add(item.id);
   } catch (e) { if (removeDialog === state) state.error = e.message; }
   if (removeDialog === state) { state.loading = false; renderRemoveDialog(); }
 }
@@ -237,7 +242,7 @@ function renderRemoveDialog() {
   const choice = !node.remove_files
     ? '<div class="d-note">当前 Agent 版本只能移除服务登记，文件会保留。升级 Agent 到 0.64.0 后可选择同时删除文件。</div>'
     : `<div class="choice-list">
-        <label class="choice"><input type="radio" name="removeMode" value="keep" ${state.mode === 'keep' ? 'checked' : ''} onchange="setRemoveMode('keep')"><span><b>只移除服务，保留文件</b><small>从 JarPilot 移除这个服务，程序、数据、备份和日志都留在机器上。</small></span></label>
+        <label class="choice"><input type="radio" name="removeMode" value="keep" ${state.mode === 'keep' ? 'checked' : ''} onchange="setRemoveMode('keep')"><span><b>只移除服务，保留文件</b><small>${state.service.container ? '从 JarPilot 移除这个服务，容器停止后保留，镜像、数据和日志都留在机器上。' : '从 JarPilot 移除这个服务，程序、数据、备份和日志都留在机器上。'}</small></span></label>
         <label class="choice"><input type="radio" name="removeMode" value="files" ${state.mode === 'files' ? 'checked' : ''} ${removable.length ? '' : 'disabled'} onchange="setRemoveMode('files')"><span><b>同时删除文件</b><small>${state.loading ? '正在读取这个服务的文件…' : state.error ? '读取文件失败：' + esc(state.error) : removable.length ? '勾选要一起删除的内容，删除后无法恢复。' : '没有可以由 JarPilot 删除的文件。'}</small></span></label>
       </div>`;
   const list = state.mode !== 'files' ? '' : `<div class="remove-items">${removable.map(item => `<label class="remove-item${item.data ? ' remove-data' : ''}"><input type="checkbox" value="${esc(item.id)}" ${state.items.has(item.id) ? 'checked' : ''} onchange="toggleRemoveItem(this)"><span><b>${esc(item.label)}</b><small>${esc(item.path)}</small><small>${removeItemSize(item)}</small></span></label>`).join('')}

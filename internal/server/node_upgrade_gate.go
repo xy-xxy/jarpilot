@@ -98,7 +98,7 @@ func readOnlyControlAction(action string) bool {
 	switch action {
 	case proto.ActionPing, proto.ActionList, proto.ActionGet, proto.ActionSysInfo, proto.ActionLogs,
 		proto.ActionAgentLog, proto.ActionJdkList, proto.ActionDBList, proto.ActionDBPing,
-		proto.ActionMachineRebootStatus, proto.ActionMachineEnvGet, proto.ActionSystemTimeGet:
+		proto.ActionMachineRebootStatus, proto.ActionMachineEnvGet, proto.ActionSystemTimeGet, proto.ActionContainerInfo:
 		return true
 	}
 	return false
@@ -114,6 +114,9 @@ func trackedNodeMutation(action string) bool {
 	}
 	switch action {
 	case proto.ActionRelayOpen, proto.ActionRelayRead, proto.ActionRelayWrite, proto.ActionRelayClose:
+		return false
+	case proto.ActionTerminalRead, proto.ActionTerminalStop:
+		// Likewise a long poll, for as long as somebody watches a command.
 		return false
 	}
 	return true

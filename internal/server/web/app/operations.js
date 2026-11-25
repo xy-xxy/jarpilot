@@ -85,7 +85,8 @@ function auditLabel(e) {
   const passwordReset = p.match(/^\/api\/users\/([^/]+)\/reset$/);
   if (passwordReset) return `重置账号密码 ${decodeURIComponent(passwordReset[1])}`;
   const R = [
-    [/^\/api\/nodes\/([^/]+)\/terminal$/, () => '执行终端命令'],
+    [/^\/api\/nodes\/([^/]+)\/terminal(\/start)?$/, () => '执行终端命令'],
+    [/^\/api\/nodes\/([^/]+)\/terminal\/stop\/[^/]+$/, () => '停止终端命令'],
     [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/start$/, x => `启动服务 ${x[2]}`],
     [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/stop$/, x => `停止服务 ${x[2]}`],
     [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/restart$/, x => `重启服务 ${x[2]}`],
@@ -105,6 +106,8 @@ function auditLabel(e) {
     [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/webdir\/rollback$/, x => `回滚前端目录（${x[2]}）`],
     [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)$/, x => m === 'DELETE' ? `删除服务 ${x[2]}` : `修改服务配置 ${x[2]}`],
     [/^\/api\/nodes\/([^/]+)\/services$/, () => '添加服务'],
+    [/^\/api\/nodes\/([^/]+)\/containers$/, () => '部署容器'],
+    [/^\/api\/nodes\/([^/]+)\/services\/([^/]+)\/container$/, x => `更新容器镜像 → ${x[2]}`],
     [/^\/api\/nodes\/([^/]+)\/nginx$/, () => '反向代理设置'],
     [/^\/api\/nodes\/([^/]+)\/nginx\/exec$/, () => '反代 检测/重载'],
     [/^\/api\/nodes\/([^/]+)\/nginx\/write$/, () => '反代 编辑配置'],

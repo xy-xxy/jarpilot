@@ -51,7 +51,7 @@ async function api(method, path, body) {
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (e) {}
-  if (!r.ok) throw new Error((data && data.error) || ('HTTP ' + r.status));
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || ('HTTP ' + r.status)), { status: r.status });
   return data;
 }
 
@@ -1333,7 +1333,7 @@ function closeServiceDrawer() {
     if (draft.mode === 'process') { draft.message = '重新打开后请读取 PID，确认当前进程。'; draft.messageError = false; }
   }
   document.getElementById('serviceDrawer').classList.remove('open');
-  for (const id of ['nacos_admin_password','nacos_token','nacos_identity_key','nacos_identity_value','nacos_db_password']) {
+  for (const id of ['nacos_admin_password','nacos_token','nacos_identity_key','nacos_identity_value','nacos_db_password','ct_password']) {
     const input = document.getElementById(id); if (input) input.value = '';
   }
   document.getElementById('nacosWrap').innerHTML = '';
@@ -1345,7 +1345,7 @@ function closeServiceDrawer() {
 function syncServiceDrawerNode() {
   if (serviceDrawerNode === null || serviceDrawerNode === selId) return;
   closeServiceDrawer();
-  ['addWrap', 'tcWrap', 'nacosWrap', 'cacheWrap', 'storageWrap', 'existingWrap'].forEach(id => { document.getElementById(id).innerHTML = ''; });
+  ['addWrap', 'tcWrap', 'nacosWrap', 'cacheWrap', 'storageWrap', 'containerWrap', 'existingWrap'].forEach(id => { document.getElementById(id).innerHTML = ''; });
   serviceDrawerNode = null;
   serviceDrawerMode = null;
 }
@@ -1356,15 +1356,15 @@ function openServiceDrawer(mode) {
   syncServiceDrawerNode();
   if (serviceDrawerMode === 'existing' && mode !== 'existing') closeServiceDrawer();
   if (serviceDrawerNode !== id) {
-    ['addWrap', 'tcWrap', 'nacosWrap', 'cacheWrap', 'storageWrap', 'existingWrap'].forEach(wrapId => { document.getElementById(wrapId).innerHTML = ''; });
+    ['addWrap', 'tcWrap', 'nacosWrap', 'cacheWrap', 'storageWrap', 'containerWrap', 'existingWrap'].forEach(wrapId => { document.getElementById(wrapId).innerHTML = ''; });
   }
   serviceDrawerNode = id;
   serviceDrawerMode = mode;
   showAdd = mode === 'add';
   showTomcat = mode === 'tomcat';
-  const node = nodes.find(n => n.id === id), labels = { add: '添加服务', existing: '添加服务', tomcat: '添加 Tomcat', nacos: '部署 Nacos', cache: '缓存服务', storage: '文件服务' };
+  const node = nodes.find(n => n.id === id), labels = { add: '添加服务', existing: '添加服务', tomcat: '添加 Tomcat', nacos: '部署 Nacos', cache: '缓存服务', storage: '文件服务', container: '部署容器' };
   document.getElementById('serviceDrawerTitle').textContent = labels[mode] + ' · ' + (node.label || node.name || id);
-  for (const [key, wrapId, tabId] of [['add', 'addWrap', 'serviceTabAdd'], ['existing', 'existingWrap', 'serviceTabExisting'], ['tomcat', 'tcWrap', 'serviceTabTomcat'], ['nacos', 'nacosWrap', 'serviceTabNacos'], ['cache', 'cacheWrap', 'serviceTabCache'], ['storage', 'storageWrap', 'serviceTabStorage']]) {
+  for (const [key, wrapId, tabId] of [['add', 'addWrap', 'serviceTabAdd'], ['existing', 'existingWrap', 'serviceTabExisting'], ['tomcat', 'tcWrap', 'serviceTabTomcat'], ['nacos', 'nacosWrap', 'serviceTabNacos'], ['cache', 'cacheWrap', 'serviceTabCache'], ['storage', 'storageWrap', 'serviceTabStorage'], ['container', 'containerWrap', 'serviceTabContainer']]) {
     document.getElementById(wrapId).hidden = key !== mode;
     const tab = document.getElementById(tabId);
     tab.classList.toggle('primary', key === mode);
@@ -1378,6 +1378,8 @@ function openServiceDrawer(mode) {
   document.getElementById('serviceTabMiddleware').setAttribute('aria-pressed', String(mode === 'existing' && !!existingDrafts.get(id)?.middlewareOnly));
   document.getElementById('serviceTabNacos').disabled = !node.nacos_install;
   document.getElementById('serviceTabNacos').title = node.nacos_install ? '' : '目标 Agent 需升级后才能部署 Nacos';
+  document.getElementById('serviceTabContainer').disabled = !node.containers;
+  document.getElementById('serviceTabContainer').title = node.containers ? '' : '目标 Agent 需升级到 0.65.0 后才能部署容器';
   for (const id of ['serviceTabCache', 'serviceTabStorage']) {
     document.getElementById(id).disabled = !node.binary_service_install;
     document.getElementById(id).title = node.binary_service_install ? '' : '目标 Agent 需升级后才能部署缓存/文件服务';

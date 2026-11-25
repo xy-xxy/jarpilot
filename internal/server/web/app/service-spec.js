@@ -6,6 +6,7 @@ async function editSpec() {
     editingSpec = true;
     const s = specCache;
     if (s.kind === 'redis') { editRedisSpec(s); return; }
+    if (s.kind === 'container') { editContainerSpec(s); return; }
     const nacos = s.kind === 'nacos';
     const middleware = ['nacos', 'minio', 'rustfs'].includes(s.kind);
     document.getElementById('updBody').innerHTML = `
@@ -30,6 +31,7 @@ async function editSpec() {
 
 async function saveSpec(restart) {
   if (specCache.kind === 'redis') return saveRedisSpec(!!restart);
+  if (specCache.kind === 'container') return saveContainerSpec(!!restart);
   const s = JSON.parse(JSON.stringify(specCache));
   s.label = v('e_label') || undefined;
   const middleware = ['nacos', 'minio', 'rustfs'].includes(s.kind);

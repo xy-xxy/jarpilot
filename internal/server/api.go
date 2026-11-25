@@ -71,6 +71,7 @@ type apiServer struct {
 	events      *eventStore
 	metrics     *metricsStore
 	releases    *releaseStore
+	terminals   terminalOwners
 	tlsExpires  time.Time // zero when this server does not terminate TLS itself
 }
 
@@ -1531,6 +1532,9 @@ func (a *apiServer) handleNacosDatabase(w http.ResponseWriter, r *http.Request, 
 
 // uploadFieldLimit bounds one form field sent along with an upload.
 func uploadFieldLimit(name string) int {
+	if name == "request" {
+		return maxContainerSpec // a container definition as JSON
+	}
 	if name == "license" {
 		return 64 << 10 // base64 of a license file of at most 32 KiB
 	}

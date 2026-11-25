@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kardianos/service"
 )
@@ -26,7 +27,7 @@ func prepareAgentPreservePlatform(mode string) error {
 			return fmt.Errorf("保留业务进程的 Agent 升级缺少 %s", name)
 		}
 	}
-	out, err := runAgentUpgradeCommand(context.Background(), "systemctl", "show", "jarpilot-agent.service", "--property=MainPID")
+	out, err := runAgentUpgradeCommand(context.Background(), "systemctl", "show", agentSystemdUnit, "--property=MainPID")
 	if err != nil || strings.TrimPrefix(strings.TrimSpace(string(out)), "MainPID=") != strconv.Itoa(os.Getpid()) {
 		return fmt.Errorf("当前进程不是 jarpilot-agent.service 的 MainPID，拒绝修改其他服务或承诺保留业务")
 	}
@@ -45,12 +46,10 @@ func spawnAgentUpgradeHelperProcess(helper, dataDir, mode string, args []string)
 	if err != nil {
 		return err
 	}
-	cmdArgs := []string{"--unit=" + id, "--property=Type=oneshot", "--property=TimeoutStartSec=120", "--no-block", helper}
-	_, err = runAgentUpgradeCommand(context.Background(), "systemd-run", append(cmdArgs, args...)...)
+	_, err = runAgentUpgradeCommand(context.Background(), "systemd-run", agentSystemdHelperArgs(id, helper, args)...)
 	return err
 }
 
-func agentUpgradeServiceRunning(ctx context.Context) bool {
-	_, err := runAgentUpgradeCommand(ctx, "systemctl", "is-active", "--quiet", "jarpilot-agent.service")
-	return err == nil
+func restartAgentUpgradePlatform(ctx context.Context, helper, dataDir string, oldPID int, handedOff time.Time) error {
+	return restartAgentSystemd(ctx, helper, dataDir, oldPID, handedOff, runAgentUpgradeCommand, 200*time.Millisecond)
 }

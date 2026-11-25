@@ -85,6 +85,41 @@ func handleTerminalExec(c *Connector, msg *proto.Message, downloaders []fileDown
 	return json.Marshal(result)
 }
 
+func handleTerminalStart(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	var p proto.TerminalExecPayload
+	if err := json.Unmarshal(msg.Payload, &p); err != nil {
+		return nil, err
+	}
+	result, err := c.terminals.start(c.paths.Base, p)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(result)
+}
+
+func handleTerminalRead(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	var p proto.TerminalReadPayload
+	if err := json.Unmarshal(msg.Payload, &p); err != nil {
+		return nil, err
+	}
+	result, err := c.terminals.read(p)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(result)
+}
+
+func handleTerminalStop(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	var p proto.TerminalStopPayload
+	if err := json.Unmarshal(msg.Payload, &p); err != nil {
+		return nil, err
+	}
+	if err := c.terminals.stop(p.ID); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]string{"result": "ok"})
+}
+
 func handleDiskList(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
 	tool, reason := c.diskTool()
 	if tool == nil {

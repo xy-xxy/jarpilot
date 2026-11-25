@@ -172,6 +172,7 @@ async function loadUpdData() {
   if (!node) return;
   const ticket = ++updLoadTicket, base = '/api/nodes/' + encodeURIComponent(nodeId) + '/services/' + encodeURIComponent(service);
   if ((node.services || []).some(s => s.name === service && s.kind === 'redis')) return loadRedisUpdData(nodeId, service, base, ticket);
+  if ((node.services || []).some(s => s.name === service && s.kind === 'container')) return loadContainerUpdData(nodeId, service, base, ticket);
   const entries = webEntries();
   if (updWebIdx < 0 || updWebIdx >= entries.length) updWebIdx = 0;
   const index = updWebIdx, target = currentWebTarget();
@@ -582,6 +583,7 @@ function renderUpd() {
   const selectedNode = nodes.find(x => x.id === selId) || {};
   const svc = (selectedNode.services || []).find(s => s.name === updSvc) || {};
   if (svc.kind === 'redis') { updateUpdHead(); renderRedisUpd(svc, selectedNode); return; }
+  if (svc.kind === 'container') { updateUpdHead(); renderContainerUpd(svc, selectedNode); return; }
   const bakRows = updBaks.map(b => `<tr>
       <td>${esc(b.mod_time)}</td><td>${fmtSize(b.size)}</td><td>${backupNoteCell(b)}</td>
       <td><button onclick="doRollback(${jsArg(b.file)})">回滚</button> ${backupMore('jar', b)}</td>
@@ -645,11 +647,12 @@ function serviceStripHtml(svc) {
 
 function updTabList(svc) {
   const list = [];
-  if (svc.kind === 'nacos' || ['minio', 'rustfs', 'redis'].includes(svc.kind)) list.push(['overview', '概览']);
+  if (svc.kind === 'nacos' || ['minio', 'rustfs', 'redis', 'container'].includes(svc.kind)) list.push(['overview', '概览']);
+  if (svc.kind === 'container') list.push(['image', '镜像']);
   if (serviceDeploysJar(svc)) list.push(['deploy', '更新发布']);
   const web = ['web', svc.kind === 'tomcat' ? '前端与 WAR' : '前端'];
   if (svc.frontend_only || svc.kind === 'tomcat') list.push(web);
-  if (!svc.frontend_only) list.push(['files', ['nacos', 'minio', 'rustfs', 'redis', 'tomcat'].includes(svc.kind) ? '文件' : '配置文件']);
+  if (!svc.frontend_only) list.push(['files', ['nacos', 'minio', 'rustfs', 'redis', 'tomcat', 'container'].includes(svc.kind) ? '文件' : '配置文件']);
   if (serviceDeploysJar(svc) || ['minio', 'rustfs'].includes(svc.kind) && (svc.web_dirs || []).length) list.push(web);
   if (!['redis', 'nacos', 'minio', 'rustfs'].includes(svc.kind) && ngRowData && !ngRowData.error && (ngRowData.configured || ngRowData.conf_ok)) list.push(['proxy', '反向代理']);
   return list;
@@ -666,6 +669,7 @@ function setUpdTab(key) {
   updTab = key;
   document.querySelectorAll('#updBody [data-upd-tab]').forEach(tab => tab.setAttribute('aria-selected', String(tab.dataset.updTab === key)));
   document.querySelectorAll('#updBody [data-upd-panel]').forEach(panel => { panel.hidden = panel.dataset.updPanel !== key; });
+  if (key === 'image') loadContainerImages();
 }
 
 function binaryOverviewHtml(svc) {

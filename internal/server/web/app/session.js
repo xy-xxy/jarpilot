@@ -63,13 +63,13 @@ function roleControlAction(button) {
     [/rebootMachine|cancelMachineReboot/, 'machine.reboot'],
     [/openMachineEnv|saveMachineEnv/, 'machine.env'],
     [/openSystemTime|submitSystemTime/, 'machine.time'],
-    [/openTerminal|executeTerminal/, 'machine.terminal'],
+    [/openTerminal|executeTerminal|stopTerminal/, 'machine.terminal'],
     [/openMachineFiles|machineFiles/, 'machine.files'],
     [/openMachineWeb|machineWeb/, 'machine.web'],
     [/pickAgentUp|pickBatchUp|upgradeBackupAgent|upgradeDBAgent|upgradeNgTreeAgent|upgradeServiceFileAgent|upgradeWebAgent/, 'agent.upgrade'],
-    [/addSvc|addTomcat|addNacos|addBinaryService|saveExistingService|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleExistingService/, 'service.add'],
+    [/addSvc|addTomcat|addNacos|addBinaryService|saveExistingService|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleContainer|addContainer|importDockerRun|toggleExistingService/, 'service.add'],
     [/batchAct|act\(['"](?:start|stop|restart)|restartFromDrawer/, 'service.control'],
-    [/deployJar|pickUpdateJar|doRollback/, 'service.jar'],
+    [/deployJar|pickUpdateJar|doRollback|updateContainerImage|rollbackContainerImage/, 'service.jar'],
     [/editSpec|saveSpec|removeSvc|submitRemoveSvc|switchNacosMode|openNacosManager|nacosSaveNamespace|nacosEdit|nacosDelete|nacosPublishConfig|nacosInitializeAdmin/, 'service.edit'],
     [/openNacosDatabase|saveNacosDatabase|testNacosDatabase|initNacosDatabase|uploadNacosJars/, 'service.file'],
     [/testNacosDeployDatabase/, 'service.add'],
@@ -89,7 +89,7 @@ function roleControlAction(button) {
 function roleControlMenu(button) {
   const action = button.getAttribute('onclick') || '';
   for (const [pattern, menu] of [
-    [/openUpdate|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleExistingService/, 'services'],
+    [/openUpdate|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleContainer|toggleExistingService/, 'services'],
     [/openDB|dbOpen|loadDBs|dbSelectTab|dbSearchSQL|dbScanRedis/, 'database'],
     [/openNginx|ngOpen|ngRefreshFiles|ngRender|ngDiscoverRunning/, 'proxy'],
     [/openJdk|loadJdks/, 'jdk'],

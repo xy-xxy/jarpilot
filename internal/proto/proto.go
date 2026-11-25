@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"jarpilot/internal/spec"
 )
 
 const BackupNoteMaxRunes = 500
@@ -110,7 +112,13 @@ const (
 	ActionMachineEnvSet        = "machine_env_set"
 	ActionSystemTimeGet        = "system_time_get"
 	ActionSystemTimeSet        = "system_time_set"
+	ActionContainerInfo        = "container_info"
+	ActionContainerDeploy      = "container_deploy"
+	ActionContainerUpdate      = "container_update"
 	ActionTerminalExec         = "terminal_exec"
+	ActionTerminalStart        = "terminal_start"
+	ActionTerminalRead         = "terminal_read"
+	ActionTerminalStop         = "terminal_stop"
 	ActionMachineFiles         = "machine_files"
 	ActionMachineFileChunk     = "machine_file_chunk"
 	ActionMachinePutFile       = "machine_put_file"
@@ -178,6 +186,51 @@ type TerminalExecResult struct {
 	TimedOut   bool   `json:"timed_out,omitempty"`
 	Truncated  bool   `json:"truncated,omitempty"`
 	DurationMS int64  `json:"duration_ms"`
+}
+
+type TerminalStartResult struct {
+	ID string `json:"id"`
+}
+
+// TerminalReadPayload asks for output from Offset on, waiting up to WaitMS.
+type TerminalReadPayload struct {
+	ID     string `json:"id"`
+	Offset int64  `json:"offset"`
+	WaitMS int    `json:"wait_ms,omitempty"`
+}
+
+// TerminalReadResult: the fields after Offset are final once Done is set.
+// Skipped reports that older output was dropped before it was read.
+type TerminalReadResult struct {
+	Output     string `json:"output"`
+	Offset     int64  `json:"offset"`
+	Skipped    bool   `json:"skipped,omitempty"`
+	Done       bool   `json:"done,omitempty"`
+	ExitCode   int    `json:"exit_code"`
+	TimedOut   bool   `json:"timed_out,omitempty"`
+	Stopped    bool   `json:"stopped,omitempty"`
+	Lost       bool   `json:"lost,omitempty"` // the Agent does not know the command (any more)
+	DurationMS int64  `json:"duration_ms"`
+}
+
+type TerminalStopPayload struct {
+	ID string `json:"id"`
+}
+
+// NormalizeTerminalStart checks a command whose output is read while it runs;
+// it may take much longer than one that answers once at the end.
+func NormalizeTerminalStart(p TerminalExecPayload) (TerminalExecPayload, error) {
+	timeout := p.TimeoutSeconds
+	if timeout == 0 {
+		timeout = 600
+	}
+	if timeout < 1 || timeout > 3600 {
+		return TerminalExecPayload{}, fmt.Errorf("命令最长运行须在 1–3600 秒之间")
+	}
+	p.TimeoutSeconds = 1
+	p, err := NormalizeTerminalExec(p)
+	p.TimeoutSeconds = timeout
+	return p, err
 }
 
 func NormalizeTerminalExec(p TerminalExecPayload) (TerminalExecPayload, error) {
@@ -308,6 +361,8 @@ type NodeInfo struct {
 	MachineEnv           bool     `json:"machine_env,omitempty"`
 	SystemTime           bool     `json:"system_time,omitempty"`
 	TerminalExec         bool     `json:"terminal_exec,omitempty"`
+	TerminalStream       bool     `json:"terminal_stream,omitempty"`
+	Containers           bool     `json:"containers,omitempty"`
 	MachineFiles         bool     `json:"machine_files,omitempty"`
 	MachineFileAdvanced  bool     `json:"machine_file_advanced,omitempty"`
 	MachineWebProxy      bool     `json:"machine_web_proxy,omitempty"`
@@ -715,6 +770,74 @@ type BinaryServiceInstallPayload struct {
 	Start           bool   `json:"start"`
 	DownloadBaseURL string `json:"download_base_url,omitempty"`
 	TransferID      string `json:"transfer_id,omitempty"`
+}
+
+// ContainerSource says where the image of a container service comes from.
+type ContainerSource struct {
+	// Type: upload (an archive sent along), path (an archive on the machine),
+	// local (an image already there) or pull (from a registry).
+	Type            string `json:"type"`
+	FileID          string `json:"file_id,omitempty"`
+	SHA256          string `json:"sha256,omitempty"`
+	Size            int64  `json:"size,omitempty"`
+	DownloadBaseURL string `json:"download_base_url,omitempty"`
+	TransferID      string `json:"transfer_id,omitempty"`
+	Path            string `json:"path,omitempty"`
+	// Username and Password sign in to the registry once; they are not kept.
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+}
+
+type ContainerDeployPayload struct {
+	ContainerSource
+	Spec    spec.ServiceSpec `json:"spec"`
+	Start   bool             `json:"start"`
+	Replace bool             `json:"replace,omitempty"` // a container left by a removed service
+}
+
+// ContainerUpdatePayload changes the image: a new one, or with HistoryID one
+// that ran before.
+type ContainerUpdatePayload struct {
+	ContainerSource
+	Image     string `json:"image,omitempty"`
+	HistoryID string `json:"history_id,omitempty"`
+}
+
+type ContainerInfoPayload struct {
+	Image string `json:"image,omitempty"` // describe this one
+}
+
+type ContainerInfo struct {
+	Available  bool                  `json:"available"`
+	Reason     string                `json:"reason,omitempty"`
+	Runtime    string                `json:"runtime,omitempty"`
+	Version    string                `json:"version,omitempty"`
+	OS         string                `json:"os,omitempty"`
+	Arch       string                `json:"arch,omitempty"`
+	Images     []ContainerImageInfo  `json:"images"`
+	Networks   []string              `json:"networks"`
+	Containers []ContainerSummary    `json:"containers"`
+	Detail     *ContainerImageDetail `json:"detail,omitempty"`
+}
+
+type ContainerImageInfo struct {
+	Image   string `json:"image,omitempty"`
+	ImageID string `json:"image_id"`
+	Size    string `json:"size,omitempty"`
+}
+
+type ContainerImageDetail struct {
+	Image   string   `json:"image"`
+	ImageID string   `json:"image_id"`
+	Size    int64    `json:"size,omitempty"`
+	Arch    string   `json:"arch,omitempty"`
+	Ports   []string `json:"ports"`
+	Volumes []string `json:"volumes"`
+}
+
+type ContainerSummary struct {
+	Name   string `json:"name"`
+	Orphan bool   `json:"orphan,omitempty"` // left when its service was removed
 }
 
 type JdkNamePayload struct {

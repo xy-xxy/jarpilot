@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -42,6 +43,10 @@ func configureAgentUpgradeDetached(cmd *exec.Cmd) {
 
 func spawnAgentUpgradeHelperProcess(helper, dataDir, mode string, args []string) error {
 	return startAgentUpgradeDetached(helper, args, dataDir, false)
+}
+
+func restartAgentUpgradePlatform(ctx context.Context, helper, dataDir string, _ int, _ time.Time) error {
+	return restartAgentUpgradeService(ctx, helper, dataDir, runAgentUpgradeCommand, agentUpgradeServiceRunning)
 }
 
 func agentUpgradeServiceRunning(ctx context.Context) bool {

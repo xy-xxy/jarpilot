@@ -54,6 +54,9 @@ func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders
 		return nil, err
 	}
 	spec := sup.Spec()
+	if spec.Container != nil {
+		return nil, fmt.Errorf("容器服务请在“镜像”里更新")
+	}
 	if spec.Kind == "nacos" || spec.Kind == "redis" || spec.Kind == "minio" || spec.Kind == "rustfs" {
 		return nil, fmt.Errorf("%s 不是普通 JAR 服务，不能使用 JAR 更新", spec.Kind)
 	}

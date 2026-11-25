@@ -121,6 +121,15 @@ func TestUpgradeHelperSuccessfulReplacement(t *testing.T) {
 	}
 }
 
+// systemd 219 (CentOS 7) rejects every other option the helper could be given.
+func TestUpgradeHelperSystemdArguments(t *testing.T) {
+	got := upgradeSystemdHelperArgs("/data & config/server-upgrade.json", &UpgradePlan{ID: "abc", Helper: "/opt/jar pilot/helper"})
+	want := "--unit=jarpilot-server-upgrade-abc|/opt/jar pilot/helper|_finish-upgrade|--plan|/data & config/server-upgrade.json"
+	if strings.Join(got, "|") != want {
+		t.Fatalf("systemd-run arguments = %q", got)
+	}
+}
+
 func TestUpgradeHelperWaitsForCommitAndParentExit(t *testing.T) {
 	for _, failure := range []string{"commit", "parent", "service-stop"} {
 		t.Run(failure, func(t *testing.T) {

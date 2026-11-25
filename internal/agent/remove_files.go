@@ -56,6 +56,9 @@ func (c *Connector) RemovePlan(name string) (*proto.RemovePlan, error) {
 		add("program", label, appDir, c.treeBlocked(name, appDir))
 		plan.Items[len(plan.Items)-1].Data = data != ""
 	}
+	if spec.Container != nil {
+		plan.Items = append(plan.Items, c.containerRemoveItems(spec)...)
+	}
 	switch {
 	case spec.Kind == "nacos" || spec.Kind == "tomcat":
 		if !usesAppDir && spec.WorkDir != "" {
@@ -99,6 +102,9 @@ func (c *Connector) RemovePlan(name string) (*proto.RemovePlan, error) {
 	for i := range plan.Items {
 		item := &plan.Items[i]
 		fmt.Fprintf(hash, "%q%q%q\n", item.ID, item.Path, item.Blocked)
+		if containerRemoveItem(item.ID) {
+			continue
+		}
 		if item.ID == "logs" {
 			for _, path := range []string{item.Path, item.Path + ".1"} {
 				if info, err := os.Lstat(path); err == nil {
@@ -119,6 +125,14 @@ func (c *Connector) RemovePlan(name string) (*proto.RemovePlan, error) {
 // plan were selected, their files. The process is stopped first; if that fails
 // nothing is deleted.
 func (c *Connector) RemoveService(name string, p proto.RemovePayload) (map[string]any, error) {
+	sup, err := c.mgr.Get(name)
+	if err != nil {
+		return nil, err
+	}
+	sp := sup.Spec()
+	if sp.Container != nil {
+		sup.adoptContainer() // so that one running unsupervised is stopped as well
+	}
 	if len(p.Items) == 0 {
 		if err := c.mgr.Remove(name); err != nil {
 			return nil, err
@@ -146,7 +160,11 @@ func (c *Connector) RemoveService(name string, p proto.RemovePayload) (map[strin
 			return nil, fmt.Errorf("%s 不能删除：%s", item.Path, item.Blocked)
 		}
 		delete(byID, id)
-		selected = append(selected, item)
+		if item.ID == "container" { // before the volumes and images it uses
+			selected = append([]proto.RemoveItem{item}, selected...)
+		} else {
+			selected = append(selected, item)
+		}
 	}
 	if err := c.mgr.Remove(name); err != nil {
 		return nil, err
@@ -154,7 +172,9 @@ func (c *Connector) RemoveService(name string, p proto.RemovePayload) (map[strin
 	removed, failed := []string{}, []map[string]string{}
 	for _, item := range selected {
 		var err error
-		if item.ID == "logs" {
+		if sp.Container != nil && containerRemoveItem(item.ID) {
+			err = c.removeContainerItem(sp, item.ID)
+		} else if item.ID == "logs" {
 			for _, path := range []string{item.Path, item.Path + ".1"} {
 				if e := retryWindows(func() error { return removeFile(path) }); e != nil {
 					err = e
@@ -263,6 +283,13 @@ func programData(spec *ServiceSpec, appDir string) string {
 	}
 	if dir := serviceDataDir(spec); dir != "" && pathInside(appDir, dir) && exists(dir) {
 		return "持久化数据"
+	}
+	if spec.Container != nil {
+		for _, value := range spec.Container.Mounts {
+			if strings.HasPrefix(value, "./") {
+				return "挂载到容器的文件和数据"
+			}
+		}
 	}
 	return ""
 }

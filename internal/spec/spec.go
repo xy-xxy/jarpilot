@@ -58,6 +58,8 @@ type ServiceSpec struct {
 	DailyRestart string        `yaml:"daily_restart,omitempty" json:"daily_restart,omitempty"`
 	Restart      RestartPolicy `yaml:"restart" json:"restart"`
 	HealthCheck  *HealthCheck  `yaml:"health_check,omitempty" json:"health_check,omitempty"`
+	// Container is set for, and only for, kind "container".
+	Container *Container `yaml:"container,omitempty" json:"container,omitempty"`
 	// DeployTimeoutSeconds limits post-update verification; 0 uses the default.
 	DeployTimeoutSeconds int `yaml:"deploy_timeout_seconds,omitempty" json:"deploy_timeout_seconds,omitempty"`
 }
@@ -68,7 +70,7 @@ var NameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 var dailyRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 
 func (s *ServiceSpec) Validate() error {
-	if s.Kind != "" && s.Kind != "nacos" && s.Kind != "tomcat" && s.Kind != "redis" && s.Kind != "minio" && s.Kind != "rustfs" {
+	if s.Kind != "" && s.Kind != "nacos" && s.Kind != "tomcat" && s.Kind != "redis" && s.Kind != "minio" && s.Kind != "rustfs" && s.Kind != KindContainer {
 		return fmt.Errorf("未知服务类型 %q", s.Kind)
 	}
 	if s.NacosMajor != 0 && (s.Kind != "nacos" || s.NacosMajor != 2 && s.NacosMajor != 3) {
@@ -93,6 +95,9 @@ func (s *ServiceSpec) Validate() error {
 		}
 		seenDependencies[dependency] = true
 	}
+	if err := s.validateContainer(); err != nil {
+		return err
+	}
 	if s.FrontendOnly {
 		if s.JarPath != "" || len(s.Exec) != 0 || len(s.WebDirs) == 0 || s.AutoStart || s.Restart.Enabled {
 			return fmt.Errorf("纯前端站点只允许配置前端目录，不得配置启动程序或自动启动")
@@ -102,7 +107,7 @@ func (s *ServiceSpec) Validate() error {
 				return fmt.Errorf("前端目录必须是非文件系统根目录的绝对路径: %s", dir)
 			}
 		}
-	} else if s.JarPath == "" && len(s.Exec) == 0 {
+	} else if s.JarPath == "" && len(s.Exec) == 0 && s.Container == nil {
 		return fmt.Errorf("必须指定 jar 路径")
 	}
 	if s.JarPath != "" && !filepath.IsAbs(s.JarPath) {

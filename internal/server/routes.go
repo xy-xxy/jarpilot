@@ -90,6 +90,9 @@ func serviceRoutes() []routeRule {
 		opOnly("services/*/jar", "service.jar", "", true),
 		opOnly("services/*/jar/**", "service.jar", "", false),
 
+		// Changing the image is to a container what a new JAR is to a JAR service.
+		devPost("services/+/container", "service.jar", "", true),
+
 		devPost("services/+/file", "service.file", "", true),
 		opOnly("services/*/file", "service.file", "", true),
 		opOnly("services/*/file/**", "service.file", "", false),
@@ -203,6 +206,7 @@ func buildRouteTable() []routeRule {
 		{node: "nacos/**", action: "service.add"},
 		{node: "binary-service", action: "service.add", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "binary-service/**", action: "service.add"},
+		{node: "containers", action: "service.add", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "existing-service", action: "service.add", mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "existing-service/inspect", action: "service.add", mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "existing-service/**", action: "service.add"},

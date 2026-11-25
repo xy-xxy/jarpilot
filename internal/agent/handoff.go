@@ -344,6 +344,7 @@ func (m *Manager) PrepareUpgrade() error {
 		s.mu.Lock()
 	}
 	manifest := handoffManifest{Version: 1, Services: map[string]handoffService{}, DailyFired: dailyFired}
+	containers := containerHandoff{Version: 1, States: map[string]State{}, DailyFired: map[string]string{}}
 	var prepErr error
 	for _, s := range sups {
 		if s.blockedErr != nil {
@@ -353,6 +354,12 @@ func (m *Manager) PrepareUpgrade() error {
 		entry := handoffService{State: s.state}
 		switch s.state {
 		case StateRunning:
+			if s.spec.Container != nil {
+				if !s.desired || s.container == nil || s.detachCh == nil {
+					prepErr = fmt.Errorf("服务 %s 状态正在变化，请稍后重试", s.spec.Name)
+				}
+				break
+			}
 			if !s.desired || s.record == nil || s.detachCh == nil {
 				prepErr = fmt.Errorf("服务 %s 状态正在变化，请稍后重试", s.spec.Name)
 				break
@@ -378,7 +385,20 @@ func (m *Manager) PrepareUpgrade() error {
 		if prepErr != nil {
 			break
 		}
+		if s.spec.Container != nil {
+			// Kept apart: an older Agent refuses a manifest naming services it
+			// does not know, and must still be able to take back over.
+			containers.States[s.spec.Name] = s.state
+			if stamp, ok := manifest.DailyFired[s.spec.Name]; ok {
+				containers.DailyFired[s.spec.Name] = stamp
+				delete(manifest.DailyFired, s.spec.Name)
+			}
+			continue
+		}
 		manifest.Services[s.spec.Name] = entry
+	}
+	if prepErr == nil && len(containers.States) > 0 {
+		prepErr = writePrivateRuntimeFile(containerHandoffPath(m.paths), &containers)
 	}
 	if prepErr == nil {
 		prepErr = writePrivateRuntimeFile(handoffManifestPath(m.paths), &manifest)
@@ -430,7 +450,7 @@ func (m *Manager) AbortUpgrade() error {
 	for _, s := range sups {
 		s.mu.Lock()
 		done := s.done
-		running := s.record != nil
+		running := s.record != nil || s.container != nil
 		s.mu.Unlock()
 		if running && done != nil {
 			select {
@@ -443,11 +463,12 @@ func (m *Manager) AbortUpgrade() error {
 	if err := os.Remove(handoffManifestPath(m.paths)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	_ = os.Remove(containerHandoffPath(m.paths))
 	for _, s := range sups {
 		s.opMu.Lock()
 		s.mu.Lock()
 		s.handoff = false
-		if s.record != nil {
+		if s.record != nil || s.container != nil {
 			s.detachCh = make(chan struct{})
 			s.done = make(chan struct{})
 			go s.loop(s.stopCh, s.detachCh, s.done, nil)
@@ -638,8 +659,51 @@ func (m *Manager) RecoverProcesses() (recoverErr error) {
 		for name, stamp := range manifest.DailyFired {
 			m.dailyFired[name] = stamp
 		}
+		m.recoverContainerStates()
+	} else {
+		_ = os.Remove(containerHandoffPath(m.paths))
 	}
 	return nil
+}
+
+// containerHandoff carries what an upgrade must remember about container
+// services; the containers themselves simply go on.
+type containerHandoff struct {
+	Version    int               `json:"version"`
+	States     map[string]State  `json:"states"`
+	DailyFired map[string]string `json:"daily_fired,omitempty"`
+}
+
+func containerHandoffPath(paths Paths) string {
+	return filepath.Join(paths.Base, "run", ".container-handoff.json")
+}
+
+// recoverContainerStates keeps a service that was stopped before the upgrade
+// from being started by it. Running ones are found by their labels.
+func (m *Manager) recoverContainerStates() {
+	data, err := os.ReadFile(containerHandoffPath(m.paths))
+	if err != nil {
+		return
+	}
+	var saved containerHandoff
+	if json.Unmarshal(data, &saved) != nil || saved.Version != 1 {
+		return
+	}
+	for name, state := range saved.States {
+		s := m.sups[name]
+		if s == nil || !s.isContainer() {
+			continue
+		}
+		if state == StateStopped || state == StateFailed {
+			m.suppressAutoStart[name] = true
+			s.mu.Lock()
+			s.state = state
+			s.mu.Unlock()
+		}
+		if stamp, ok := saved.DailyFired[name]; ok {
+			m.dailyFired[name] = stamp
+		}
+	}
 }
 
 func (m *Manager) AddExisting(spec *ServiceSpec, pid int, identity string) error {

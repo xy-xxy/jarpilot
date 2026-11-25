@@ -115,6 +115,7 @@ func (m *Manager) StartAutoStart() {
 		if err := os.Remove(handoffManifestPath(m.paths)); err != nil && !os.IsNotExist(err) {
 			log.Printf("清理进程交接清单失败: %v", err)
 		} else {
+			_ = os.Remove(containerHandoffPath(m.paths))
 			m.handoffLoaded = false
 		}
 	}
@@ -285,6 +286,13 @@ func (m *Manager) upsertLocked(spec *ServiceSpec) (created bool, err error) {
 	if current := m.sups[spec.Name]; current != nil && current.isDeploying() {
 		return false, fmt.Errorf("服务 %s 正在发布，请等待完成后修改配置", spec.Name)
 	}
+	if current := m.sups[spec.Name]; current != nil {
+		if err := keepContainerFields(spec, current.Spec()); err != nil {
+			return false, err
+		}
+	} else if spec.Container != nil {
+		return false, fmt.Errorf("容器服务请在“添加服务 → 容器”部署")
+	}
 	if err := SaveServiceSpec(m.paths.ServiceSpec(spec.Name), spec); err != nil {
 		return false, err
 	}
@@ -341,6 +349,10 @@ func (m *Manager) StopAll() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if s.isContainer() {
+				s.releaseContainer() // it belongs to Docker, not to the Agent
+				return
+			}
 			if err := s.Stop(); err != nil {
 				log.Printf("停止 %s: %v", s.Spec().Name, err)
 			}

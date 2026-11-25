@@ -257,6 +257,7 @@ func WriteDefaultConfig(path string) error {
 // Service definitions are shared with the Server; see package spec.
 type (
 	ServiceSpec   = spec.ServiceSpec
+	ContainerSpec = spec.Container
 	HealthCheck   = spec.HealthCheck
 	RestartPolicy = spec.RestartPolicy
 )

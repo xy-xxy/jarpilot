@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"jarpilot/internal/proto"
 )
@@ -36,6 +40,18 @@ func (o *boundedTerminalOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// decodeConsoleText decodes what Windows programs write: UTF-8 or the Chinese
+// code page.
+func decodeConsoleText(output []byte) string {
+	if utf8.Valid(output) {
+		return string(output)
+	}
+	if decoded, err := simplifiedchinese.GBK.NewDecoder().Bytes(output); err == nil {
+		return string(decoded)
+	}
+	return strings.ToValidUTF8(string(output), "�")
+}
+
 func (c *Connector) runTerminalCommand(input proto.TerminalExecPayload) (proto.TerminalExecResult, error) {
 	p, err := proto.NormalizeTerminalExec(input)
 	if err != nil {
@@ -60,9 +76,10 @@ func (c *Connector) runTerminalCommand(input proto.TerminalExecPayload) (proto.T
 	if err == nil {
 		return result, nil
 	}
+	// Including a command that left a background process holding the output.
 	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		result.ExitCode = exit.ExitCode()
+	if errors.As(err, &exit) || errors.Is(err, exec.ErrWaitDelay) {
+		result.ExitCode = terminalExitCode(cmd, err)
 		return result, nil
 	}
 	return proto.TerminalExecResult{}, fmt.Errorf("启动终端命令失败: %w", err)

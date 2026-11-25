@@ -9,6 +9,10 @@ function selectedLog() {
     prev:logSvc !== '@nginx' && !logFile && document.getElementById('logFileSel').value === '1' };
 }
 
+// Docker keeps and rotates a container's output; the Agent only notes starts and exits.
+function logService(selection) { return ((nodes.find(n => n.id === selection.node) || {}).services || []).find(s => s.name === selection.service) || {}; }
+function containerLog(selection) { return !selection.file && !selection.prev && !!logService(selection).container; }
+
 function logEndpoint(selection) {
   if (selection.service === '@server') return '/api/server/logs';
   const base = '/api/nodes/' + encodeURIComponent(selection.node);
@@ -27,6 +31,7 @@ function logReadURL(selection, lines) {
 function updateLogClearButton() {
   const button = document.getElementById('clearLogBtn');
   const s = selectedLog();
+  if (containerLog(s)) { button.style.display = 'none'; return; }
   button.style.display = myRole === 'admin' || (canServiceOperate() && s.service && s.service[0] !== '@') ? '' : 'none';
   const custom = s.service && s.service[0] !== '@' && s.file;
   const recognized = !custom || /\.(log|out|err)(\..+)?$/i.test(s.file);
@@ -66,6 +71,7 @@ async function openLogs(name, file, nodeId) {
   if (lf) lf.value = '';
   // 查看指定文件时"当前/轮转"切换不适用；@nginx 用独立的文件选择器
   document.getElementById('logFileSel').value = '';
+  document.getElementById('logFileSel').options[1].textContent = logService({ node: logNodeId, service: name }).container ? '启停记录' : '轮转旧日志（.1）';
   document.getElementById('logFileSel').style.display = (logFile || name === '@nginx') ? 'none' : '';
   document.getElementById('logNgSel').style.display = name === '@nginx' ? '' : 'none';
   const systemSel = document.getElementById('logSystemSel');

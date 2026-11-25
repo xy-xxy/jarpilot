@@ -122,6 +122,15 @@ func buildNodeRoutes() []nodeRoute {
 		{pattern: "terminal", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleTerminalExec(w, r, nodeID)
 		}},
+		{pattern: "terminal/start", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleTerminalStart(w, r, nodeID)
+		}},
+		{pattern: "terminal/output/+", method: get, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
+			a.handleTerminalRead(w, r, nodeID, parts[3])
+		}},
+		{pattern: "terminal/stop/+", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
+			a.handleTerminalStop(w, r, nodeID, parts[3])
+		}},
 		{pattern: "machine-files", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleMachineFiles(w, r, nodeID)
 		}},
@@ -224,6 +233,12 @@ func buildNodeRoutes() []nodeRoute {
 		{pattern: "binary-service", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleBinaryServiceInstall(w, r, nodeID)
 		}},
+		{pattern: "containers", method: get, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleContainerInfo(w, r, nodeID)
+		}},
+		{pattern: "containers", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleContainerDeploy(w, r, nodeID)
+		}},
 		{pattern: "jdks/**", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, _ string, parts []string) {
 			a.handleJdks(w, r, parts)
 		}},
@@ -311,7 +326,7 @@ func serviceNodeRoutes() []nodeRoute {
 			var data json.RawMessage
 			var err error
 			if payload == nil {
-				data, err = a.hub.Call(nodeID, proto.ActionRemove, parts[2], nil)
+				data, err = a.hub.CallT(nodeID, proto.ActionRemove, parts[2], nil, 12*time.Minute)
 			} else {
 				data, err = a.hub.CallT(nodeID, proto.ActionRemove, parts[2], payload, 10*time.Minute)
 			}
@@ -329,7 +344,8 @@ func serviceNodeRoutes() []nodeRoute {
 			var data json.RawMessage
 			var err error
 			if control == "stop" {
-				data, err = a.hub.Call(nodeID, control, parts[2], nil)
+				// A container may take its time to end; see spec.Container.
+				data, err = a.hub.CallT(nodeID, control, parts[2], nil, 12*time.Minute)
 			} else {
 				data, err = a.hub.CallT(nodeID, control, parts[2], nil, 10*time.Minute)
 			}
@@ -340,6 +356,9 @@ func serviceNodeRoutes() []nodeRoute {
 		nodeRoute{pattern: "services/*/logs", method: get, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
 			data, err := a.hub.Call(nodeID, proto.ActionLogs, parts[2], logsPayload(r))
 			a.writeAgentReply(w, nodeID, data, err, false)
+		}},
+		nodeRoute{pattern: "services/+/container", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
+			a.handleContainerUpdate(w, r, nodeID, parts[2])
 		}},
 		nodeRoute{pattern: "services/*/jar", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, parts []string) {
 			a.handleJarUpload(w, r, nodeID, parts[2])

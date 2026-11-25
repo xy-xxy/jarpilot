@@ -29,6 +29,9 @@ func (c *Connector) ClearLogs(name string, p proto.LogsPayload) error {
 	if err != nil {
 		return err
 	}
+	if sup.isContainer() && p.File == "" && !p.Prev {
+		return fmt.Errorf("容器日志由 Docker 保存并自动轮转，不能在这里清空")
+	}
 	base, file := c.paths.LogsDir(), name+".log"
 	if p.File != "" {
 		if !clearableCustomLog(p.File) {
@@ -39,7 +42,7 @@ func (c *Connector) ClearLogs(name string, p proto.LogsPayload) error {
 			return err
 		}
 		file = p.File
-	} else if p.Prev {
+	} else if p.Prev && !sup.isContainer() {
 		file += ".1"
 	}
 	target, err := logfile.Resolve(base, file)

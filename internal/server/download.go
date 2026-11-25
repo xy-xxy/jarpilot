@@ -55,6 +55,10 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		fileID, size = p.FileID, p.Size
 	case proto.BinaryServiceInstallPayload:
 		fileID, size = p.FileID, p.Size
+	case proto.ContainerDeployPayload:
+		fileID, size = p.FileID, p.Size
+	case proto.ContainerUpdatePayload:
+		fileID, size = p.FileID, p.Size
 	default:
 		return nil, fmt.Errorf("不支持的文件传输类型")
 	}
@@ -121,6 +125,14 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		p.TransferID = transferID
 		payload = p
 	case proto.BinaryServiceInstallPayload:
+		p.DownloadBaseURL = base
+		p.TransferID = transferID
+		payload = p
+	case proto.ContainerDeployPayload:
+		p.DownloadBaseURL = base
+		p.TransferID = transferID
+		payload = p
+	case proto.ContainerUpdatePayload:
 		p.DownloadBaseURL = base
 		p.TransferID = transferID
 		payload = p

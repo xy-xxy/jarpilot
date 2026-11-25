@@ -4,15 +4,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
-
-	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func terminalShellCommand(ctx context.Context, command string) *exec.Cmd {
@@ -39,12 +36,17 @@ func terminateTerminalCommand(cmd *exec.Cmd) error {
 	return cmd.Process.Kill()
 }
 
+func terminalSessionCommand(ctx context.Context, command string) *exec.Cmd {
+	cmd := terminalShellCommand(ctx, command)
+	cmd.Env = append(os.Environ(), "PYTHONUNBUFFERED=1")
+	return cmd
+}
+
+// A service has no console to send Ctrl+C through; the caller kills the tree.
+func interruptTerminalCommand(*exec.Cmd) error { return errors.New("not supported") }
+
+const terminalMayBeGBK = true
+
 func terminalDecodeOutput(output []byte) string {
-	if utf8.Valid(output) {
-		return string(output)
-	}
-	if decoded, err := simplifiedchinese.GBK.NewDecoder().Bytes(output); err == nil {
-		return string(decoded)
-	}
-	return strings.ToValidUTF8(string(output), "�")
+	return decodeConsoleText(output)
 }

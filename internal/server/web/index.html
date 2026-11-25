@@ -368,6 +368,8 @@
   .jdk-cert-picker button { flex: 0 0 auto; margin: 0; white-space: nowrap; }
   .jdk-cert-picker .file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
   .form-grid .chk label { margin: 0; }
+  .form-grid .chk[hidden] { display: none; }
+  #ct_detail:empty, #ce_detail:empty { display: none; }
   .sind { font-size: 10px; color: var(--accent); margin-left: 2px; }
   th.sortable { cursor: pointer; user-select: none; }
   th.sortable:hover { color: var(--accent); }
@@ -545,6 +547,7 @@
   .output-panel.is-error .output-content { color:#fca5a5; }
   #pageFind { position:fixed; top:72px; right:12px; z-index:45; width:min(440px,calc(100vw - 24px)); display:flex; flex-wrap:wrap; align-items:center; gap:5px; padding:8px; border:1px solid var(--border); border-radius:10px; background:var(--panel); box-shadow:0 10px 30px rgba(0,0,0,.22); }
   #pageFind[hidden] { display:none; }
+  #terminalStop[hidden] { display:none; }
   #pageFind input { flex:1 1 150px; min-width:0; }
   #pageFind select { flex:0 0 auto; max-width:120px; }
   #pageFind button { margin:0; padding:4px 7px; }
@@ -1029,6 +1032,7 @@
       <button id="serviceTabNacos" type="button" onclick="toggleNacos(true)"><b>Nacos</b><small>官方离线安装包</small></button>
       <button id="serviceTabCache" type="button" onclick="toggleBinaryService('cache', true)"><b>缓存服务</b><small>Redis / 达梦 CDM</small></button>
       <button id="serviceTabStorage" type="button" onclick="toggleBinaryService('storage', true)"><b>文件服务</b><small>MinIO / RustFS</small></button>
+      <button id="serviceTabContainer" type="button" onclick="toggleContainer(true)"><b>容器</b><small>Docker 镜像</small></button>
       <button id="serviceTabTomcat" type="button" onclick="toggleTomcat(true)"><b>Tomcat</b><small>机器上已有安装</small></button>
       <span class="kind-group">登记或接管已有</span>
       <button id="serviceTabExisting" type="button" onclick="toggleExistingService(true)"><b>JAR 或进程</b><small>登记文件、接管 PID</small></button>
@@ -1040,6 +1044,7 @@
     <div id="nacosWrap" hidden></div>
     <div id="cacheWrap" hidden></div>
     <div id="storageWrap" hidden></div>
+    <div id="containerWrap" hidden></div>
   </div>
 </div>
 
@@ -1235,10 +1240,10 @@
   <div class="d-resize" onmousedown="startResize(event, 'terminalDrawer')"></div>
   <div class="d-head"><strong id="terminalTitle">远程终端命令</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
   <div class="d-body">
-    <p class="d-note">命令以目标 Agent 服务的系统账号运行，工作目录为 Agent 数据目录。每次执行都是独立命令；关闭抽屉不会终止已经下发的命令。请勿在命令中填写密码等敏感信息。</p>
+    <p class="d-note" id="terminalNote"></p>
     <label for="terminalCommand">命令</label>
     <textarea id="terminalCommand" rows="5" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace" onkeydown="handleTerminalCommandKeydown(event)"></textarea>
-    <div class="responsive-toolbar" style="margin:8px 0 10px"><button id="terminalExecute" class="primary" type="button" onclick="executeTerminal()">执行命令</button><label>最长运行 <select id="terminalTimeout"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="120">120 秒</option></select></label><span class="d-note" style="margin:0">Enter 执行 · Shift+Enter 换行</span></div>
+    <div class="responsive-toolbar" style="margin:8px 0 10px"><button id="terminalExecute" class="primary" type="button" onclick="executeTerminal()">执行命令</button><button id="terminalStop" class="danger" type="button" onclick="stopTerminal()" title="相当于 Ctrl+C；再点一次强制结束" hidden>停止</button><label>最长运行 <select id="terminalTimeout"></select></label><span class="d-note" style="margin:0">Enter 执行 · Shift+Enter 换行</span></div>
     <details id="terminalHistory"><summary>最近执行的命令</summary><div class="d-note">仅保存在此浏览器，不保存执行结果。</div><div id="terminalHistoryList" class="command-history-list"></div></details>
     <div id="terminalStatus" class="d-note" role="status"></div>
     <div class="output-panel" style="margin-top:10px"><button class="output-copy" type="button" title="复制输出" aria-label="复制输出" onclick="copyOutputText(this)">⧉</button><pre id="terminalOutput" data-copy-source style="padding:12px;background:#0f172a;color:#e2e8f0;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto;min-height:80px"></pre></div>
@@ -1308,6 +1313,7 @@
 <script src="assets/app/editor.js"></script>
 <script src="assets/app/upload.js"></script>
 <script src="assets/app/navigation.js"></script>
+<script src="assets/app/terminal.js"></script>
 <script src="assets/app/file-tree.js"></script>
 <script src="assets/app/monitoring.js"></script>
 <script src="assets/app/compare.js"></script>
@@ -1316,6 +1322,7 @@
 <script src="assets/app/service-spec.js"></script>
 <script src="assets/app/redis-service.js"></script>
 <script src="assets/app/nacos-service.js"></script>
+<script src="assets/app/container-service.js"></script>
 <script src="assets/app/machine-info.js"></script>
 <script src="assets/app/disks.js"></script>
 <script src="assets/app/server-info.js"></script>

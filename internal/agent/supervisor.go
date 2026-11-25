@@ -60,6 +60,9 @@ type Supervisor struct {
 	record             *processRecord
 	waitDone           <-chan error
 	blockedErr         error
+	container          *containerRun // of a container service, while it runs
+	keepOldContainer   bool          // an image update may still go back to it
+	stopErr            error
 	deploying          bool
 	cpuSamplePID       int
 	cpuSampleStartedAt time.Time
@@ -103,6 +106,7 @@ func (s *Supervisor) Status() Status {
 		WebDirs:      s.spec.WebDirs,
 		FrontendOnly: s.spec.FrontendOnly,
 		WebDirNotes:  s.spec.WebDirNotes,
+		Container:    s.containerStatusLocked(),
 	}
 	if s.spec.HealthCheck != nil {
 		st.HealthTarget = s.spec.HealthCheck.Target
@@ -112,17 +116,28 @@ func (s *Supervisor) Status() Status {
 		st.StartedAt = s.startedAt
 		st.UptimeSec = int64(time.Since(s.startedAt).Seconds())
 	}
+	if s.container != nil {
+		st.StartedAt = s.startedAt
+		st.UptimeSec = int64(time.Since(s.startedAt).Seconds())
+		if s.container.identity != "" {
+			st.PID = s.container.pid
+		}
+	}
+	inContainer := s.container != nil
 	s.mu.Unlock()
 	// 进程内存采集放到锁外（darwin 走 exec，不能占着 supervisor 锁）
-	if st.PID > 0 {
+	if st.PID > 0 && inContainer {
+		st.MemRSS = containerMemory(st.PID)
+		st.CPUPercent = s.sampleCPU(st.PID, st.StartedAt, containerCPUTime)
+	} else if st.PID > 0 {
 		st.MemRSS = procRSS(st.PID)
-		st.CPUPercent = s.sampleCPU(st.PID, st.StartedAt)
+		st.CPUPercent = s.sampleCPU(st.PID, st.StartedAt, procCPUTime)
 	}
 	return st
 }
 
-func (s *Supervisor) sampleCPU(pid int, startedAt time.Time) *float64 {
-	total, ok := procCPUTime(pid)
+func (s *Supervisor) sampleCPU(pid int, startedAt time.Time, cpuTime func(int) (time.Duration, bool)) *float64 {
+	total, ok := cpuTime(pid)
 	if !ok {
 		return nil
 	}
@@ -226,9 +241,12 @@ func (s *Supervisor) start() error {
 			return err
 		}
 	}
-	if err := s.checkBeforeStartLocked(); err != nil {
-		return err
+	if s.spec.Container == nil {
+		if err := s.checkBeforeStartLocked(); err != nil {
+			return err
+		}
 	}
+	s.stopErr = nil
 	s.desired = true
 	s.failures = 0
 	s.lastErr = ""
@@ -268,6 +286,10 @@ func (s *Supervisor) stop() error {
 	if s.state == StateFailed {
 		s.state = StateStopped
 	}
+	limit := stopGracePeriod + 15*time.Second
+	if c := s.spec.Container; c != nil {
+		limit = time.Duration(containerStopSeconds(c))*time.Second + containerStopMargin + 30*time.Second
+	}
 	s.mu.Unlock()
 	if !wasDesired && done == nil {
 		return nil
@@ -282,17 +304,18 @@ func (s *Supervisor) stop() error {
 	if done != nil {
 		select {
 		case <-done:
-		case <-time.After(stopGracePeriod + 15*time.Second):
+		case <-time.After(limit):
 			return fmt.Errorf("等待 %s 停止超时", s.Spec().Name)
 		}
 	}
 	s.mu.Lock()
-	err := s.blockedErr
-	s.mu.Unlock()
-	if err != nil {
-		return err
+	defer s.mu.Unlock()
+	if s.blockedErr != nil {
+		return s.blockedErr
 	}
-	return nil
+	err := s.stopErr
+	s.stopErr = nil
+	return err
 }
 
 func (s *Supervisor) Restart() error {
@@ -310,6 +333,7 @@ func (s *Supervisor) Restart() error {
 
 func (s *Supervisor) loop(stopCh, detachCh chan struct{}, done chan struct{}, firstErr error) {
 	defer close(done)
+	waits := 0 // in a row, for Docker itself
 	for i := 0; ; i++ {
 		if i > 0 {
 			s.mu.Lock()
@@ -333,6 +357,13 @@ func (s *Supervisor) loop(stopCh, detachCh chan struct{}, done chan struct{}, fi
 			s.mu.Unlock()
 			return
 		}
+		var stopFailed *containerStopError
+		if errors.As(err, &stopFailed) {
+			s.state, s.desired = StateFailed, false
+			s.lastErr, s.stopErr = err.Error(), err
+			s.mu.Unlock()
+			return
+		}
 		if !s.desired {
 			s.state = StateStopped
 			name := s.spec.Name
@@ -346,9 +377,17 @@ func (s *Supervisor) loop(stopCh, detachCh chan struct{}, done chan struct{}, fi
 		reason := err.Error()
 		s.lastErr = reason
 		name := s.spec.Name
-		s.failures++
+		// After a boot Docker may come up later than the Agent: that is no
+		// failure of the service.
+		unavailable := errors.Is(err, errContainerUnavailable)
+		if unavailable {
+			waits++
+		} else {
+			waits = 0
+			s.failures++
+		}
 		pol := s.spec.Restart
-		if !pol.Enabled || (pol.MaxRetries > 0 && s.failures > pol.MaxRetries) {
+		if !pol.Enabled || (!unavailable && pol.MaxRetries > 0 && s.failures > pol.MaxRetries) {
 			s.state = StateFailed
 			s.desired = false
 			s.mu.Unlock()
@@ -356,7 +395,7 @@ func (s *Supervisor) loop(stopCh, detachCh chan struct{}, done chan struct{}, fi
 			s.noteServiceLog(name, reason+"；已停止自动重试")
 			return
 		}
-		delay := backoffDelay(pol.BackoffSeconds, s.failures)
+		delay := backoffDelay(pol.BackoffSeconds, s.failures+waits)
 		s.state = StateBackoff
 		s.mu.Unlock()
 		log.Printf("服务 %s 进程退出或启动失败: %s；%s 后重试", name, reason, delay)
@@ -413,6 +452,10 @@ func backoffDelay(baseSeconds, failures int) time.Duration {
 
 func (s *Supervisor) runOnce(stopCh, detachCh chan struct{}) error {
 	s.mu.Lock()
+	if s.record == nil && (s.container != nil || s.spec.Container != nil) {
+		s.mu.Unlock()
+		return s.runContainer(stopCh, detachCh)
+	}
 	if s.record != nil && s.cmd != nil {
 		s.mu.Unlock()
 		return s.monitorProcess(stopCh, detachCh)

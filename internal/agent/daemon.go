@@ -164,6 +164,7 @@ func (p *Program) serve() {
 		}
 		go p.connector.ServeControlWSListener(p.ctlWSListener, p.ctlStop)
 	}
+	go p.mgr.RunContainerReconcile(p.dailyStop)
 	p.mgr.StartAutoStart()
 	if p.connector != nil && p.loadedCfg != nil && p.loadedCfg.ServerURL != "" {
 		go p.connector.Run()
@@ -190,6 +191,7 @@ func (p *Program) Stop(s service.Service) error {
 	}
 	if p.connector != nil {
 		p.connector.pauseMachineReboot()
+		p.connector.terminals.stopAll()
 	}
 	if p.connector != nil && p.loadedCfg != nil && p.loadedCfg.ServerURL != "" {
 		p.connector.Stop()

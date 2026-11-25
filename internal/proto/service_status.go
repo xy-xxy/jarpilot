@@ -36,6 +36,16 @@ type ServiceStatus struct {
 	// MemRSS 进程常驻内存（字节），仅 running 时有值
 	MemRSS     uint64   `json:"mem_rss,omitempty"`
 	CPUPercent *float64 `json:"cpu_percent,omitempty"`
+	// Container is set for container services.
+	Container *ContainerStatus `json:"container,omitempty"`
+}
+
+type ContainerStatus struct {
+	Runtime string   `json:"runtime,omitempty"`
+	Image   string   `json:"image"`
+	ID      string   `json:"id,omitempty"` // short, while it runs
+	Ports   []string `json:"ports,omitempty"`
+	Network string   `json:"network,omitempty"`
 }
 
 // MachineEnvPayload replaces an Agent's machine-wide environment variables;

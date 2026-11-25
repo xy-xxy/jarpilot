@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/kardianos/service"
 )
@@ -37,10 +38,11 @@ func spawnUpgradeHelperProcess(planPath string, p *UpgradePlan) error {
 	ctx, cancel := context.WithTimeout(context.Background(), upgradeCommandTimeout)
 	defer cancel()
 	// A child in the server's own cgroup would be killed by systemctl stop.
-	cmd := exec.CommandContext(ctx, "systemd-run", "--unit=jarpilot-server-upgrade-"+p.ID,
-		"--property=Type=oneshot", "--property=TimeoutStartSec=300", "--no-block", p.Helper, "_finish-upgrade", "--plan", planPath)
+	cmd := exec.CommandContext(ctx, "systemd-run", upgradeSystemdHelperArgs(planPath, p)...)
+	var output probeOutput
+	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("启动独立 systemd 升级任务失败: %w", err)
+		return fmt.Errorf("启动独立 systemd 升级任务失败: %w: %s", err, strings.TrimSpace(string(output.data)))
 	}
 	return nil
 }
