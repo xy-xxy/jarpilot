@@ -18,7 +18,8 @@ import (
 type routeRule struct {
 	path, prefix, node string
 
-	// action is the configurable operation permission required to mutate.
+	// action is the configurable operation permission required to mutate;
+	// "a|b" accepts either.
 	action string
 	// menu must be granted to read (GET/HEAD/OPTIONS) the route.
 	menu string
@@ -202,17 +203,18 @@ func buildRouteTable() []routeRule {
 		{node: "agentlog/**", action: "service.logs", menu: "logs"},
 		{node: "jar-preflight", action: "service.jar", mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "jar-preflight/**", action: "service.jar"},
-		{node: "tomcat", action: "service.add", mutators: allow(post(roleOperator, roleDeveloper))},
-		{node: "tomcat/**", action: "service.add"},
-		{node: "nacos", action: "service.add", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
-		{node: "nacos/database", action: "service.add", mutators: allow(post(roleOperator, roleDeveloper))},
-		{node: "nacos/**", action: "service.add"},
-		{node: "binary-service", action: "service.add", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
-		{node: "binary-service/**", action: "service.add"},
-		{node: "containers", action: "service.add", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
-		{node: "existing-service", action: "service.add", mutators: allow(post(roleOperator, roleDeveloper))},
-		{node: "existing-service/inspect", action: "service.add", mutators: allow(post(roleOperator, roleDeveloper))},
-		{node: "existing-service/**", action: "service.add"},
+		{node: "tomcat", action: "service.add.tomcat", mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "tomcat/**", action: "service.add.tomcat"},
+		{node: "nacos", action: "service.add.nacos", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "nacos/database", action: "service.add.nacos", mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "nacos/**", action: "service.add.nacos"},
+		// The handler checks which of the two the requested kind needs.
+		{node: "binary-service", action: binaryServiceActions, upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "binary-service/**", action: binaryServiceActions},
+		{node: "containers", action: "service.add.container", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "existing-service", action: "service.add.existing", mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "existing-service/inspect", action: "service.add.existing", mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "existing-service/**", action: "service.add.existing"},
 		{node: "sysinfo/**", menu: "monitoring"},
 		{node: "metrics/**", menu: "monitoring"},
 		// Exporting service definitions shows what GET services/{name} shows.
@@ -282,6 +284,9 @@ func lookupRoute(path string) (rule *routeRule, nodeID string, isNode bool) {
 	}
 	return unmatchedRoute, nodeID, isNode
 }
+
+// binaryServiceActions: Redis/CDM and MinIO/RustFS share one endpoint.
+const binaryServiceActions = "service.add.cache|service.add.storage"
 
 func roleActionForRoute(_, path string) string {
 	rule, _, _ := lookupRoute(path)

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,13 @@ func TestChildServerUpgradeNeedsChildSuperAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent, handler, _ := newTestController(t, "parent-admin-password")
+	var checked []string
+	parent.checkServerProgram = func(path, goos, goarch, target string) string {
+		mu.Lock()
+		checked = append(checked, goos+"/"+goarch)
+		mu.Unlock()
+		return "" // the placeholder program is the child's validator's to judge
+	}
 	stop := make(chan struct{})
 	defer close(stop)
 	parent.children.start(stop)
@@ -144,6 +152,9 @@ func TestChildServerUpgradeNeedsChildSuperAdmin(t *testing.T) {
 	if spawned != 1 || !bytes.Equal(validated, contents) {
 		t.Fatalf("child received %d bytes, spawned %d", len(validated), spawned)
 	}
+	if want := runtime.GOOS + "/" + runtime.GOARCH; len(checked) != 1 || checked[0] != want {
+		t.Fatalf("parent checked the program for %v, want [%s]", checked, want)
+	}
 	mu.Unlock()
 	w = basicRequest(t, handler, http.MethodGet, "/api/children/upgrade-status?id="+adm.ID, "admin", "parent-admin-password", nil)
 	var status map[string]any
@@ -160,5 +171,102 @@ func TestChildServerUpgradeNeedsChildSuperAdmin(t *testing.T) {
 	entries, _ := os.ReadDir(parent.paths.UploadsDir())
 	if len(entries) != 0 {
 		t.Fatalf("parent kept %d uploaded files", len(entries))
+	}
+}
+
+// A wrong file is named on the parent and never reaches the child, which
+// may be an older version that only says the file is not a Server program.
+func TestChildServerUpgradeRejectsWrongFileBeforeForwarding(t *testing.T) {
+	child := newChildFixture(t)
+	exe := filepath.Join(child.paths.Base, "current-server")
+	if err := os.WriteFile(exe, []byte("old server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reached := 0
+	child.api.updater = &ServerUpdater{dataDir: child.paths.Base, exe: exe, mode: "foreground",
+		validate: func(string) (string, error) { reached++; return "0.67.0", nil },
+		spawn:    func(string, *UpgradePlan) error { return nil }, schedule: func(func()) {}}
+	parent, handler, _ := newTestController(t, "parent-admin-password")
+	stop := make(chan struct{})
+	defer close(stop)
+	parent.children.start(stop)
+	body, _ := json.Marshal(map[string]string{"name": "生产二区", "url": child.srv.URL, "username": "admin", "password": "child-admin-password"})
+	w := basicRequest(t, handler, http.MethodPost, "/api/children", "admin", "parent-admin-password", body)
+	var view childServerView
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil {
+		t.Fatalf("save child: %d %s", w.Code, w.Body.String())
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testProgram, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := serverProgramName(runtime.GOOS, runtime.GOARCH)
+	for _, tc := range []struct {
+		name     string
+		contents []byte
+		says     string
+	}{
+		{"zip", append([]byte("PK\x03\x04"), bytes.Repeat([]byte{0}, 64)...), "zip 压缩包"},
+		{"gzip", append([]byte{0x1f, 0x8b, 8, 0}, bytes.Repeat([]byte{0}, 64)...), "tar.gz"},
+		{"text", []byte("not a program"), "无法识别"},
+		{"other Go program", testProgram, "其它 Go 程序"},
+	} {
+		w := childUpgradeRequest(t, handler, view.ID, "admin", "parent-admin-password", tc.contents)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), tc.says) || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("%s: %d %s", tc.name, w.Code, w.Body.String())
+		}
+	}
+	if reached != 0 {
+		t.Fatalf("child validated %d wrong files", reached)
+	}
+	for _, api := range []*apiServer{parent, child.api} {
+		if entries, _ := os.ReadDir(api.paths.UploadsDir()); len(entries) != 0 {
+			t.Fatalf("%d uploaded files kept", len(entries))
+		}
+	}
+}
+
+// An older child calls an unreadable program the wrong file; the parent has
+// already checked the program and says so instead.
+func TestChildServerUpgradeExplainsOldChildRefusal(t *testing.T) {
+	child := newChildFixture(t)
+	exe := filepath.Join(child.paths.Base, "current-server")
+	if err := os.WriteFile(exe, []byte("old server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	refusal := "请选择构建好的 jarpilot-server 二进制，不能上传 Agent、压缩包或其它文件"
+	child.api.updater = &ServerUpdater{dataDir: child.paths.Base, exe: exe, mode: "foreground",
+		validate: func(string) (string, error) { mu.Lock(); defer mu.Unlock(); return "", errors.New(refusal) },
+		spawn:    func(string, *UpgradePlan) error { return nil }, schedule: func(func()) {}}
+	parent, handler, _ := newTestController(t, "parent-admin-password")
+	parent.checkServerProgram = func(string, string, string, string) string { return "" }
+	stop := make(chan struct{})
+	defer close(stop)
+	parent.children.start(stop)
+	body, _ := json.Marshal(map[string]string{"name": "生产二区", "url": child.srv.URL, "username": "admin", "password": "child-admin-password"})
+	w := basicRequest(t, handler, http.MethodPost, "/api/children", "admin", "parent-admin-password", body)
+	var view childServerView
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil {
+		t.Fatalf("save child: %d %s", w.Code, w.Body.String())
+	}
+	w = childUpgradeRequest(t, handler, view.ID, "admin", "parent-admin-password", bytes.Repeat([]byte("server"), 1<<20))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "不是选错了文件") || !strings.Contains(w.Body.String(), "下级控制端「生产二区」没能读取") {
+		t.Fatalf("old refusal: %d %s", w.Code, w.Body.String())
+	}
+	// Other refusals pass through unchanged.
+	mu.Lock()
+	refusal = "新程序身份校验失败"
+	mu.Unlock()
+	w = childUpgradeRequest(t, handler, view.ID, "admin", "parent-admin-password", []byte("server"))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "新程序身份校验失败") || strings.Contains(w.Body.String(), "不是选错了文件") {
+		t.Fatalf("other refusal: %d %s", w.Code, w.Body.String())
+	}
+	if windows := oldChildUnreadable(&childState{cfg: childServerConfig{Name: "a"}}, "windows", "amd64"); !strings.Contains(windows, "杀毒") || !strings.Contains(windows, "windows/amd64") {
+		t.Fatalf("windows advice: %q", windows)
 	}
 }

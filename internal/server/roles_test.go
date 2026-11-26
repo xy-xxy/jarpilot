@@ -164,7 +164,7 @@ func TestOldMachineMenuMigratesToMachineAndMonitoring(t *testing.T) {
 			found = true
 		}
 	}
-	if !found || role.MenuVersion != 2 {
+	if !found || role.MenuVersion != roleVersion {
 		t.Fatalf("old menu did not migrate: %#v", role)
 	}
 }

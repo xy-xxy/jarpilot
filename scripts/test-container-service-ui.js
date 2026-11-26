@@ -63,9 +63,20 @@ const run = `<script>(async () => {
   assert(el('existingServiceBtn').nextElementSibling === el('containerServiceBtn') && !el('containerServiceBtn').disabled, 'container button not beside 添加服务');
   el('containerServiceBtn').click(); await tick();
   assert(!el('containerWrap').hidden && el('serviceTabContainer').getAttribute('aria-pressed') === 'true' && el('containerFields'), 'container button did not open the form');
+  // Opened from the header it shows only the container form, starting on the command tab.
+  assert(el('serviceDrawerTabs').hidden && el('serviceDrawerTitle').textContent.startsWith('部署容器'), 'header button shows the other service kinds');
+  const tabNames = () => [...document.querySelectorAll('#ct_tabs [role=tab]')].map(b => b.textContent + (b.getAttribute('aria-selected') === 'true' ? '*' : '')).join();
+  assert(tabNames() === '命令*,其他' && !el('ct_pane_command').hidden && el('ct_pane_other').hidden && el('ct_run'), 'tabs: ' + tabNames());
+  el('ct_tab_other').click(); assert(tabNames() === '命令,其他*' && el('ct_pane_command').hidden && !el('ct_pane_other').hidden, 'other tab did not open');
+  el('ct_tab_other').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  assert(tabNames() === '命令*,其他' && document.activeElement === el('ct_tab_command'), 'arrow keys do not switch tabs');
+  el('ct_tab_other').click(); closeDrawers(); el('containerServiceBtn').click(); await tick();
+  assert(tabNames() === '命令*,其他', 'reopening does not start on the command tab');
   closeDrawers();
-  selNode('n1'); toggleAdd(true); el('serviceTabContainer').click(); await tick();
-  assert(!el('containerWrap').hidden && el('serviceTabContainer').getAttribute('aria-pressed') === 'true', 'form did not open');
+  selNode('n1'); toggleAdd(true);
+  assert(!el('serviceDrawerTabs').hidden, 'add-service drawer lost its kind picker');
+  el('serviceTabContainer').click(); await tick();
+  assert(!el('containerWrap').hidden && el('serviceTabContainer').getAttribute('aria-pressed') === 'true' && !el('serviceDrawerTabs').hidden, 'form did not open');
   assert(el('ct_runtime').textContent.includes('Docker 24.0.7') && [...el('ct_networks').options].map(o => o.value).join() === 'appnet,host', 'machine not described');
   const shown = () => [...document.querySelectorAll('#containerFields [data-source]')].filter(x => !x.hidden).map(x => x.dataset.source).join('|');
   assert(shown() === 'upload|upload path pull', 'upload fields: ' + shown());
@@ -99,6 +110,16 @@ const run = `<script>(async () => {
   for (const [id, value, back] of [['ct_ports', '80', '8081:80'], ['ct_mounts', 'data', ''], ['ct_env', 'X', ''], ['ct_options', 'image:1', ''], ['ct_command', "'x", ''], ['ct_name', 'x', 'shop4'], ['ct_name', 'web', 'shop4'], ['ct_stop', '601', '']]) {
     el(id).value = value; await addContainer(true); assert(count() === before, id + '=' + value + ' was sent'); el(id).value = back;
   }
+  // Deploying from the command tab uses the pasted command; one that cannot be read is not sent.
+  setContainerTab('command'); before = count();
+  el('ct_run').value = 'docker run -p'; el('ct_run').dispatchEvent(new Event('input')); await addContainer(true);
+  assert(count() === before && !el('ct_pane_command').hidden && el('ct_run_note').textContent, 'unreadable command was sent');
+  el('ct_run').value = 'docker run -d --name shop9 -p 9090:80 -e B=2 shop:1.2'; el('ct_run').dispatchEvent(new Event('input')); await addContainer(true);
+  const fromCommand = ct.calls.filter(c => c.method === 'POST' && c.url === '/api/nodes/n1/containers').at(-1).body;
+  equal([fromCommand.source, fromCommand.fields.spec.name, fromCommand.fields.spec.container.image, fromCommand.fields.spec.container.ports, fromCommand.fields.spec.env], [{ type: 'local' }, 'shop9', 'shop:1.2', ['9090:80'], { B: '2' }], 'deploy from the command tab');
+  // A problem in the form shows the form.
+  setContainerTab('command'); el('ct_name').value = 'x'; await addContainer(true);
+  assert(!el('ct_pane_other').hidden, 'form problem left the command tab showing'); el('ct_name').value = 'shop4';
   // From a pasted command; the password does not outlive the drawer.
   el('ct_run').value = 'docker run -d --name cache -p 6380:6379 -e A=1 redis:7 --appendonly yes'; importDockerRun();
   assert(el('ct_name').value === 'cache' && el('ct_ports').value === '6380:6379' && el('ct_env').value === 'A=1' && el('ct_image').value === 'redis:7' && el('ct_command').value === '--appendonly yes' && el('ct_source').value === 'upload', 'import');
@@ -156,9 +177,23 @@ const run = `<script>(async () => {
   closeRemoveDialog();
 
   // Buttons follow the role's permissions.
-  for (const [action, want] of [['toggleContainer(true)', 'service.add'], ['addContainer(true)', 'service.add'], ['updateContainerImage()', 'service.jar'], ['rollbackContainerImage(1)', 'service.jar'], ['saveSpec()', 'service.edit']]) {
+  for (const [action, want] of [['toggleContainer(true, true)', 'service.add.container'], ['addContainer(true)', 'service.add.container'], ['importDockerRun()', 'service.add.container'],
+    ['toggleAdd(true)', 'service.add'], ['addSvc()', 'service.add'], ['toggleNacos(true)', 'service.add.nacos'], ['testNacosDeployDatabase()', 'service.add.nacos'],
+    ["toggleBinaryService('cache', true)", 'service.add.cache'], ["addBinaryService('cache', false)", 'service.add.cache'], ["toggleBinaryService('storage', true)", 'service.add.storage'],
+    ['toggleTomcat(true)', 'service.add.tomcat'], ['toggleExistingService(true, true)', 'service.add.existing'], ['saveExistingService()', 'service.add.existing'],
+    ['updateContainerImage()', 'service.jar'], ['rollbackContainerImage(1)', 'service.jar'], ['saveSpec()', 'service.edit']]) {
     const button = document.createElement('button'); button.setAttribute('onclick', action); assert(roleControlAction(button) === want, action + ' needs ' + roleControlAction(button));
   }
+  // Each kind is its own permission: the header and the kind picker show only what the role may add.
+  closeDrawers();
+  myRoleActions = new Set(['service.add.container']); renderMain(); applyRoleControlVisibility(); await tick();
+  assert(!el('existingServiceBtn') && el('containerServiceBtn'), 'container-only role sees 添加服务');
+  myRoleActions = new Set(['service.add.nacos', 'service.add.cache']); nodes.find(n => n.id === 'n1').binary_service_install = true; renderMain(); applyRoleControlVisibility(); await tick();
+  assert(el('existingServiceBtn') && !el('containerServiceBtn'), 'header buttons do not follow the role');
+  el('existingServiceBtn').click(); await tick();
+  const visibleKinds = [...el('serviceDrawerTabs').children].filter(x => !x.hidden && !x.dataset.roleHidden).map(x => (x.querySelector('b') || x).textContent.trim()).join();
+  assert(serviceDrawerMode === 'cache' && visibleKinds === '部署新服务,Nacos,缓存服务', 'kind picker for the role (this Agent cannot install Nacos, so cache opens): ' + serviceDrawerMode + ' ' + visibleKinds);
+  closeDrawers(); myRoleActions = null; renderMain(); applyRoleControlVisibility();
   document.documentElement.dataset.containerTest = 'PASS';
 })().catch(error => { document.documentElement.dataset.containerTest = 'FAIL'; const out = document.createElement('pre'); out.id = 'container-test-error'; out.textContent = error.stack; document.body.appendChild(out); });</script>`;
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-container-'));

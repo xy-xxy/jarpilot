@@ -20,6 +20,14 @@ type roleCapability struct {
 	Path   string `json:"-"`
 }
 
+// roleVersion is the current layout of saved roles: 2 added the monitoring
+// menu, 3 split "添加服务" into one operation per kind of service.
+const roleVersion = 3
+
+// splitServiceAdd lists the operations that "service.add" covered before
+// version 3; saved roles holding it keep all of them.
+var splitServiceAdd = []string{"service.add.nacos", "service.add.cache", "service.add.storage", "service.add.container", "service.add.tomcat", "service.add.existing"}
+
 type roleDefinition struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
@@ -49,7 +57,13 @@ var roleActionCatalog = []roleCapability{
 	{ID: "machine.files", Label: "查看与管理机器文件", Method: http.MethodPost, Path: "/api/nodes/n/machine-files"},
 	{ID: "machine.web", Label: "代理机器本机网页", Method: http.MethodPost, Path: "/api/nodes/n/web-proxy"},
 	{ID: "agent.upgrade", Label: "升级 Agent", Method: http.MethodPost, Path: "/api/nodes/n/agent"},
-	{ID: "service.add", Label: "添加服务", Method: http.MethodPost, Path: "/api/nodes/n/services"},
+	{ID: "service.add", Label: "添加 JAR 服务", Method: http.MethodPost, Path: "/api/nodes/n/services"},
+	{ID: "service.add.nacos", Label: "部署 Nacos", Method: http.MethodPost, Path: "/api/nodes/n/nacos"},
+	{ID: "service.add.cache", Label: "部署缓存服务（Redis、达梦 CDM）", Method: http.MethodPost, Path: "/api/nodes/n/binary-service"},
+	{ID: "service.add.storage", Label: "部署文件服务（MinIO、RustFS）", Method: http.MethodPost, Path: "/api/nodes/n/binary-service"},
+	{ID: "service.add.container", Label: "部署容器", Method: http.MethodPost, Path: "/api/nodes/n/containers"},
+	{ID: "service.add.tomcat", Label: "添加 Tomcat", Method: http.MethodPost, Path: "/api/nodes/n/tomcat"},
+	{ID: "service.add.existing", Label: "登记或接管已有服务（JAR、进程、中间件）", Method: http.MethodPost, Path: "/api/nodes/n/existing-service"},
 	{ID: "service.edit", Label: "修改与删除服务", Method: http.MethodPut, Path: "/api/nodes/n/services/app"},
 	{ID: "service.control", Label: "启动、停止、重启服务", Method: http.MethodPost, Path: "/api/nodes/n/services/app/start"},
 	{ID: "service.jar", Label: "更新与回滚 JAR、容器镜像", Method: http.MethodPost, Path: "/api/nodes/n/services/app/jar"},
@@ -75,7 +89,7 @@ func defaultRoles() map[string]roleDefinition {
 		"viewer":    {"dashboard", "machines", "monitoring", "services", "files", "logs"},
 	}
 	for _, item := range []struct{ id, name string }{{"admin", "超级管理员"}, {"manager", "管理员"}, {"operator", "运维"}, {"developer", "开发"}, {"viewer", "只读"}} {
-		role := roleDefinition{ID: item.id, Name: item.name, Base: item.id, Builtin: true, MenuVersion: 2}
+		role := roleDefinition{ID: item.id, Name: item.name, Base: item.id, Builtin: true, MenuVersion: roleVersion}
 		if item.id == "admin" {
 			for _, menu := range roleMenuCatalog {
 				role.Menus = append(role.Menus, menu.ID)
@@ -128,6 +142,10 @@ func (s *accountStore) loadRoles() error {
 			}
 			role.MenuVersion = 2
 		}
+		if role.MenuVersion < 3 {
+			role.Actions = migrateServiceAdd(role.Actions)
+			role.MenuVersion = 3
+		}
 		if _, exists := loaded[role.ID]; exists {
 			return fmt.Errorf("角色文件包含重复角色 %s", role.ID)
 		}
@@ -144,6 +162,22 @@ func (s *accountStore) loadRoles() error {
 	loaded["admin"] = s.roles["admin"]
 	s.roles = loaded
 	return nil
+}
+
+func migrateServiceAdd(actions []string) []string {
+	has := make(map[string]bool, len(actions))
+	for _, id := range actions {
+		has[id] = true
+	}
+	if !has["service.add"] {
+		return actions
+	}
+	for _, id := range splitServiceAdd {
+		if !has[id] {
+			actions = append(actions, id)
+		}
+	}
+	return actions
 }
 
 func validateRoleDefinition(role roleDefinition) error {
@@ -229,7 +263,7 @@ func (s *accountStore) saveRole(role roleDefinition) error {
 		return fmt.Errorf("超级管理员角色不可修改")
 	}
 	role.Builtin = validAccountRole(role.ID)
-	role.MenuVersion = 2
+	role.MenuVersion = roleVersion
 	if err := validateRoleDefinition(role); err != nil {
 		return err
 	}
@@ -293,6 +327,34 @@ func (s *accountStore) actionAllowed(roleID, method, path string) bool {
 		return validAccountRole(roleID)
 	}
 	for _, action := range role.Actions {
+		if routeActionIncludes(id, action) {
+			return true
+		}
+	}
+	return false
+}
+
+// routeActionIncludes reports whether a route's action ("a" or "a|b") is
+// satisfied by the operation id.
+func routeActionIncludes(route, id string) bool {
+	for _, want := range strings.Split(route, "|") {
+		if want == id {
+			return true
+		}
+	}
+	return false
+}
+
+// roleHasAction reports whether a role holds one operation; admin holds all.
+func (s *accountStore) roleHasAction(roleID, id string) bool {
+	if roleID == "admin" {
+		return true
+	}
+	role, ok := s.rolePermissions(roleID)
+	if !ok {
+		return false
+	}
+	for _, action := range role.Actions {
 		if action == id {
 			return true
 		}
@@ -343,12 +405,12 @@ func (s *accountStore) effectiveRole(roleID, base, method, path string) string {
 	// their default preset is explicitly selected by the administrator.
 	defaults := defaultRoles()[role.Base]
 	for _, item := range defaults.Actions {
-		if item == id {
+		if routeActionIncludes(id, item) {
 			return base
 		}
 	}
 	for _, item := range role.Actions {
-		if item == id {
+		if routeActionIncludes(id, item) {
 			return "manager"
 		}
 	}

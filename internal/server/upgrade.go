@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"jarpilot/internal/upgradebackup"
 	"jarpilot/internal/version"
 	"os"
 	"os/exec"
@@ -299,19 +299,24 @@ func copyUpgradeFile(src, dst, wantSHA string, wantSize int64) (err error) {
 
 // Identify the program and target platform before executing its version probe.
 func validateServerBinary(path string) (string, error) {
-	info, err := buildinfo.ReadFile(path)
-	if err != nil || info.Path != "jarpilot/cmd/jarpilot-server" {
-		return "", fmt.Errorf("请选择构建好的 jarpilot-server 二进制，不能上传 Agent、压缩包或其它文件")
+	// Antivirus and endpoint security often hold or block a program that was
+	// just written; wait for them as the replacement step does.
+	deadline := time.Now().Add(upgradeFileWait)
+	if err := waitReadable(path, upgradeFileWait); err != nil {
+		return "", errors.New(unreadableProgram(err))
 	}
-	settings := map[string]string{}
-	for _, setting := range info.Settings {
-		settings[setting.Key] = setting.Value
+	if problem := serverProgramProblem(path, runtime.GOOS, runtime.GOARCH, "本控制端"); problem != "" {
+		return "", errors.New(problem)
 	}
-	if settings["GOOS"] != runtime.GOOS || settings["GOARCH"] != runtime.GOARCH {
-		return "", fmt.Errorf("文件平台 %s/%s 与当前控制端 %s/%s 不一致", settings["GOOS"], settings["GOARCH"], runtime.GOOS, runtime.GOARCH)
-	}
-	version, err := runUpgradeProbe(path, "--version")
+	var version string
+	err := upgradebackup.RetryBusy(time.Until(deadline), func() (err error) {
+		version, err = runUpgradeProbe(path, "--version")
+		return err
+	})
 	if err != nil {
+		if upgradebackup.FileBusy(err) {
+			return "", fmt.Errorf("新程序无法运行（--version）: %w；%s", err, antivirusHint)
+		}
 		return "", fmt.Errorf("新程序无法运行（--version）: %w", err)
 	}
 	version = strings.TrimSpace(version)

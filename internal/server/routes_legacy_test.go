@@ -190,8 +190,16 @@ func legacyRoleActionForRoute(method, path string) string {
 		return "service.logs"
 	case "jar-preflight":
 		return "service.jar"
-	case "tomcat", "nacos", "binary-service", "existing-service":
-		return "service.add"
+	case "tomcat":
+		return "service.add.tomcat"
+	case "nacos":
+		return "service.add.nacos"
+	case "binary-service":
+		return "service.add.cache|service.add.storage"
+	case "containers":
+		return "service.add.container"
+	case "existing-service":
+		return "service.add.existing"
 	case "services":
 		if len(parts) == 2 {
 			return "service.add"

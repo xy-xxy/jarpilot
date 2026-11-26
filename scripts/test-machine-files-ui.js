@@ -54,7 +54,7 @@ const run=`<script>(async()=>{
  const longName=document.querySelector('#machineFilesTree button.mf-name[data-machine-path="/tmp/demo/sub/'+long+'"]'),longRow=longName.closest('.mf-row'),label=longName.querySelector('.mf-label');
  assert(label.scrollWidth>label.clientWidth&&getComputedStyle(label).textOverflow==='ellipsis'&&label.title===long,'long name is not shortened with a full-name tooltip');
  const oneLine=row=>{const r=[...row.children].map(c=>c.getBoundingClientRect());return Math.max(...r.map(b=>b.top))<Math.min(...r.map(b=>b.bottom))};
- assert(oneLine(longRow)&&longRow.getBoundingClientRect().right<=el('machineFilesTree').getBoundingClientRect().right+1,'long name pushed buttons off the line');
+ assert(oneLine(longRow)&&longRow.getBoundingClientRect().right<=el('machineFilesTree').getBoundingClientRect().right+1,'long name pushed the details off the line');
  machineTest.files['/tmp/demo/sub'].pop();await machineFilesLoad('/tmp/demo/sub');
  assert(folder().querySelector('.mf-caret').textContent==='▾'&&folder().getAttribute('aria-expanded')==='true','expanded folder arrow did not turn down');
  folder().click();assert(!document.getElementById('machineFilesTree').textContent.includes('inside.txt'),'clicking the arrow again did not collapse');
@@ -64,12 +64,8 @@ const run=`<script>(async()=>{
  await machineFilesUp();assert(el('machineFilesPath').value==='/tmp/demo'&&machineFilesState.root==='/tmp/demo','上一级 did not go up from the path box folder');
  machineFilesState.uploadTarget='/tmp/demo';
  await machineFilesToggle('/tmp/demo/sub');
- const fileMore=[...document.querySelectorAll('#machineFilesTree select[data-machine-kind="file"]')].find(s=>s.dataset.machinePath==='/tmp/demo/file.txt');
- const dirMore=[...document.querySelectorAll('#machineFilesTree select[data-machine-kind="dir"]')].find(s=>s.dataset.machinePath==='/tmp/demo/sub');
- assert(fileMore&&[...fileMore.options].map(o=>o.textContent).join(',')==='更多,编辑,移动,重命名,删除','file more is not the requested dropdown');
- assert(dirMore&&[...dirMore.options].map(o=>o.textContent).join(',')==='更多,上传,下载,重命名,删除','folder more is not the requested dropdown');
- const copyFor=p=>[...document.querySelectorAll('#machineFilesTree button')].find(b=>b.dataset.machinePath===p&&b.textContent==='复制路径');
- assert(!copyFor('/tmp/demo/sub')&&copyFor('/tmp/demo/file.txt'),'copy path should be offered on files only');
+ // Rows carry only the name and details; every action is in the right-click menu.
+ assert(!document.querySelector('#machineFilesTree select, #machineFilesTree .mf-actions')&&[...document.querySelectorAll('#machineFilesTree .mf-row')].every(row=>row.querySelectorAll('button').length<=1),'rows still carry action buttons');
  await machineFilesCopyPath('/tmp/demo/file.txt');assert(machineTest.copied==='/tmp/demo/file.txt','absolute path not copied');
  // The right-click menu replaces the browser's and lists the row's actions plus creating a folder.
  const rowOf=p=>document.querySelector('#machineFilesTree .mf-row[data-mf-path="'+p+'"]'),menu=()=>el('machineFilesMenu');
@@ -96,6 +92,20 @@ const run=`<script>(async()=>{
  assert(items()==='新建文件夹,上传文件,刷新'&&menu().querySelector('.mf-menu-title').textContent===current,'empty-space menu: '+items());
  pick('新建文件夹');await new Promise(r=>setTimeout(r,50));
  assert(machineTest.calls.some(p=>p.op==='mkdir'&&p.path===current&&p.new_name==='made-here'),'empty-space folder not created in the current folder');
+ // A name that opens nothing still takes focus, so Shift+F10 reaches its menu.
+ machineTest.files['/tmp/demo'].push({name:'blob.bin',is_regular:true,editable:false,size:9,mod_time:'2026-11-15 10:00'});await machineFilesRefresh();
+ const blob=rowOf('/tmp/demo/blob.bin').querySelector('.mf-name');blob.focus();
+ assert(document.activeElement===blob&&rightClick(blob,0,0)&&items()==='查看(off),编辑(off),下载,复制路径,移动,重命名,删除,在所在文件夹新建文件夹','keyboard menu on a plain file: '+items());
+ closeMachineFilesMenu();
+ // A long press opens the menu on touch screens, and lifting the finger does not also click the row.
+ const treeBox=el('machineFilesTree'),fileName2=rowOf('/tmp/demo/file.txt').querySelector('.mf-name');
+ machineFilesTouch({touches:[{clientX:50,clientY:60}],target:fileName2,currentTarget:treeBox});await new Promise(r=>setTimeout(r,650));
+ let lifted=false;machineFilesTouchEnd({cancelable:true,preventDefault(){lifted=true}});
+ assert(!menu().hidden&&menu().querySelector('.mf-menu-title').textContent==='file.txt'&&lifted,'long press did not open the menu');
+ closeMachineFilesMenu();
+ machineFilesTouch({touches:[{clientX:50,clientY:60}],target:fileName2,currentTarget:treeBox});machineFilesTouchMove({touches:[{clientX:50,clientY:120}]});await new Promise(r=>setTimeout(r,650));
+ assert(menu().hidden,'scrolling the tree opened the menu');
+ machineTest.files['/tmp/demo']=machineTest.files['/tmp/demo'].filter(f=>f.name!=='blob.bin');await machineFilesRefresh();
  nodes.find(n=>n.id==='n').machine_file_mkdir=false;machineFilesState.advanced=false;
  rightClick(rowOf('/tmp/demo/sub'));const off=[...menu().querySelectorAll('button')].find(b=>b.textContent==='新建文件夹');
  assert(off.disabled&&off.title.includes('升级')&&items().includes('重命名(off)')&&items().includes('进入')&&!items().includes('进入(off)'),'old Agent menu: '+items());

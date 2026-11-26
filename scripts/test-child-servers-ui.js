@@ -24,7 +24,7 @@ window.childTest = { calls: [], confirms: [], statusReads: 0,
     { id: 'aa11bb22', name: '测试 <img src=x onerror="window.childInjected=1">', url: 'https://10.9.0.2:7700', username: 'link', has_ca: true, online: false, error: '下级控制端的加密公钥与添加时记录的不一致', key_changed: true, nodes: 1, online_nodes: 0 },
   ] };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
-window.confirm = text => { childTest.confirms.push(text); return true; };
+window.confirm = text => { childTest.confirms.push(text); return childTest.confirmAnswer !== false; };
 window.fetch = async (url, options = {}) => {
   const request = { url, method: options.method || 'GET', body: typeof options.body === 'string' && options.body ? JSON.parse(options.body) : undefined };
   childTest.calls.push(request);
@@ -141,8 +141,14 @@ const run = `<script>
     upgradeButton('c1a2b3c4').click();
     await until(() => el('childUpgradeFile'), 'upgrade panel has no file picker');
     assert(el('childRows').textContent.includes('下级平台 linux/amd64') && el('childRows').textContent.includes('当前版本 0.66.0'), 'upgrade panel lacks the platform');
+    assert(el('childUpgradeFile').closest('label').textContent.includes('选择 jarpilot-server-linux-amd64'), 'picker does not name the release file');
+    childTest.confirmAnswer = false;
+    await pickChildUpgrade(new File([new Uint8Array(3000)], 'jarpilot-agent-linux-amd64'));
+    assert(childTest.confirms.at(-1).includes('应选择：jarpilot-server-linux-amd64') && childTest.confirms.at(-1).includes('已选择：jarpilot-agent-linux-amd64') && childTest.confirms.at(-1).includes('文件名与应选的不同'), 'wrong file name not pointed out: ' + childTest.confirms.at(-1));
+    assert(!childTest.calls.some(call => call.url.startsWith('/api/children/upgrade?')), 'declined upgrade was uploaded');
+    childTest.confirmAnswer = true;
     await pickChildUpgrade(new File([new Uint8Array(3000)], 'jarpilot-server-linux-amd64'));
-    assert(childTest.confirms.some(text => text.includes('生产二区') && text.includes('linux/amd64') && text.includes('jarpilot-server-linux-amd64')), 'upgrade not confirmed with the platform');
+    assert(childTest.confirms.at(-1).includes('生产二区') && childTest.confirms.at(-1).includes('linux/amd64') && childTest.confirms.at(-1).includes('已选择：jarpilot-server-linux-amd64') && !childTest.confirms.at(-1).includes('文件名与应选的不同'), 'upgrade not confirmed with the platform');
     assert(childTest.calls.some(call => call.method === 'POST' && call.url === '/api/children/upgrade?id=c1a2b3c4'), 'upgrade not submitted');
     assert(upgradeButton('c1a2b3c4').textContent === '升级中…' && !el('childRows').textContent.includes('关闭'), 'busy upgrade can be closed');
     for (let i = 0; i < 800 && childUpgrade.phase !== 'succeeded'; i++) await sleep(10);

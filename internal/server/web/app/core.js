@@ -146,15 +146,21 @@ function assignedAnyRoleAction(ids) { return svUpgradeRoleReady && (myRoleAction
 function canManage() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || assignedAnyRoleAction(['accounts.manage','machine.reboot','machine.terminal','machine.files','machine.web','agent.upgrade','machine.group','jdk.manage','operations.cancel'])); }
 function canMachineWeb() { return assignedRoleAction('machine.web', myRole === 'admin' || myRole === 'manager'); }
 function canMachineFiles() { return assignedRoleAction('machine.files', myRole === 'admin' || myRole === 'manager'); }
-function canServiceOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator' || myRole === 'developer' || assignedAnyRoleAction(['service.add','service.edit','service.control','service.jar','service.file','service.backup','service.logs','service.console'])); }
-function canAddService() { return assignedRoleAction('service.add', canServiceOperate()); }
+// One operation per kind of service that can be added (each button of "添加服务").
+const serviceAddActionIDs = ['service.add','service.add.nacos','service.add.cache','service.add.storage','service.add.container','service.add.tomcat','service.add.existing'];
+function canServiceOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator' || myRole === 'developer' || assignedAnyRoleAction([...serviceAddActionIDs,'service.edit','service.control','service.jar','service.file','service.backup','service.logs','service.console'])); }
+// Any kind, or the given one.
+function canAddService(kind) {
+  if (kind) return assignedRoleAction(kind, canServiceOperate());
+  return svUpgradeRoleReady && (myRoleActions === null ? canServiceOperate() : serviceAddActionIDs.some(id => myRoleActions.has(id)));
+}
 function canAddMachine() { return assignedRoleAction('machine.add', canOperate() || myRole === 'developer'); }
 function canProxyOperate() { return roleMenuAllowed('proxy') && assignedRoleAction('proxy.manage', canManage() || myRole === 'developer'); }
 function canManageFilesAndBackups() { return assignedRoleAction('service.file', canServiceOperate()) || assignedRoleAction('service.backup', canServiceOperate()); }
 function canRebootMachine() { return assignedRoleAction('machine.reboot', canManage()); }
 function canManageAccounts() { return roleMenuAllowed('accounts') && assignedRoleAction('accounts.manage', canManage()); }
 function nodeGroupsAdmin() { return assignedRoleAction('machine.group', canManage()) && (myRole === 'admin' || myAllNodes); }
-function canOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator' || assignedAnyRoleAction(['machine.add','machine.remove','service.add','service.edit','service.control','service.jar','service.file','service.backup'])); }
+function canOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator' || assignedAnyRoleAction(['machine.add','machine.remove',...serviceAddActionIDs,'service.edit','service.control','service.jar','service.file','service.backup'])); }
 
 async function refreshNodeGroups(force = false) {
   if ((nodeGroupsLoading || nodeGroupOrderSyncing) && !force) return false;
@@ -849,9 +855,10 @@ function renderMain() {
         <button id="machineRebootCancelBtn" onclick="closeNodeActionsMenu();cancelMachineReboot()" hidden>取消重启</button>` : ''}
     </div></details>
     <button class="node-head-action node-head-jdk" data-icon="▣" ${n.online ? '' : 'disabled'} onclick="openJdk()">JDK 管理</button>
-    ${canAddService()
-      ? `<button id="existingServiceBtn" class="node-head-action node-head-add" data-icon="＋" ${n.online ? '' : 'disabled'} onclick="${n.existing_services ? 'toggleExistingService()' : 'toggleAdd(true)'}">添加服务</button>
-        <button id="containerServiceBtn" class="node-head-action node-head-add" data-icon="▤" ${!n.online ? 'disabled' : n.containers ? '' : 'disabled title="目标 Agent 需升级到 0.65.0 后才能部署容器"'} onclick="toggleContainer(true)">部署容器</button>` : ''}
+    ${serviceAddActionIDs.some(id => id !== 'service.add.container' && canAddService(id))
+      ? `<button id="existingServiceBtn" class="node-head-action node-head-add" data-icon="＋" ${n.online ? '' : 'disabled'} onclick="openAddService()">添加服务</button>` : ''}
+    ${canAddService('service.add.container')
+      ? `<button id="containerServiceBtn" class="node-head-action node-head-add" data-icon="▤" ${!n.online ? 'disabled' : n.containers ? '' : 'disabled title="目标 Agent 需升级到 0.65.0 后才能部署容器"'} onclick="toggleContainer(true, true)">部署容器</button>` : ''}
     ${svUpgradeRoleReady && canManage() && n.online && nodeExpectedVersion(n) && n.version !== nodeExpectedVersion(n)
       ? `<button class="node-head-action node-head-upgrade" data-icon="⇧" onclick="pickAgentUp()"
            title="${n.preserve_upgrade ? '保留受管 JAR 进程与 PID，重启 Agent' : '旧版 Agent 首次迁移需要安排维护，暂不支持保留进程升级'}${n.child ? '；请上传与下级控制端同版本的 Agent' : ''}">升级 Agent ${esc(n.version)}→${esc(nodeExpectedVersion(n))}</button>`
@@ -1387,7 +1394,8 @@ function syncServiceDrawerNode() {
   serviceDrawerMode = null;
 }
 
-function openServiceDrawer(mode) {
+// solo hides the kind picker: the machine header's "部署容器" opens only that form.
+function openServiceDrawer(mode, solo = false) {
   const id = selId;
   if (!serviceDrawerAllowed(id) || (mode === 'existing' && !existingActionAllowed(id))) return false;
   syncServiceDrawerNode();
@@ -1401,6 +1409,8 @@ function openServiceDrawer(mode) {
   showTomcat = mode === 'tomcat';
   const node = nodes.find(n => n.id === id), labels = { add: '添加服务', existing: '添加服务', tomcat: '添加 Tomcat', nacos: '部署 Nacos', cache: '缓存服务', storage: '文件服务', container: '部署容器' };
   document.getElementById('serviceDrawerTitle').textContent = labels[mode] + ' · ' + (node.label || node.name || id);
+  document.getElementById('serviceDrawerTabs').hidden = !!solo;
+  syncServiceKindGroups();
   for (const [key, wrapId, tabId] of [['add', 'addWrap', 'serviceTabAdd'], ['existing', 'existingWrap', 'serviceTabExisting'], ['tomcat', 'tcWrap', 'serviceTabTomcat'], ['nacos', 'nacosWrap', 'serviceTabNacos'], ['cache', 'cacheWrap', 'serviceTabCache'], ['storage', 'storageWrap', 'serviceTabStorage'], ['container', 'containerWrap', 'serviceTabContainer']]) {
     document.getElementById(wrapId).hidden = key !== mode;
     const tab = document.getElementById(tabId);
@@ -1471,9 +1481,33 @@ function syncExistingNode() {
   existingActiveNode = selId;
 }
 
+// The header's "添加服务" opens the first kind this account may add: the
+// existing-service form as before, then a new JAR, then the others.
+function openAddService() {
+  const node = nodes.find(n => n.id === selId);
+  if (!node) return;
+  const kinds = [['service.add.existing', node.existing_services, () => toggleExistingService()], ['service.add', true, () => toggleAdd(true)],
+    ['service.add.nacos', node.nacos_install, () => toggleNacos(true)], ['service.add.cache', node.binary_service_install, () => toggleBinaryService('cache', true)],
+    ['service.add.storage', node.binary_service_install, () => toggleBinaryService('storage', true)], ['service.add.tomcat', true, () => toggleTomcat(true)],
+    ['service.add.container', node.containers, () => toggleContainer(true)]].filter(([id]) => canAddService(id));
+  const kind = kinds.find(([, supported]) => supported);
+  if (kind) kind[2]();
+  else if (kinds.length) toast('这台机器的 Agent 需要升级后，才能添加当前账号可添加的服务类型。', true);
+}
+// A heading of the kind picker hides with all of its buttons.
+function syncServiceKindGroups() {
+  let heading = null, shown = false;
+  const close = () => { if (heading) heading.hidden = !shown; };
+  for (const element of document.getElementById('serviceDrawerTabs').children) {
+    if (element.classList.contains('kind-group')) { close(); heading = element; shown = false; }
+    else if (!element.dataset.roleHidden) shown = true;
+  }
+  close();
+}
+
 function existingNodeAllowed(id) {
   const node = nodes.find(n => n.id === id);
-  return !!(canAddService() && node && node.online && node.existing_services);
+  return !!(canAddService('service.add.existing') && node && node.online && node.existing_services);
 }
 
 function existingActionAllowed(id) {

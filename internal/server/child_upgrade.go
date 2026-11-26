@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -62,26 +63,34 @@ func (a *apiServer) childUpgradeRefusal(state *childState) string {
 	return ""
 }
 
+type childServerInfo struct {
+	Version string `json:"version"`
+	Sysinfo struct {
+		OS   string `json:"os"`
+		Arch string `json:"arch"`
+	} `json:"sysinfo"`
+	Upgrade struct {
+		Supported bool   `json:"supported"`
+		Busy      bool   `json:"busy"`
+		Reason    string `json:"reason"`
+	} `json:"upgrade"`
+}
+
+func childInfo(ctx context.Context, state *childState) (childServerInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var info childServerInfo
+	_, err := state.client.getJSON(ctx, "/api/server/info", 4<<20, &info)
+	return info, err
+}
+
 func (a *apiServer) childUpgradeInfo(w http.ResponseWriter, r *http.Request, state *childState) {
 	if refusal := a.childUpgradeRefusal(state); refusal != "" {
 		writeErr(w, http.StatusConflict, errors.New(refusal))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	var info struct {
-		Version string `json:"version"`
-		Sysinfo struct {
-			OS   string `json:"os"`
-			Arch string `json:"arch"`
-		} `json:"sysinfo"`
-		Upgrade struct {
-			Supported bool   `json:"supported"`
-			Busy      bool   `json:"busy"`
-			Reason    string `json:"reason"`
-		} `json:"upgrade"`
-	}
-	if _, err := state.client.getJSON(ctx, "/api/server/info", 4<<20, &info); err != nil {
+	info, err := childInfo(r.Context(), state)
+	if err != nil {
 		writeChildError(w, state, err)
 		return
 	}
@@ -132,6 +141,22 @@ func (a *apiServer) upgradeChildServer(w http.ResponseWriter, r *http.Request, s
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("升级文件为空"))
 		return
 	}
+	// Name a wrong file here, before sending it: an older child only says
+	// that the file is not a jarpilot-server program.
+	a.operationPhase(r, "正在检查升级文件", 0, 0)
+	info, err := childInfo(r.Context(), state)
+	if err != nil {
+		writeChildError(w, state, err)
+		return
+	}
+	check := a.checkServerProgram
+	if check == nil {
+		check = serverProgramProblem
+	}
+	if problem := check(path, info.Sysinfo.OS, info.Sysinfo.Arch, childDisplayName(state)); problem != "" {
+		writeErr(w, http.StatusBadRequest, errors.New(problem))
+		return
+	}
 	a.operationPhase(r, "正在转发到"+childDisplayName(state), 0, 0)
 	upload, err := a.sendFileToChild(r, state, "/api/server/upgrade", fileID, path, size, map[string]string{"filename": fields["filename"]})
 	if err != nil {
@@ -146,5 +171,25 @@ func (a *apiServer) upgradeChildServer(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	a.children.wake(state.cfg.ID)
+	if resp.StatusCode == http.StatusBadRequest {
+		message := readChildError(resp)
+		if strings.HasPrefix(message, oldServerProgramRefusal) {
+			message = oldChildUnreadable(state, info.Sysinfo.OS, info.Sysinfo.Arch)
+		}
+		writeErr(w, http.StatusBadRequest, errors.New(message))
+		return
+	}
 	writeChildResponse(w, state, resp)
+}
+
+// oldServerProgramRefusal is how a child before 0.66.1 refuses an upgrade
+// file it cannot read, even when the file is the right program.
+const oldServerProgramRefusal = "请选择构建好的 jarpilot-server 二进制"
+
+func oldChildUnreadable(state *childState, goos, goarch string) string {
+	message := fmt.Sprintf("%s没能读取收到的新程序。一级已确认它是 %s/%s 的 jarpilot-server，转发时也逐片核对了下级保存的内容，所以不是选错了文件；旧版下级把“读不了文件”也报成“请选择构建好的 jarpilot-server 二进制”。", childDisplayName(state), goos, goarch)
+	if goos == "windows" {
+		return message + "在 Windows 上，这通常是杀毒或安全软件拦截或隔离了刚写入的新程序（jarpilot-server.exe.new-….exe）：请在下级机器的杀毒软件里查看拦截、隔离记录并放行，或把下级控制端程序所在目录加入信任区，然后重试；也可以在下级机器上手工替换程序。"
+	}
+	return message + "请检查下级机器上的安全软件、磁盘空间和程序目录权限，然后重试；也可以在下级机器上手工替换程序。"
 }

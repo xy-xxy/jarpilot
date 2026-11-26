@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -56,6 +57,78 @@ func TestValidateServerRejectsOtherFiles(t *testing.T) {
 	}
 	if _, err := validateServerBinary(exe); err == nil {
 		t.Fatal("test binary accepted as server")
+	}
+}
+
+func TestServerBuildProblemNamesTheFile(t *testing.T) {
+	build := func(path, goos, goarch string) *debug.BuildInfo {
+		return &debug.BuildInfo{Path: path, Settings: []debug.BuildSetting{{Key: "GOOS", Value: goos}, {Key: "GOARCH", Value: goarch}}}
+	}
+	for _, tc := range []struct {
+		info         *debug.BuildInfo
+		goos, goarch string
+		says         []string
+	}{
+		{build("jarpilot/cmd/jarpilot-server", "windows", "amd64"), "windows", "amd64", nil},
+		{build("jarpilot/cmd/jarpilot-server", "windows", "amd64"), "", "", nil},
+		{build("jarpilot/cmd/jarpilot-agent", "windows", "amd64"), "windows", "amd64", []string{"Agent 程序", "jarpilot-server-windows-amd64.exe"}},
+		{build("jarpilot/cmd/jarpilot-server", "windows", "386"), "windows", "amd64", []string{"windows/386", "下级控制端「a」是 windows/amd64", "jarpilot-server-windows-amd64.exe"}},
+		{build("jarpilot/cmd/jarpilot-server", "linux", "amd64"), "linux", "arm64", []string{"linux/amd64", "jarpilot-server-linux-arm64"}},
+		{build("example.com/tool", "linux", "amd64"), "linux", "amd64", []string{"其它 Go 程序（example.com/tool）"}},
+		{build("jarpilot/cmd/jarpilot-agent", "linux", "amd64"), "", "", []string{"Agent 程序", "与控制端平台对应"}},
+	} {
+		got := serverBuildProblem(tc.info, tc.goos, tc.goarch, "下级控制端「a」")
+		if (got == "") != (tc.says == nil) {
+			t.Fatalf("%s %v for %s/%s: %q", tc.info.Path, tc.info.Settings, tc.goos, tc.goarch, got)
+		}
+		for _, part := range tc.says {
+			if !strings.Contains(got, part) {
+				t.Fatalf("%q does not say %q", got, part)
+			}
+		}
+	}
+	if strings.HasSuffix(serverProgramName("linux", "amd64"), ".exe") || serverProgramName("windows", "386") != "jarpilot-server-windows-386.exe" {
+		t.Fatal("release file names")
+	}
+}
+
+func TestDescribeUnknownFile(t *testing.T) {
+	dir := t.TempDir()
+	for name, tc := range map[string]struct {
+		contents []byte
+		says     string
+	}{
+		"zip":   {append([]byte("PK\x03\x04"), make([]byte, 2048)...), "zip 压缩包（大小 2.0 KB）"},
+		"gz":    {[]byte{0x1f, 0x8b, 8}, "gzip/tar.gz 压缩包（大小 3 字节）"},
+		"pe":    {append([]byte("MZ"), make([]byte, 3<<20)...), "可执行程序，但读不到 Go 构建信息（大小 3.0 MB"},
+		"elf":   {[]byte("\x7fELF"), "可执行程序"},
+		"macho": {[]byte{0xcf, 0xfa, 0xed, 0xfe}, "可执行程序"},
+		"empty": {nil, "无法识别（大小 0 字节"},
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, tc.contents, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := describeUnknownFile(path); !strings.Contains(got, tc.says) {
+			t.Fatalf("%s: %q", name, got)
+		}
+	}
+}
+
+func TestUnreadableProgramIsNotCalledTheWrongFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "jarpilot-server.new-1")
+	_, err := os.Open(missing)
+	for _, message := range []string{unreadableProgram(err), serverProgramProblem(missing, "windows", "amd64", "本控制端")} {
+		if !strings.Contains(message, "隔离") || !strings.Contains(message, "信任区") || strings.Contains(message, missing) || strings.Contains(message, "不是 jarpilot-server") {
+			t.Fatalf("missing program: %q", message)
+		}
+	}
+	message := unreadableProgram(&os.PathError{Op: "open", Path: missing, Err: errors.New("Access is denied.")})
+	if !strings.Contains(message, "读取新程序失败（Access is denied.）") || strings.Contains(message, missing) {
+		t.Fatalf("denied program: %q", message)
+	}
+	if _, err := validateServerBinary(missing); err == nil || !strings.Contains(err.Error(), "隔离") {
+		t.Fatalf("validate missing program: %v", err)
 	}
 }
 

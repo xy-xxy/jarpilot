@@ -263,20 +263,30 @@ async function sendContainerRequest(url, parts, fields, label) {
 }
 
 // ---- 添加服务 ----
-let containerInfo = null;
-function toggleContainer(open) {
+let containerInfo = null, containerRunDirty = false;
+// solo: opened from the machine header, showing only this form.
+function toggleContainer(open, solo = false) {
   const shouldOpen = open === undefined ? !serviceDrawerIs('container') : open;
   if (!shouldOpen) { if (serviceDrawerIs('container')) closeDrawers(); return; }
   const node = nodes.find(n => n.id === selId);
-  if (!node || !node.containers || !openServiceDrawer('container')) return;
+  if (!node || !node.containers || !openServiceDrawer('container', solo)) return;
   const nodeId = serviceDrawerNode, wrap = document.getElementById('containerWrap');
   if (!document.getElementById('containerFields')) {
     const spec = { container: {} };
+    containerRunDirty = false;
     wrap.innerHTML = `<fieldset id="containerFields" class="plain-fieldset">
       <div id="ct_runtime" class="d-note" role="status">正在读取目标机器的容器环境…</div>
-      <details class="form-sec" id="ct_import"><summary>从 docker run 命令填写<small>粘贴现成的命令，自动拆到下面各项</small></summary>
-        <textarea id="ct_run" rows="4" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace" placeholder="docker run -d --name shop -p 8080:80 -v /data/shop:/data -e TZ=Asia/Shanghai shop:1.2"></textarea>
-        <div class="responsive-toolbar" style="margin:8px 0"><button type="button" onclick="importDockerRun()">填入表单</button><span id="ct_run_note" class="d-note" style="margin:0" role="status"></span></div></details>
+      <div id="ct_tabs" class="page-tabs" role="tablist" aria-label="部署容器" onkeydown="containerTabKey(event)">
+        <button type="button" role="tab" id="ct_tab_command" aria-controls="ct_pane_command" onclick="setContainerTab('command')">命令</button>
+        <button type="button" role="tab" id="ct_tab_other" aria-controls="ct_pane_other" onclick="setContainerTab('other')">其他</button>
+      </div>
+      <div id="ct_pane_command" role="tabpanel" aria-labelledby="ct_tab_command">
+        <section class="form-sec"><h3>docker run 命令</h3>
+          <div class="f-hint" style="margin:0 0 8px">粘贴现成的命令，点“填入表单”拆到“其他”标签的各项，也可以直接部署。镜像不在机器上时，到“其他”里上传镜像包或选择拉取。</div>
+          <textarea id="ct_run" rows="6" spellcheck="false" aria-label="docker run 命令" style="width:100%;font-family:ui-monospace,monospace" placeholder="docker run -d --name shop -p 8080:80 -v /data/shop:/data -e TZ=Asia/Shanghai shop:1.2" oninput="containerRunDirty=true"></textarea>
+          <div class="responsive-toolbar" style="margin:8px 0 0"><button type="button" onclick="importDockerRun()">填入表单</button><span id="ct_run_note" class="d-note" style="margin:0" role="status"></span></div></section>
+      </div>
+      <div id="ct_pane_other" role="tabpanel" aria-labelledby="ct_tab_other" hidden>
       <section class="form-sec"><h3>镜像</h3>${containerSourceHtml('ct')}</section>
       <section class="form-sec"><h3>基本信息</h3><div class="form-grid">
         <div><label for="ct_name">服务名 *</label><input id="ct_name" placeholder="shop" oninput="containerNameChanged()"><div class="f-hint">也是容器名，机器内唯一</div></div>
@@ -294,6 +304,7 @@ function toggleContainer(open) {
       </div></section>
       <details class="form-sec" id="ct_more"><summary>更多设置<small>启动命令、资源上限、其它 docker 参数</small></summary><div class="form-grid">${containerAdvancedHtml('ct', spec)}
         <div><label for="ct_depends">启动依赖</label><input id="ct_depends" placeholder="service-b, service-c"><div class="f-hint">同一机器上要先启动的服务名，逗号分隔</div></div></div></details>
+      </div>
       <div id="containerError" class="err-text" role="alert"></div>
       <div id="containerResult" class="d-note" role="status"></div>
       <div class="form-actions"><span class="d-foot-note">容器由 Docker 运行，Agent 停止或升级不影响它。</span><button onclick="addContainer(false)">只部署</button><button class="primary" onclick="addContainer(true)">部署并启动</button></div>
@@ -302,8 +313,26 @@ function toggleContainer(open) {
     containerInfo = null;
     loadContainerInfo('ct', nodeId, () => serviceDrawerIs('container', nodeId) && !!document.getElementById('ct_runtime')).then(info => { if (info) { containerInfo = info; containerNameChanged(); } });
   }
+  setContainerTab('command'); // every opening starts on the command
   document.getElementById('containerFields').disabled = serviceCreateBusy.has(JSON.stringify([nodeId, 'container']));
 }
+function setContainerTab(tab) {
+  for (const key of ['command', 'other']) {
+    const button = document.getElementById('ct_tab_' + key), pane = document.getElementById('ct_pane_' + key);
+    if (!button || !pane) return;
+    button.setAttribute('aria-selected', String(key === tab));
+    button.tabIndex = key === tab ? 0 : -1;
+    pane.hidden = key !== tab;
+  }
+}
+function containerTabKey(event) {
+  const tab = { ArrowLeft: 'command', ArrowRight: 'other', Home: 'command', End: 'other' }[event.key];
+  if (!tab) return;
+  event.preventDefault();
+  setContainerTab(tab);
+  document.getElementById('ct_tab_' + tab).focus();
+}
+function containerTab() { return document.getElementById('ct_pane_command')?.hidden === false ? 'command' : 'other'; }
 function containerNameChanged() {
   const name = v('ct_name'), old = containerInfo && (containerInfo.containers || []).find(item => item.name === name && item.orphan);
   document.getElementById('ct_replace_row').hidden = !old;
@@ -311,7 +340,8 @@ function containerNameChanged() {
 }
 function importDockerRun() {
   const note = document.getElementById('ct_run_note'), parsed = parseDockerRun(document.getElementById('ct_run').value);
-  if (parsed.error) { note.textContent = parsed.error; return; }
+  if (parsed.error) { note.textContent = parsed.error; return false; }
+  containerRunDirty = false;
   const set = (id, value) => { document.getElementById('ct_' + id).value = value; };
   if (parsed.name) set('name', parsed.name);
   set('ports', parsed.ports.join('\n')); set('mounts', parsed.mounts.join('\n')); set('env', parsed.env.join('\n'));
@@ -323,26 +353,31 @@ function importDockerRun() {
   else { set('image', parsed.image); if (v('ct_source') === 'local') { set('source', 'upload'); containerSourceChanged('ct'); } }
   if (parsed.command.length || parsed.options.length || parsed.memory || parsed.cpus || parsed.entrypoint) document.getElementById('ct_more').open = true;
   containerNameChanged();
-  note.textContent = ['已填入', local ? '' : `镜像 ${parsed.image} 不在机器上，请上传镜像包或选择拉取`, ...parsed.notes].filter(Boolean).join('；') + '。';
+  note.textContent = ['已填入“其他”标签', local ? '' : `镜像 ${parsed.image} 不在机器上，请到“其他”里上传镜像包或选择拉取`, ...parsed.notes].filter(Boolean).join('；') + '。';
+  return true;
 }
 async function addContainer(start) {
   const nodeId = serviceDrawerNode, node = nodes.find(n => n.id === nodeId);
   if (!serviceDrawerAllowed(nodeId) || !node || !node.containers || selId !== nodeId || !serviceDrawerIs('container', nodeId)) return;
   const key = JSON.stringify([nodeId, 'container']); if (serviceCreateBusy.has(key)) return;
+  // Deploying from the command tab uses the pasted command.
+  if (containerTab() === 'command' && containerRunDirty && v('ct_run') && !importDockerRun()) { toast('docker run 命令无法识别：' + document.getElementById('ct_run_note').textContent, true); return; }
+  // Problems are in the form, so show it.
+  const formProblem = message => { setContainerTab('other'); if (message) toast(message, true); };
   const name = v('ct_name');
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]+$/.test(name)) { toast('服务名至少 2 位，只能用英文、数字、点、横线和下划线。', true); return; }
-  if ((node.services || []).some(s => s.name === name)) { toast('服务名已存在，请换一个名称。', true); return; }
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]+$/.test(name)) { formProblem('服务名至少 2 位，只能用英文、数字、点、横线和下划线。'); return; }
+  if ((node.services || []).some(s => s.name === name)) { formProblem('服务名已存在，请换一个名称。'); return; }
   const parts = readContainerSource('ct');
-  if (!parts) return;
+  if (!parts) { formProblem(''); return; }
   const spec = { name, label: v('ct_label') || undefined, container: { image: parts.image }, auto_start: document.getElementById('ct_auto').checked,
     restart: { enabled: document.getElementById('ct_restart').checked, max_retries: retriesVal('ct_retries'), backoff_seconds: 3 } };
   const problem = readContainerConfig('ct', spec);
-  if (problem) { toast(problem, true); document.getElementById('containerError').textContent = problem; return; }
+  if (problem) { formProblem(problem); document.getElementById('containerError').textContent = problem; return; }
   const check = v('ct_check');
   if (check) spec.health_check = { type: check.startsWith('http') ? 'http' : 'tcp', target: check, startup_grace_seconds: 10 };
   const depends = parseServiceDependencies(v('ct_depends'));
   if (depends.length) spec.depends_on = depends;
-  if (depends.includes(name)) { toast('服务不能依赖自身', true); return; }
+  if (depends.includes(name)) { formProblem('服务不能依赖自身'); return; }
   const form = document.getElementById('containerFields'), result = document.getElementById('containerResult'), error = document.getElementById('containerError');
   serviceCreateBusy.add(key); form.disabled = true; error.textContent = '';
   result.textContent = parts.file ? '' : { pull: '正在拉取镜像，大镜像可能需要几分钟…', path: '正在导入镜像包…' }[parts.source.type] || '正在部署…';

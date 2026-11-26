@@ -190,13 +190,19 @@ function redrawChildServers() {
   if (w && w.querySelector('#childCard')) drawChildServers(w);
 }
 
+// The release file name of jarpilot-server for the child's platform, or '' when unknown.
+function childServerProgramName(info) {
+  if (!info || !info.os || !info.arch) return '';
+  return `jarpilot-server-${info.os}-${info.arch}${info.os === 'windows' ? '.exe' : ''}`;
+}
+
 function childUpgradePanelHtml(item) {
-  const u = childUpgrade, info = u.info;
+  const u = childUpgrade, info = u.info, program = childServerProgramName(info);
   const platform = info ? `${info.os || '?'}/${info.arch || '?'}` : '';
   const head = u.loading ? '正在读取下级控制端的平台和版本…' : info ? `下级平台 ${platform} · 当前版本 ${info.version || '未知'}` : '';
   const blocked = info && !u.busy ? (!info.supported ? '下级控制端不支持线上升级：' + (info.reason || '当前运行方式不支持') : info.busy ? '下级控制端已有升级正在进行' : '') : '';
   const picker = info && !u.loading && !u.busy && !blocked
-    ? `<label class="server-upgrade-picker" data-icon="⇧">选择 ${esc(platform)} 的 jarpilot-server 程序<input type="file" id="childUpgradeFile" onchange="const file=this.files[0];this.value='';pickChildUpgrade(file)"></label>` : '';
+    ? `<label class="server-upgrade-picker" data-icon="⇧" title="从发布附件中选择与下级平台对应的控制端程序，不是 Agent，也不是压缩包">选择 ${esc(program || platform + ' 的 jarpilot-server 程序')}<input type="file" id="childUpgradeFile" onchange="const file=this.files[0];this.value='';pickChildUpgrade(file)"></label>` : '';
   const bad = ['failed', 'rolled_back', 'unknown'].includes(u.phase) || !!blocked;
   const message = blocked || u.message;
   return `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><b>升级「${esc(item.name)}」</b><span class="d-note" style="margin:0">${esc(head)}</span>${picker}${u.busy ? '' : '<button type="button" onclick="closeChildUpgrade()">关闭</button>'}</div>
@@ -241,7 +247,9 @@ async function pickChildUpgrade(file) {
   const item = childServers.find(entry => entry.id === childUpgrade.id), info = childUpgrade.info;
   if (!file || !item || !info || childUpgrade.busy || myRole !== 'admin') return;
   if (!file.size) { toast('选择的文件是空的', true); return; }
-  if (!confirm(`升级下级控制端「${item.name}」？\n\n下级平台：${info.os}/${info.arch}，当前版本：${info.version || '未知'}\n请确认选择的是对应平台的 jarpilot-server 程序：\n${file.name}（${fmtSize(file.size)}）\n\n下级控制端会重启，期间它的机器在这里暂时显示离线；它的 Agent 和业务服务不会因此重启。`)) return;
+  const program = childServerProgramName(info);
+  const mismatch = program && file.name !== program ? `\n注意：文件名与应选的不同，请确认它就是 ${program}（不是 Agent，也不是压缩包）。\n` : '';
+  if (!confirm(`升级下级控制端「${item.name}」？\n\n下级平台：${info.os}/${info.arch}，当前版本：${info.version || '未知'}\n应选择：${program || '对应平台的 jarpilot-server 程序'}\n已选择：${file.name}（${fmtSize(file.size)}）\n${mismatch}\n下级控制端会重启，期间它的机器在这里暂时显示离线；它的 Agent 和业务服务不会因此重启。`)) return;
   const id = item.id, run = ++childUpgrade.run;
   Object.assign(childUpgrade, { busy: true, phase: 'uploading', message: '正在上传到本控制端…', upgradeID: '' });
   redrawChildServers();

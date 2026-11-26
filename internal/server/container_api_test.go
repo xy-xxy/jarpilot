@@ -25,7 +25,8 @@ func TestContainerAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, role := range []roleDefinition{
-		{ID: "deployer", Name: "部署", Base: "viewer", Menus: []string{"machines", "services"}, Actions: []string{"service.add"}},
+		{ID: "deployer", Name: "部署", Base: "viewer", Menus: []string{"machines", "services"}, Actions: []string{"service.add.container"}},
+		{ID: "jaronly", Name: "只加 JAR", Base: "viewer", Menus: []string{"machines", "services"}, Actions: []string{"service.add"}},
 		{ID: "updater", Name: "更新", Base: "viewer", Menus: []string{"machines", "services"}, Actions: []string{"service.jar"}},
 		{ID: "neither", Name: "无权", Base: "manager", Menus: []string{"machines", "services"}, Actions: []string{"service.control"}},
 	} {
@@ -33,7 +34,7 @@ func TestContainerAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, u := range []struct{ name, role string }{{"operator1", "operator"}, {"developer1", "developer"}, {"deployer1", "deployer"}, {"updater1", "updater"}, {"neither1", "neither"}} {
+	for _, u := range []struct{ name, role string }{{"operator1", "operator"}, {"developer1", "developer"}, {"deployer1", "deployer"}, {"jaronly1", "jaronly"}, {"updater1", "updater"}, {"neither1", "neither"}} {
 		if err := accounts.create(u.name, u.role, "test-password-123"); err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +81,7 @@ func TestContainerAPI(t *testing.T) {
 	update := `{"source":{"type":"local"},"fields":{"image":"web:2"}}`
 	const info, containers, change = "/api/nodes/n/containers", "/api/nodes/n/containers", "/api/nodes/n/services/shop/container"
 	for user, want := range map[string][3]bool{ // read, deploy, update
-		"operator1": {true, true, true}, "developer1": {true, true, true}, "deployer1": {true, true, false}, "updater1": {true, false, true}, "neither1": {}, "viewer": {},
+		"operator1": {true, true, true}, "developer1": {true, true, true}, "deployer1": {true, true, false}, "jaronly1": {}, "updater1": {true, false, true}, "neither1": {}, "viewer": {},
 	} {
 		for i, r := range [][3]string{{http.MethodGet, info, ""}, {http.MethodPost, containers, deploy}, {http.MethodPost, change, update}} {
 			got := send(user, r[0], r[1], "application/json", []byte(r[2]))

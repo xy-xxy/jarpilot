@@ -31,6 +31,12 @@ func WaitReleased(timeout time.Duration, paths ...string) error {
 	return nil
 }
 
+// RetryBusy runs op again while it fails because another process briefly
+// holds a file, for at most timeout, and returns its last error.
+func RetryBusy(timeout time.Duration, op func() error) error {
+	return retryBusy(time.Now().Add(timeout), FileBusy, op)
+}
+
 // FileBusy reports whether err means another process holds the file for now.
 func FileBusy(err error) bool {
 	return err != nil && fileBusy(err)

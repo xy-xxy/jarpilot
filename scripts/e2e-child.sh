@@ -273,6 +273,25 @@ def self_add():
         raise AssertionError('server added itself')
 check('不能把自己添加为下级', self_add)
 
+def child_upgrade_wrong_file():
+    # The parent names a wrong program itself; an older child would only say it is not a Server.
+    with open(os.path.join(work, 'agent'), 'rb') as f: data = f.read()
+    path = '/api/children/upgrade?id=' + state['cid']
+    created = call(path + '&upload_stage=init', 'POST', {'size': len(data), 'filename': 'jarpilot-agent', 'fields': {}})
+    size = created['chunk_size']
+    for index in range(created['chunks']):
+        call(path + '&upload_stage=chunk', 'POST', data[index * size:(index + 1) * size], headers={'Content-Type': 'application/octet-stream', 'X-JarPilot-Upload-ID': created['upload_id'], 'X-JarPilot-Chunk-Index': str(index)})
+    try:
+        call(path, 'POST', b'', headers={'X-JarPilot-Staged-Upload': created['upload_id']}, timeout=60)
+        raise AssertionError('agent program accepted for a server upgrade')
+    except urllib.error.HTTPError as error:
+        body = error.read().decode()
+        assert error.code == 400 and 'Agent 程序' in body and 'jarpilot-server-' in body, (error.code, body)
+    assert os.listdir(os.path.join(work, 'child', 'uploads')) == [], 'the wrong file reached the child'
+    assert os.listdir(os.path.join(work, 'parent', 'uploads')) == [], 'the parent kept the wrong file'
+    assert not call('/api/children/upgrade-info?id=' + state['cid'])['busy']
+check('经上级升级下级时选错文件（Agent 程序）在上级说明原因，不转给下级', child_upgrade_wrong_file)
+
 def child_upgrade():
     child = [c for c in call('/api/children')['children'] if c['id'] == state['cid']][0]
     assert child['account_role'] == 'admin', child

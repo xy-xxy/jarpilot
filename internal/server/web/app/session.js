@@ -67,12 +67,17 @@ function roleControlAction(button) {
     [/openMachineFiles|machineFiles/, 'machine.files'],
     [/openMachineWeb|machineWeb/, 'machine.web'],
     [/pickAgentUp|pickBatchUp|upgradeBackupAgent|upgradeDBAgent|upgradeNgTreeAgent|upgradeServiceFileAgent|upgradeWebAgent/, 'agent.upgrade'],
-    [/addSvc|addTomcat|addNacos|addBinaryService|saveExistingService|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleContainer|addContainer|importDockerRun|toggleExistingService/, 'service.add'],
+    [/toggleAdd\b|addSvc/, 'service.add'],
+    [/toggleNacos|addNacos|testNacosDeployDatabase/, 'service.add.nacos'],
+    [/(?:toggleBinaryService|addBinaryService)\('cache'/, 'service.add.cache'],
+    [/(?:toggleBinaryService|addBinaryService)\('storage'/, 'service.add.storage'],
+    [/toggleContainer|addContainer|importDockerRun/, 'service.add.container'],
+    [/toggleTomcat|addTomcat/, 'service.add.tomcat'],
+    [/toggleExistingService|saveExistingService/, 'service.add.existing'],
     [/batchAct|act\(['"](?:start|stop|restart)|restartFromDrawer/, 'service.control'],
     [/deployJar|pickUpdateJar|doRollback|updateContainerImage|rollbackContainerImage/, 'service.jar'],
     [/editSpec|saveSpec|removeSvc|submitRemoveSvc|switchNacosMode|openNacosManager|nacosSaveNamespace|nacosEdit|nacosDelete|nacosPublishConfig|nacosInitializeAdmin/, 'service.edit'],
     [/openNacosDatabase|saveNacosDatabase|testNacosDatabase|initNacosDatabase|uploadNacosJars/, 'service.file'],
-    [/testNacosDeployDatabase/, 'service.add'],
     [/pickFiles|pickWebUp|pushFile|uploadWeb|webUpload|serviceFileTree|createServiceFolder|confirmServiceFileMove|saveRemoteWebLink|removeWebDir|renameWebDir|editWebDirNote|saveCfg/, 'service.file'],
     [/deleteBackup|editBackupNote|rollbackWebBackup/, 'service.backup'],
     [/clearLog|clearCurrentLog/, 'service.logs'],
@@ -89,7 +94,7 @@ function roleControlAction(button) {
 function roleControlMenu(button) {
   const action = button.getAttribute('onclick') || '';
   for (const [pattern, menu] of [
-    [/openUpdate|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleContainer|toggleExistingService/, 'services'],
+    [/openUpdate|openAddService|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleContainer|toggleExistingService/, 'services'],
     [/openDB|dbOpen|loadDBs|dbSelectTab|dbSearchSQL|dbScanRedis/, 'database'],
     [/openNginx|ngOpen|ngRefreshFiles|ngRender|ngDiscoverRunning/, 'proxy'],
     [/openJdk|loadJdks/, 'jdk'],

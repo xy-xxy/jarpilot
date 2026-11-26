@@ -74,6 +74,9 @@ type apiServer struct {
 	terminals   terminalOwners
 	tlsExpires  time.Time // zero when this server does not terminate TLS itself
 	children    *childManager
+	// checkServerProgram vets a program for a child's upgrade; nil means
+	// serverProgramProblem. Tests replace it to forward placeholder files.
+	checkServerProgram func(path, goos, goarch, target string) string
 }
 
 func NewHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, updaters ...*ServerUpdater) http.Handler {
@@ -882,6 +885,21 @@ func (a *apiServer) handleFilePush(w http.ResponseWriter, r *http.Request, nodeI
 	_, _ = w.Write(data)
 }
 
+// callerHasAction checks one operation of the caller's role where a route
+// accepts several (the route check has already passed). Without an account
+// store the built-in role boundaries apply alone.
+func (a *apiServer) callerHasAction(r *http.Request, id string) bool {
+	if a.accounts == nil {
+		return true
+	}
+	p := a.principalOf(r)
+	roleID := p.RoleID
+	if roleID == "" {
+		roleID = p.Role
+	}
+	return a.accounts.roleHasAction(roleID, id)
+}
+
 // roleOf 判定请求身份：admin 全权 / viewer 只读 / "" 未认证。
 func (a *apiServer) roleOf(r *http.Request) string {
 	p := a.principalOf(r)
@@ -1612,6 +1630,14 @@ func (a *apiServer) handleBinaryServiceInstall(w http.ResponseWriter, r *http.Re
 	cache := kind == "redis" || kind == "cdm"
 	if fields["name"] == "" || (!cache && kind != "minio" && kind != "rustfs") || portErr != nil || port < 1 || port > 65535 || size <= 0 || size > 1<<30 {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("请填写有效的服务名、类型、端口并上传不超过 1 GB 的程序文件"))
+		return
+	}
+	need, what := "service.add.storage", "文件服务"
+	if cache {
+		need, what = "service.add.cache", "缓存服务"
+	}
+	if !a.callerHasAction(r, need) {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权部署%s", what))
 		return
 	}
 	if kind == "cdm" && nodeOS != "linux" {

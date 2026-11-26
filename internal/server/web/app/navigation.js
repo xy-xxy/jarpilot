@@ -153,40 +153,21 @@ function machineFilesRows(path, depth = 0) {
     // text files open on a name click. Other entries keep an empty arrow
     // column so names line up.
     const caret = `<span class="mf-caret" aria-hidden="true">${directory ? (expanded ? '▾' : '▸') : ''}</span>`, text = `<span class="mf-label" title="${esc(file.name)}">${label} ${esc(file.name)}</span>`;
+    // Every action is in the right-click menu (long press on touch screens);
+    // a name that opens nothing still takes focus so Shift+F10 reaches it.
     const name = directory
       ? `<button type="button" class="mf-name" ${common} data-machine-parent="${esc(path)}" aria-expanded="${expanded}" title="${expanded ? '收起' : '展开'}" onclick="machineFilesToggle(this.dataset.machinePath,this.dataset.machineParent)">${caret}${text}</button>`
       : file.is_regular && file.editable
         ? `<button type="button" class="mf-name" ${common} title="查看文件" onclick="machineFilesView(this.dataset.machinePath)">${caret}${text}</button>`
-        : `<span class="mf-name" ${file.is_regular ? 'title="仅支持查看 1 MB 以内的文本文件"' : ''}>${caret}${text}</span>`;
-    const more = (kind, options, disabled = false) => `<select ${common} data-machine-kind="${kind}" aria-label="${esc(file.name)} 更多操作" onchange="machineFilesMoreChanged(this)" ${disabled ? 'disabled title="请先升级目标 Agent"' : ''}><option value="">更多</option>${options.map(([value, text, off]) => `<option value="${value}" ${off ? 'disabled' : ''}>${text}</option>`).join('')}</select>`;
-    const actions = directory
-      ? `<button ${common} onclick="machineFilesEnter(this.dataset.machinePath)">进入</button>${more('dir', [['upload','上传'],['download','下载'],['rename','重命名'],['delete','删除']], !state.advanced)}`
-      : file.is_regular ? `<button ${common} onclick="machineFilesView(this.dataset.machinePath)" ${file.editable ? '' : 'disabled title="仅支持 1 MB 以内的文本文件"'}>查看</button><button ${common} onclick="machineFilesDownload(this.dataset.machinePath)">下载</button><button ${common} onclick="machineFilesCopyPath(this.dataset.machinePath)">复制路径</button>${more('file', [['edit','编辑',!file.editable],['move','移动',!state.advanced],['rename','重命名'],['delete','删除']])}` : `<button ${common} onclick="machineFilesCopyPath(this.dataset.machinePath)">复制路径</button>`;
+        : `<span class="mf-name" ${common} tabindex="0" ${file.is_regular ? 'title="仅支持查看 1 MB 以内的文本文件"' : ''}>${caret}${text}</span>`;
     const kind = directory ? 'dir' : file.is_regular ? 'file' : 'other';
     return `<div role="treeitem" aria-expanded="${directory ? expanded : 'false'}">
       <div class="mf-row" data-mf-kind="${kind}" data-mf-path="${esc(absolute)}" data-mf-parent="${esc(path)}" data-mf-name="${esc(file.name)}" data-mf-editable="${file.editable ? 1 : 0}">
         ${name}
         <small class="mf-meta">${directory ? '' : fmtSize(file.size || 0)} ${esc(file.mod_time || '')}</small>
-        <span class="mf-actions">${actions}</span>
       </div>${directory && expanded ? machineFilesRows(absolute, depth + 1) : ''}</div>`;
   }).join('');
   return rows + failed + (listing.limited && !listing.error ? `<button data-machine-path="${esc(path)}" onclick="machineFilesLoad(this.dataset.machinePath,true)" ${listing.busy ? 'disabled' : ''}>加载更多</button>` : '');
-}
-function machineFilesMoreChanged(select) {
-  const action = select.value, path = select.dataset.machinePath, kind = select.dataset.machineKind;
-  select.value = '';
-  if (!action) return;
-  if (kind === 'dir') {
-    if (action === 'upload') machineFilesChooseUpload(path);
-    else if (action === 'download') machineFilesDownloadFolder(path);
-    else if (action === 'rename') machineFilesRenameFolder(path);
-    else if (action === 'delete') machineFilesDeleteFolder(path);
-  } else {
-    if (action === 'edit') machineFilesEdit(path);
-    else if (action === 'move') machineFilesMove(path);
-    else if (action === 'rename') machineFilesRename(path);
-    else if (action === 'delete') machineFilesDelete(path);
-  }
 }
 // ---- 右键菜单：替换浏览器自带菜单，列出该行的全部操作和“新建文件夹” ----
 let machineFilesMenuRuns = [], machineFilesMenuReturn = null;
@@ -280,6 +261,32 @@ function machineFilesContextMenu(event) {
   menu.style.top = Math.max(4, Math.min(y, innerHeight - rect.height - 4)) + 'px';
   const first = menu.querySelector('button:not(:disabled)');
   if (first) first.focus({ preventScroll: true }); else menu.focus({ preventScroll: true });
+}
+// Touch screens: a long press opens the same menu. Android also sends
+// contextmenu, which just opens it again in place.
+let machineFilesPress = null;
+function machineFilesTouch(event) {
+  machineFilesTouchEnd();
+  const touch = event.touches && event.touches[0];
+  if (!touch || event.touches.length > 1) return;
+  const press = { fired: false, x: touch.clientX, y: touch.clientY, target: event.target, tree: event.currentTarget };
+  press.timer = setTimeout(() => {
+    press.fired = true;
+    machineFilesContextMenu({ preventDefault() {}, target: press.target, currentTarget: press.tree, clientX: press.x || 1, clientY: press.y || 1 });
+  }, 550);
+  machineFilesPress = press;
+}
+function machineFilesTouchMove(event) {
+  const press = machineFilesPress, touch = event.touches && event.touches[0];
+  if (press && !press.fired && (!touch || Math.abs(touch.clientX - press.x) > 10 || Math.abs(touch.clientY - press.y) > 10)) machineFilesTouchEnd();
+}
+function machineFilesTouchEnd(event) {
+  const press = machineFilesPress;
+  machineFilesPress = null;
+  if (!press) return;
+  clearTimeout(press.timer);
+  // Lifting the finger after the menu opened must not also click the row.
+  if (press.fired && event && event.cancelable) event.preventDefault();
 }
 function closeMachineFilesMenu(restoreFocus = true) {
   const menu = document.getElementById('machineFilesMenu');

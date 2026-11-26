@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -473,6 +475,8 @@ func (a *apiServer) transferError(r *http.Request, err error) error {
 
 // sendChildChunk uploads one chunk, retrying transient failures.
 func sendChildChunk(ctx context.Context, state *childState, uri, uploadID string, index int, chunk []byte) error {
+	sum := sha256.Sum256(chunk)
+	want := hex.EncodeToString(sum[:])
 	var last error
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
@@ -497,7 +501,15 @@ func sendChildChunk(ctx context.Context, state *childState, uri, uploadID string
 			continue
 		}
 		if resp.StatusCode == http.StatusOK {
+			// The child answers with the digest of what it stored (0.63.0 on).
+			var stored struct {
+				SHA256 string `json:"sha256"`
+			}
+			err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&stored)
 			_ = resp.Body.Close()
+			if err == nil && stored.SHA256 != "" && stored.SHA256 != want {
+				return fmt.Errorf("上传分片 %d 失败：%s保存的内容与原文件不一致", index+1, childDisplayName(state))
+			}
 			return nil
 		}
 		message := readChildError(resp)

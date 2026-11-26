@@ -652,12 +652,11 @@
   #machineFilesTree [role="treeitem"] { border-bottom: 1px solid var(--border); }
   /* Rows nest inside their parent row, so each level adds one fixed step. */
   #machineFilesTree [role="treeitem"] [role="treeitem"] { padding-left: 16px; }
+  #machineFilesTree { -webkit-touch-callout: none; } /* a long press opens the file menu */
   #machineFilesTree .mf-row { display: flex; align-items: center; gap: 9px; padding: 6px 2px; }
   #machineFilesTree .mf-name { display: inline-flex; align-items: baseline; gap: 4px; flex: 1 1 0; min-width: 4em; margin: 0; padding: 2px 0; border: 0; border-radius: 6px; background: none; box-shadow: none; color: var(--text); font: inherit; text-align: left; }
   #machineFilesTree .mf-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #machineFilesTree .mf-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-  #machineFilesTree .mf-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-  #machineFilesTree .mf-actions > * { margin: 0; }
   .mf-menu { position: fixed; z-index: 40; min-width: 180px; max-width: min(320px, calc(100vw - 8px)); padding: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 10px 26px rgba(15,23,42,.18); }
   .mf-menu-title { padding: 4px 9px 6px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mf-menu button { display: block; width: 100%; margin: 0; padding: 7px 9px; text-align: left; border: 0; border-radius: 6px; background: transparent; box-shadow: none; white-space: nowrap; }
@@ -673,7 +672,6 @@
     #machineFilesTree .mf-row { gap: 6px; }
     #machineFilesTree .mf-meta { display: none; }
     #machineFilesTree .mf-name { min-width: 6em; }
-    #machineFilesTree .mf-actions > :is(button, select) { padding: 4px 7px; }
   }
   /* Right end of the title row: [restore notice] sampling rate, backup buttons. */
   .home-server-tools { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; max-width: 100%; margin-left: auto; font-size: 12px; font-weight: 400; }
@@ -1272,12 +1270,12 @@
   <div class="d-resize" onmousedown="startResize(event, 'machineFilesDrawer')"></div>
   <div class="d-head"><strong id="machineFilesTitle">机器文件</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
   <div class="d-body">
-    <p class="d-note">浏览目标机器的目录。上传到当前目录；覆盖同名文件时保留 .bak 备份。在线编辑限 1 MB UTF-8 文本。在文件、文件夹或空白处点右键可打开操作菜单，包括新建文件夹。</p>
+    <p class="d-note">浏览目标机器的目录。上传到当前目录；覆盖同名文件时保留 .bak 备份。在线编辑限 1 MB UTF-8 文本。文件和文件夹的操作都在右键菜单里：在文件、文件夹或空白处点右键（触屏上长按，键盘用 Shift+F10）打开，包括查看、编辑、下载、上传、移动、重命名、删除和新建文件夹。</p>
     <div class="responsive-toolbar"><input id="machineFilesPath" aria-label="机器绝对目录" style="flex:1;min-width:220px;font-family:ui-monospace,monospace" onkeydown="if(event.key==='Enter'){event.preventDefault();machineFilesGo()}"><button onclick="machineFilesGo()">前往</button><button onclick="machineFilesUp()">上一级</button><button onclick="machineFilesRefresh()">刷新</button></div>
     <div class="responsive-toolbar" style="margin:10px 0"><input id="machineFilesUploadInput" type="file" multiple hidden onchange="machineFilesUpload()"><button class="primary" onclick="machineFilesChooseUpload()">上传文件</button><label class="chk"><input id="machineFilesReplace" type="checkbox"> 覆盖同名文件</label></div>
     <div id="machineFilesMessage" class="d-note" role="status"></div>
     <div id="machineFilesEditor" hidden></div>
-    <div id="machineFilesTree" role="tree" aria-label="机器文件目录树" oncontextmenu="machineFilesContextMenu(event)"></div>
+    <div id="machineFilesTree" role="tree" aria-label="机器文件目录树" oncontextmenu="machineFilesContextMenu(event)" ontouchstart="machineFilesTouch(event)" ontouchmove="machineFilesTouchMove(event)" ontouchend="machineFilesTouchEnd(event)" ontouchcancel="machineFilesTouchEnd(event)"></div>
   </div>
 </div>
 
