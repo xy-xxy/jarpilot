@@ -658,6 +658,12 @@
   #machineFilesTree .mf-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
   #machineFilesTree .mf-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
   #machineFilesTree .mf-actions > * { margin: 0; }
+  .mf-menu { position: fixed; z-index: 40; min-width: 180px; max-width: min(320px, calc(100vw - 8px)); padding: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 10px 26px rgba(15,23,42,.18); }
+  .mf-menu-title { padding: 4px 9px 6px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mf-menu button { display: block; width: 100%; margin: 0; padding: 7px 9px; text-align: left; border: 0; border-radius: 6px; background: transparent; box-shadow: none; white-space: nowrap; }
+  .mf-menu button:hover:not(:disabled), .mf-menu button:focus-visible { background: var(--hover); }
+  .mf-menu button.danger:not(:disabled) { color: var(--bad); }
+  .mf-menu hr { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
   #machineFilesTree button.mf-name { cursor: pointer; }
   #machineFilesTree button.mf-name:hover:not(:disabled) { color: var(--accent); box-shadow: none; }
   #machineFilesTree .mf-caret { flex: 0 0 1em; width: 1em; text-align: center; color: var(--muted); }
@@ -1266,12 +1272,12 @@
   <div class="d-resize" onmousedown="startResize(event, 'machineFilesDrawer')"></div>
   <div class="d-head"><strong id="machineFilesTitle">机器文件</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
   <div class="d-body">
-    <p class="d-note">浏览目标机器的目录。上传到当前目录；覆盖同名文件时保留 .bak 备份。在线编辑限 1 MB UTF-8 文本。</p>
+    <p class="d-note">浏览目标机器的目录。上传到当前目录；覆盖同名文件时保留 .bak 备份。在线编辑限 1 MB UTF-8 文本。在文件、文件夹或空白处点右键可打开操作菜单，包括新建文件夹。</p>
     <div class="responsive-toolbar"><input id="machineFilesPath" aria-label="机器绝对目录" style="flex:1;min-width:220px;font-family:ui-monospace,monospace" onkeydown="if(event.key==='Enter'){event.preventDefault();machineFilesGo()}"><button onclick="machineFilesGo()">前往</button><button onclick="machineFilesUp()">上一级</button><button onclick="machineFilesRefresh()">刷新</button></div>
     <div class="responsive-toolbar" style="margin:10px 0"><input id="machineFilesUploadInput" type="file" multiple hidden onchange="machineFilesUpload()"><button class="primary" onclick="machineFilesChooseUpload()">上传文件</button><label class="chk"><input id="machineFilesReplace" type="checkbox"> 覆盖同名文件</label></div>
     <div id="machineFilesMessage" class="d-note" role="status"></div>
     <div id="machineFilesEditor" hidden></div>
-    <div id="machineFilesTree" role="tree" aria-label="机器文件目录树"></div>
+    <div id="machineFilesTree" role="tree" aria-label="机器文件目录树" oncontextmenu="machineFilesContextMenu(event)"></div>
   </div>
 </div>
 
@@ -1327,6 +1333,7 @@
 <script src="assets/app/disks.js"></script>
 <script src="assets/app/server-info.js"></script>
 <script src="assets/app/dial.js"></script>
+<script src="assets/app/children.js"></script>
 <script src="assets/app/agent-upgrade.js"></script>
 <script src="assets/app/database.js"></script>
 <script src="assets/app/sql-console.js"></script>

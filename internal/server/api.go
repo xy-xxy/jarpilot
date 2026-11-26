@@ -73,6 +73,7 @@ type apiServer struct {
 	releases    *releaseStore
 	terminals   terminalOwners
 	tlsExpires  time.Time // zero when this server does not terminate TLS itself
+	children    *childManager
 }
 
 func NewHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, updaters ...*ServerUpdater) http.Handler {
@@ -87,6 +88,7 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	a.events = newEventStore(filepath.Join(paths.Base, "events.json"))
 	a.metrics = newMetricsStore(filepath.Join(paths.Base, "metrics"))
 	a.releases = newReleaseStore(filepath.Join(paths.Base, "releases.json"))
+	a.children = newChildManager(a, paths.Base)
 	if len(updaters) > 0 {
 		a.updater = updaters[0]
 	}
@@ -131,6 +133,8 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/server/backup", a.auth(a.handleServerBackup))
 	mux.HandleFunc("/api/server/restore", a.auth(a.handleServerBackup))
 	mux.HandleFunc("/api/nodes", a.auth(a.handleNodes))
+	mux.HandleFunc("/api/children", a.auth(a.handleChildren))
+	mux.HandleFunc("/api/children/", a.auth(a.handleChildren))
 	mux.HandleFunc("/api/node-groups", a.auth(a.handleNodeGroups))
 	mux.HandleFunc("/api/node-groups/", a.auth(a.handleNodeGroups))
 	mux.HandleFunc("/api/nodes/", a.auth(a.handleNode))
@@ -321,6 +325,9 @@ func (a *apiServer) handleAgentsUpgrade(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	// Machines of child controllers are upgraded by their own controller,
+	// after this server's machines.
+	targets, childTargets, childOrder := a.splitChildTargets(targets)
 	targets, via, err := a.orderAgentUpgradeTargets(targets)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -339,7 +346,7 @@ func (a *apiServer) handleAgentsUpgrade(w http.ResponseWriter, r *http.Request) 
 	results := make([]map[string]any, 0, len(targets))
 	blocked := make(map[string]bool)
 	for i, nid := range targets {
-		if a.operations != nil && !a.operations.startBatchStep(r, i == len(targets)-1) {
+		if a.operations != nil && !a.operations.startBatchStep(r, i == len(targets)-1 && len(childOrder) == 0) {
 			for _, remaining := range targets[i:] {
 				results = append(results, map[string]any{"node": remaining, "node_name": a.hub.NodeLabel(remaining), "ok": false, "skipped": true, "error": "操作已终止，未开始此节点"})
 			}
@@ -399,6 +406,20 @@ func (a *apiServer) handleAgentsUpgrade(w http.ResponseWriter, r *http.Request) 
 		}
 		results = append(results, entry)
 		a.operationPhase(r, "已处理 Agent："+a.hub.NodeLabel(nid), i+1, len(targets))
+	}
+	for i, childID := range childOrder {
+		nodeIDs := childTargets[childID]
+		if a.operations != nil && !a.operations.startBatchStep(r, i == len(childOrder)-1) {
+			for _, remaining := range childOrder[i:] {
+				for _, nodeID := range childTargets[remaining] {
+					full := remaining + childNodeSeparator + nodeID
+					results = append(results, map[string]any{"node": full, "node_name": a.children.nodeLabel(full), "ok": false, "skipped": true, "error": "操作已终止，未开始此节点"})
+				}
+			}
+			break
+		}
+		results = append(results, a.upgradeChildAgents(r, childID, nodeIDs, id, filepath.Join(a.paths.UploadsDir(), id), size, fields)...)
+		a.operationPhase(r, "已处理下级控制端 Agent", i+1, len(childOrder))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results, "cancelled": a.operationCancelled(r)})
 }
@@ -785,6 +806,8 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 func (a *apiServer) startBackground(stop <-chan struct{}) {
 	a.events.online = a.hub.NodeOnline
 	a.hub.setObserver(a.events)
+	a.children.observer = a.events.childServerChanged
+	a.children.start(stop)
 	go a.runSampler(stop)
 	go func() {
 		<-stop
@@ -1123,11 +1146,12 @@ func (a *apiServer) handleNodes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
 		return
 	}
-	views := a.visibleNodes(a.principalOf(r), a.hub.Nodes())
+	p := a.principalOf(r)
+	views := a.visibleNodes(p, a.hub.Nodes())
 	for i := range views {
 		views[i].RebootAllowed = a.rebootAllowed(views[i].ID)
 	}
-	writeJSON(w, http.StatusOK, views)
+	a.writeNodesWithChildren(w, p, views)
 }
 
 func (a *apiServer) canViewNode(p principal, nodeID string) bool {

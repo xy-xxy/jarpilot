@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION=${VERSION:-0.65.1}
+VERSION=${VERSION:-0.66.0}
 export VERSION
 SERVER_URL=${SERVER_URL:-}
 TOKEN=${TOKEN:-}

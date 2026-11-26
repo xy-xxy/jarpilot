@@ -285,7 +285,7 @@ async function deleteNodeGroup(id) {
 }
 
 function nodeOrderMembers(groupId) {
-  return nodes.filter(node => (node.group_id || '') === groupId).map(node => node.id);
+  return nodes.filter(node => !node.child && (node.group_id || '') === groupId).map(node => node.id);
 }
 
 function nodeOrderUnavailable(groupId) {
@@ -554,12 +554,12 @@ function renderNodes() {
     const badList = svcs.filter(s => s.state === 'failed' || s.healthy === false).map(s => s.name);
     const warn = n.online && badList.length
       ? `<span title="异常服务: ${esc(badList.join('、'))}" style="color:var(--bad);margin-left:2px">⚠</span>` : '';
-    const rm = n.online || !canOperate() ? '' :
+    const rm = n.online || !canOperate() || (n.child && !n.child.server_online) ? '' :
       `<span class="rmnode" title="从列表移除该离线节点" data-node-action="remove" data-node-id="${esc(n.id)}">✕</span>`;
     const ed = canOperate() ? `<span class="ednode" title="设置中文名/备注" data-node-action="label" data-node-id="${esc(n.id)}">✎</span>` : '';
-    const move = admin ? `<button class="node-move-btn" type="button" data-node-action="move" data-node-id="${esc(n.id)}" ${nodeGroupWriteBusy ? 'disabled' : ''}>分组</button>` : '';
+    const move = admin && !n.child ? `<button class="node-move-btn" type="button" data-node-action="move" data-node-id="${esc(n.id)}" ${nodeGroupWriteBusy ? 'disabled' : ''}>分组</button>` : '';
     const orderReason = nodeOrderUnavailable(groupId) || (nodeOrderMembers(groupId).length < 2 ? '当前分组至少需要两台机器才能调整顺序。' : '');
-    const drag = admin ? `<button class="node-drag-handle" type="button" data-node-action="order-handle" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" draggable="${!orderReason}" ${orderReason ? 'disabled' : ''} title="${esc(orderReason || '拖动在本组内排序；Alt+↑/↓调整顺序')}" aria-label="${esc('调整机器 ' + n.name + ' 的顺序')}" ondragstart="startNodeDrag(event)" ondragend="finishNodeDrag()" onkeydown="nodeOrderKey(event)">↕</button>` : '';
+    const drag = admin && !n.child ? `<button class="node-drag-handle" type="button" data-node-action="order-handle" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" draggable="${!orderReason}" ${orderReason ? 'disabled' : ''} title="${esc(orderReason || '拖动在本组内排序；Alt+↑/↓调整顺序')}" aria-label="${esc('调整机器 ' + n.name + ' 的顺序')}" ondragstart="startNodeDrag(event)" ondragend="finishNodeDrag()" onkeydown="nodeOrderKey(event)">↕</button>` : '';
     const inlineID = esc(JSON.stringify(String(n.id)).slice(1, -1).replace(/'/g, "\\'"));
     const displayName = n.label || n.name;
     return `<div class="node ${n.id === selId ? 'sel' : ''}" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" title="节点 ID：${esc(n.id)}" onclick="selNode('${inlineID}')">
@@ -570,11 +570,13 @@ function renderNodes() {
         <span class="node-fact" title="系统：${esc(n.os)}/${esc(n.arch)}">${esc(n.os)}/${esc(n.arch)}</span>
         <span title="${warn ? '异常服务：' + esc(badList.join('、')) : '运行中的服务 / 服务总数'}" style="white-space:nowrap">服务 ${run}/${svcs.length}${warn}</span>
       </div>
-      ${n.group_id && !known.has(n.group_id) ? '<div class="node-group-note">分组信息待同步</div>' : ''}
+      ${!n.child && n.group_id && !known.has(n.group_id) ? '<div class="node-group-note">分组信息待同步</div>' : ''}
+      ${n.child && (n.child.path.length > 1 || n.child.group) ? `<div class="node-group-note" title="所属下级控制端与分组">${esc([n.child.path.slice(1).join(' / '), n.child.group].filter(Boolean).join(' · '))}</div>` : ''}
     </div>`;
   };
-  el.innerHTML = [{ id: '', name: '根目录' }, ...nodeGroups].map(group => {
-    const members = nodes.filter(node => (known.has(node.group_id) ? node.group_id : '') === group.id);
+  const localNodes = nodes.filter(node => !node.child);
+  const localHTML = [{ id: '', name: '根目录' }, ...nodeGroups].map(group => {
+    const members = localNodes.filter(node => (known.has(node.group_id) ? node.group_id : '') === group.id);
     const groupMatch = nq && group.name.toLowerCase().includes(nq);
     const shown = nq && !groupMatch ? members.filter(node => [node.name, node.label, node.ip].join(' ').toLowerCase().includes(nq)) : members;
     if (nq && !groupMatch && !shown.length) return '';
@@ -586,10 +588,42 @@ function renderNodes() {
     return `<section class="node-group" data-group-id="${esc(group.id)}"><div class="node-group-head">${groupDrag}
       <button type="button" class="node-group-toggle" data-group-action="toggle" data-group-id="${esc(group.id)}" aria-expanded="${expanded}"><span>${expanded ? '▾' : '▸'}</span><span class="node-group-name" title="${esc(group.name)}">${esc(group.name)}</span><span class="node-group-count">${nq ? shown.length + '/' : ''}${members.length}</span></button>${actions}</div>
       <div class="node-group-body" ${expanded ? '' : 'hidden'}>${shown.map(node => nodeHTML(node, group.id)).join('') || '<div class="node-group-note">暂无节点</div>'}</div></section>`;
-  }).join('') || '<div class="node-group-note">没有匹配的机器或分组</div>';
+  }).join('');
+  el.innerHTML = (localHTML + childNodeSectionsHtml(nq, nodeHTML)) || '<div class="node-group-note">没有匹配的机器或分组</div>';
   if (focusedNode) { const handle = [...el.querySelectorAll('.node-drag-handle')].find(button => button.dataset.nodeId === focusedNode); if (handle && !handle.disabled) handle.focus({ preventScroll: true }); }
   else if (focusedGroup) { const handle = [...el.querySelectorAll('.node-group-drag-handle')].find(button => button.dataset.groupId === focusedGroup); if (handle && !handle.disabled) handle.focus({ preventScroll: true }); }
 }
+
+// Machines of child controllers: one collapsible section per child, after the
+// local groups. Their order and groups belong to the child controller.
+function childNodeSections() {
+  const sections = new Map();
+  for (const node of nodes) {
+    if (!node.child) continue;
+    if (!sections.has(node.child.id)) sections.set(node.child.id, { id: node.child.id, name: node.child.name, online: !!node.child.server_online, members: [] });
+    sections.get(node.child.id).members.push(node);
+  }
+  return [...sections.values()];
+}
+
+function childNodeSectionsHtml(nq, nodeHTML) {
+  return childNodeSections().map(section => {
+    const key = 'child:' + section.id;
+    const groupMatch = nq && section.name.toLowerCase().includes(nq);
+    const shown = nq && !groupMatch ? section.members.filter(node => [node.name, node.label, node.ip, node.child.group, node.child.path.join(' ')].join(' ').toLowerCase().includes(nq)) : section.members;
+    if (nq && !groupMatch && !shown.length) return '';
+    const expanded = !!nq || !nodeGroupsCollapsed.has(key);
+    const state = section.online ? '' : '<span class="tag failed" title="上级暂时连不上这个下级控制端，显示的是最后一次读到的状态">未连接</span>';
+    return `<section class="node-group node-group-child" data-group-id="${esc(key)}"><div class="node-group-head">
+      <button type="button" class="node-group-toggle" data-group-action="toggle" data-group-id="${esc(key)}" aria-expanded="${expanded}" title="下级控制端「${esc(section.name)}」的机器，操作经本控制端转发"><span>${expanded ? '▾' : '▸'}</span><span class="node-group-name">⇲ 下级 · ${esc(section.name)}</span>${state}<span class="node-group-count">${nq ? shown.length + '/' : ''}${section.members.length}</span></button></div>
+      <div class="node-group-body" ${expanded ? '' : 'hidden'}>${shown.map(node => nodeHTML(node, key)).join('') || '<div class="node-group-note">暂无节点</div>'}</div></section>`;
+  }).join('');
+}
+
+function childPathText(node) { return node.child ? node.child.path.join(' / ') : ''; }
+
+// The Agent version a machine should run: its own controller's version.
+function nodeExpectedVersion(node) { return node.child ? (node.child.owner_version || '') : svVersion; }
 
 function nodeLatencyText(node) {
   if (!node.online) return '—';
@@ -690,6 +724,7 @@ function renderMain() {
     renderServerBackupSlot();
     renderBatchUp();
     renderDial();
+    renderChildServers();
     if (canManage()) loadOperations();
     return;
   }
@@ -794,9 +829,10 @@ function renderMain() {
   const nodeActionsOpen = document.getElementById('nodeActionsMenu')?.open && document.getElementById('nodeActionsMenu')?.dataset.node === n.id;
   document.getElementById('nodeHead').innerHTML = `<span>${esc(n.label || n.name)}</span>
     <span class="tag ${n.online ? 'running' : 'failed'}">${n.online ? '在线' : '离线'}</span>
+    ${n.child ? `<span class="tag" title="这台机器由下级控制端管理，操作经本控制端转发，并受下级账号权限限制">下级 · ${esc(childPathText(n))}</span>${n.child.server_online ? '' : '<span class="tag failed" title="显示的是最后一次读到的状态">下级控制端未连接</span>'}` : ''}
     ${n.agent_upgrading ? '<span class="tag FAIL" title="此机器的 Agent 正在升级，程序更新等操作已暂停">Agent 升级中 · 操作暂停</span>' : ''}
     ${canRebootMachine() ? `<span id="machineRebootCountdown" class="warn-text" style="font-size:12px;font-weight:400"></span>` : ''}`;
-  const meta = [n.label ? ['主机名', n.name] : null, ['IP', n.ip || '未知'], ['延迟', nodeLatencyText(n)], ['系统', `${n.os}/${n.arch}`], ['Agent', n.version || '未知'], ['ID', n.id], ['数据目录', n.data_dir]].filter(item => item && item[1]);
+  const meta = [n.label ? ['主机名', n.name] : null, n.child ? ['下级控制端', childPathText(n) + (n.child.owner_version ? ' · ' + n.child.owner_version : '')] : null, n.child && n.child.group ? ['下级分组', n.child.group] : null, ['IP', n.ip || '未知'], ['延迟', nodeLatencyText(n)], ['系统', `${n.os}/${n.arch}`], ['Agent', n.version || '未知'], ['ID', n.id], ['数据目录', n.data_dir]].filter(item => item && item[1]);
   document.getElementById('nodeMeta').innerHTML = meta.map(([label, value]) => `<span title="${esc(label + '：' + value)}"><i>${label}</i>${esc(value)}</span>`).join('');
   document.getElementById('nodeActions').innerHTML = `
     <button class="node-head-action node-head-log" data-icon="≡" ${n.online ? '' : 'disabled'} onclick="openLogs('@agent')">Agent 日志</button>
@@ -814,10 +850,11 @@ function renderMain() {
     </div></details>
     <button class="node-head-action node-head-jdk" data-icon="▣" ${n.online ? '' : 'disabled'} onclick="openJdk()">JDK 管理</button>
     ${canAddService()
-      ? `<button id="existingServiceBtn" class="node-head-action node-head-add" data-icon="＋" ${n.online ? '' : 'disabled'} onclick="${n.existing_services ? 'toggleExistingService()' : 'toggleAdd(true)'}">添加服务</button>` : ''}
-    ${svUpgradeRoleReady && canManage() && n.online && svVersion && n.version !== svVersion
+      ? `<button id="existingServiceBtn" class="node-head-action node-head-add" data-icon="＋" ${n.online ? '' : 'disabled'} onclick="${n.existing_services ? 'toggleExistingService()' : 'toggleAdd(true)'}">添加服务</button>
+        <button id="containerServiceBtn" class="node-head-action node-head-add" data-icon="▤" ${!n.online ? 'disabled' : n.containers ? '' : 'disabled title="目标 Agent 需升级到 0.65.0 后才能部署容器"'} onclick="toggleContainer(true)">部署容器</button>` : ''}
+    ${svUpgradeRoleReady && canManage() && n.online && nodeExpectedVersion(n) && n.version !== nodeExpectedVersion(n)
       ? `<button class="node-head-action node-head-upgrade" data-icon="⇧" onclick="pickAgentUp()"
-           title="${n.preserve_upgrade ? '保留受管 JAR 进程与 PID，重启 Agent' : '旧版 Agent 首次迁移需要安排维护，暂不支持保留进程升级'}">升级 Agent ${esc(n.version)}→${esc(svVersion)}</button>`
+           title="${n.preserve_upgrade ? '保留受管 JAR 进程与 PID，重启 Agent' : '旧版 Agent 首次迁移需要安排维护，暂不支持保留进程升级'}${n.child ? '；请上传与下级控制端同版本的 Agent' : ''}">升级 Agent ${esc(n.version)}→${esc(nodeExpectedVersion(n))}</button>`
       : ''}`;
   document.getElementById('nodeExportConfig').disabled = !n.online;
   const importConfig = document.getElementById('nodeImportConfig');
@@ -843,7 +880,7 @@ function renderMain() {
   if (trendTile) trendTile.outerHTML = serviceMetricTile(n);
   renderExistingService();
   if (n.agent_upgrading) {
-    document.querySelectorAll('#svcTbody .svc-actions button:not(.svc-action-log), #existingServiceBtn, #nodeImportConfig, #nodeActionsMenu button, #nodeHead .node-head-upgrade').forEach(button => {
+    document.querySelectorAll('#svcTbody .svc-actions button:not(.svc-action-log), #existingServiceBtn, #containerServiceBtn, #nodeImportConfig, #nodeActionsMenu button, #nodeHead .node-head-upgrade').forEach(button => {
       button.disabled = true;
       button.title = '该机器 Agent 正在升级，请等待重新上线';
     });

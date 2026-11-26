@@ -151,3 +151,48 @@ func TestMachineFileMoveAndFolderOperations(t *testing.T) {
 		t.Fatal("filesystem root deletion accepted")
 	}
 }
+
+func TestMachineFileMkdir(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Connector{}
+	made, err := c.MachineFiles(proto.MachineFilePayload{Op: "mkdir", Path: root, NewName: "logs"})
+	if err != nil || made["path"] != filepath.Join(root, "logs") {
+		t.Fatalf("mkdir: %+v %v", made, err)
+	}
+	if info, err := os.Stat(filepath.Join(root, "logs")); err != nil || !info.IsDir() {
+		t.Fatalf("folder not created: %v", err)
+	}
+	if _, err := c.MachineFiles(proto.MachineFilePayload{Op: "mkdir", Path: root, NewName: "logs"}); err == nil {
+		t.Fatal("existing folder created again")
+	}
+	file := filepath.Join(root, "app.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []proto.MachineFilePayload{
+		{Op: "mkdir", Path: root, NewName: "../escape"},
+		{Op: "mkdir", Path: root, NewName: `a\b`},
+		{Op: "mkdir", Path: root, NewName: "a/b"},
+		{Op: "mkdir", Path: root, NewName: ""},
+		{Op: "mkdir", Path: root, NewName: "NUL"},
+		{Op: "mkdir", Path: file, NewName: "inside-a-file"},
+		{Op: "mkdir", Path: filepath.Join(root, "missing"), NewName: "x"},
+		{Op: "mkdir", Path: "relative", NewName: "x"},
+	} {
+		if _, err := c.MachineFiles(bad); err == nil {
+			t.Fatalf("mkdir accepted %+v", bad)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escape")); !os.IsNotExist(err) {
+		t.Fatal("folder created outside the chosen directory")
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(filepath.Join(root, "logs"), link); err == nil {
+		if _, err := c.MachineFiles(proto.MachineFilePayload{Op: "mkdir", Path: link, NewName: "x"}); err == nil {
+			t.Fatal("mkdir followed a symbolic link")
+		}
+	}
+}

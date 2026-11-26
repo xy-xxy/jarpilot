@@ -17,7 +17,7 @@ function dbCanAddConnection() { return assignedRoleAction('database.manage', dbA
 function dbCanEditConnection() { return dbCanAddConnection(); }
 function dbCanWriteData() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
 function dbCanRunConsole(type) { return assignedRoleAction('database.query', dbAdmin() || myRole === 'developer' && dbIsSQL(type)); }
-function dbCanProxy() { return roleMenuAllowed('database') && assignedRoleAction('database.proxy', myRole === 'admin'); }
+function dbCanProxy() { return roleMenuAllowed('database') && assignedRoleAction('database.proxy', myRole === 'admin') && !nodes.find(item => item.id === selId)?.child; }
 function dbIdentity(conn) { return JSON.stringify([conn.name, conn.type, conn.host || '', conn.port || 0, conn.user || '', conn.db_name || '', conn.revision || '']); }
 function dbTarget(nodeId, conn) {
   const node = nodes.find(item => item.id === nodeId);

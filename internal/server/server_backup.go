@@ -24,7 +24,7 @@ import (
 // reconnect without changes.
 var serverBackupFiles = []string{
 	"server.yaml", "users.json", "roles.json", "nodes.json", "node_groups.json",
-	"dial_agents.json", "remote_web_links.json", "api-crypto.key", "events.json", "releases.json",
+	"dial_agents.json", "remote_web_links.json", "api-crypto.key", "events.json", "releases.json", "children.json",
 }
 
 const (

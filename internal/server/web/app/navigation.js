@@ -162,8 +162,9 @@ function machineFilesRows(path, depth = 0) {
     const actions = directory
       ? `<button ${common} onclick="machineFilesEnter(this.dataset.machinePath)">进入</button>${more('dir', [['upload','上传'],['download','下载'],['rename','重命名'],['delete','删除']], !state.advanced)}`
       : file.is_regular ? `<button ${common} onclick="machineFilesView(this.dataset.machinePath)" ${file.editable ? '' : 'disabled title="仅支持 1 MB 以内的文本文件"'}>查看</button><button ${common} onclick="machineFilesDownload(this.dataset.machinePath)">下载</button><button ${common} onclick="machineFilesCopyPath(this.dataset.machinePath)">复制路径</button>${more('file', [['edit','编辑',!file.editable],['move','移动',!state.advanced],['rename','重命名'],['delete','删除']])}` : `<button ${common} onclick="machineFilesCopyPath(this.dataset.machinePath)">复制路径</button>`;
+    const kind = directory ? 'dir' : file.is_regular ? 'file' : 'other';
     return `<div role="treeitem" aria-expanded="${directory ? expanded : 'false'}">
-      <div class="mf-row">
+      <div class="mf-row" data-mf-kind="${kind}" data-mf-path="${esc(absolute)}" data-mf-parent="${esc(path)}" data-mf-name="${esc(file.name)}" data-mf-editable="${file.editable ? 1 : 0}">
         ${name}
         <small class="mf-meta">${directory ? '' : fmtSize(file.size || 0)} ${esc(file.mod_time || '')}</small>
         <span class="mf-actions">${actions}</span>
@@ -186,6 +187,128 @@ function machineFilesMoreChanged(select) {
     else if (action === 'rename') machineFilesRename(path);
     else if (action === 'delete') machineFilesDelete(path);
   }
+}
+// ---- 右键菜单：替换浏览器自带菜单，列出该行的全部操作和“新建文件夹” ----
+let machineFilesMenuRuns = [], machineFilesMenuReturn = null;
+function machineFilesMenuItems(target) {
+  const state = machineFilesState, node = nodes.find(item => item.id === state.node);
+  const old = '请先升级目标 Agent', mkdir = !node?.machine_file_mkdir && old, advanced = !state.advanced && old;
+  const text = !target.editable && '仅支持查看 1 MB 以内的文本文件';
+  const item = (label, run, off = false, danger = false) => ({ label, run, off, danger });
+  if (target.kind === 'dir') return [
+    item('进入', () => machineFilesEnter(target.path)),
+    item(state.expanded.has(target.path) ? '收起' : '展开', () => machineFilesToggle(target.path, target.parent)),
+    '-',
+    item('新建文件夹', () => machineFilesMkdir(target.path), mkdir),
+    item('上传到此文件夹', () => machineFilesChooseUpload(target.path), advanced),
+    item('下载（zip）', () => machineFilesDownloadFolder(target.path), advanced),
+    item('复制路径', () => machineFilesCopyPath(target.path)),
+    '-',
+    item('重命名', () => machineFilesRenameFolder(target.path), advanced),
+    item('删除', () => machineFilesDeleteFolder(target.path), advanced, true),
+  ];
+  if (target.kind === 'file') return [
+    item('查看', () => machineFilesView(target.path), text),
+    item('编辑', () => machineFilesEdit(target.path), text),
+    item('下载', () => machineFilesDownload(target.path)),
+    item('复制路径', () => machineFilesCopyPath(target.path)),
+    '-',
+    item('移动', () => machineFilesMove(target.path), advanced),
+    item('重命名', () => machineFilesRename(target.path)),
+    item('删除', () => machineFilesDelete(target.path), false, true),
+    '-',
+    item('在所在文件夹新建文件夹', () => machineFilesMkdir(target.parent), mkdir),
+  ];
+  if (target.kind === 'other') return [
+    item('复制路径', () => machineFilesCopyPath(target.path)),
+    '-',
+    item('在所在文件夹新建文件夹', () => machineFilesMkdir(target.parent), mkdir),
+  ];
+  return [
+    item('新建文件夹', () => machineFilesMkdir(target.path), mkdir),
+    item('上传文件', () => machineFilesChooseUpload(target.path)),
+    item('刷新', () => machineFilesRefresh()),
+  ];
+}
+function machineFilesMenuElement() {
+  let menu = document.getElementById('machineFilesMenu');
+  if (menu) return menu;
+  menu = document.createElement('div');
+  menu.id = 'machineFilesMenu'; menu.className = 'mf-menu'; menu.hidden = true;
+  menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', '文件操作');
+  menu.addEventListener('click', event => {
+    const button = event.target.closest('button[data-mf-menu]');
+    if (!button || button.disabled) return;
+    const run = machineFilesMenuRuns[Number(button.dataset.mfMenu)];
+    closeMachineFilesMenu(false);
+    if (run) run();
+  });
+  menu.addEventListener('keydown', machineFilesMenuKey);
+  menu.addEventListener('contextmenu', event => event.preventDefault());
+  document.body.appendChild(menu);
+  const outside = event => { if (!menu.hidden && !menu.contains(event.target)) closeMachineFilesMenu(false); };
+  document.addEventListener('mousedown', outside, true);
+  document.addEventListener('scroll', outside, true);
+  window.addEventListener('resize', () => closeMachineFilesMenu(false));
+  window.addEventListener('blur', () => closeMachineFilesMenu(false));
+  return menu;
+}
+function machineFilesContextMenu(event) {
+  const state = machineFilesState;
+  if (!state) return;
+  event.preventDefault();
+  const row = event.target.closest('.mf-row');
+  const target = row
+    ? { kind: row.dataset.mfKind, path: row.dataset.mfPath, parent: row.dataset.mfParent, name: row.dataset.mfName, editable: row.dataset.mfEditable === '1' }
+    : { kind: 'blank', path: state.current || state.root, name: state.current || state.root };
+  let x = event.clientX, y = event.clientY;
+  if (!x && !y) { // keyboard (Shift+F10 / menu key): open beside the focused row
+    const rect = (row || event.currentTarget).getBoundingClientRect();
+    x = rect.left + 24; y = rect.top + Math.min(rect.height, 28);
+  }
+  machineFilesMenuReturn = document.activeElement;
+  const menu = machineFilesMenuElement();
+  machineFilesMenuRuns = [];
+  menu.innerHTML = `<div class="mf-menu-title" title="${esc(target.path)}">${esc(target.name)}</div>` + machineFilesMenuItems(target).map(item => {
+    if (item === '-') return '<hr>';
+    const index = machineFilesMenuRuns.push(item.run) - 1;
+    return `<button type="button" role="menuitem" data-mf-menu="${index}" ${item.danger ? 'class="danger"' : ''} ${item.off ? `disabled title="${esc(item.off)}"` : ''}>${esc(item.label)}</button>`;
+  }).join('');
+  menu.hidden = false;
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - rect.width - 4)) + 'px';
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - rect.height - 4)) + 'px';
+  const first = menu.querySelector('button:not(:disabled)');
+  if (first) first.focus({ preventScroll: true }); else menu.focus({ preventScroll: true });
+}
+function closeMachineFilesMenu(restoreFocus = true) {
+  const menu = document.getElementById('machineFilesMenu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  if (restoreFocus && machineFilesMenuReturn && document.contains(machineFilesMenuReturn)) machineFilesMenuReturn.focus();
+  machineFilesMenuReturn = null;
+}
+function machineFilesMenuKey(event) {
+  const buttons = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+  const index = buttons.indexOf(document.activeElement);
+  if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); closeMachineFilesMenu(); return; }
+  const move = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: buttons.length - 1 }[event.key];
+  if (move === undefined || !buttons.length) return;
+  event.preventDefault(); event.stopPropagation();
+  buttons[(move + buttons.length) % buttons.length].focus();
+}
+async function machineFilesMkdir(dir) {
+  const state = machineFilesState;
+  if (!state || !dir) return;
+  const name = (prompt('新文件夹名称\n建在：' + dir, '') || '').trim();
+  if (!name) return;
+  try {
+    await api('POST', machineFilesEndpoint(state), { op: 'mkdir', path: dir, new_name: name });
+    if (machineFilesState !== state) return;
+    toast('文件夹已创建：' + name);
+    state.expanded.add(dir);
+    await machineFilesLoad(dir);
+  } catch (error) { toast('新建文件夹失败：' + error.message, true); }
 }
 function machineFilesChooseUpload(path) {
   const state = machineFilesState;

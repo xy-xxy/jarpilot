@@ -153,6 +153,11 @@ func runUpgradeHelperWithOps(planPath string, ops upgradeHelperOps) error {
 	if err := validateUpgradeHelperPlan(planPath, p); err != nil {
 		return rollbackUpgrade(planPath, p, ops, nil, false, false, err)
 	}
+	// On Windows a scanner still reading the new program would make the swap
+	// fail halfway; wait for it before touching the working binary.
+	if err := upgradebackup.WaitReleased(time.Minute, p.Staged); err != nil {
+		return rollbackUpgrade(planPath, p, ops, nil, false, false, fmt.Errorf("新控制端程序一直被其他进程占用（多为杀毒或安全软件正在扫描），旧程序未替换: %w", err))
+	}
 	if err := ops.rename(p.Target, p.Backup); err != nil {
 		return rollbackUpgrade(planPath, p, ops, nil, false, false, fmt.Errorf("备份旧控制端失败: %w", err))
 	}
@@ -313,7 +318,7 @@ func renameUpgradeFile(src, dst string) error {
 	if _, err := os.Lstat(dst); !os.IsNotExist(err) {
 		return fmt.Errorf("目标文件已存在或无法访问: %s", dst)
 	}
-	return os.Rename(src, dst)
+	return upgradebackup.Rename(src, dst, 30*time.Second)
 }
 
 func restoreUpgradeFile(src, dst string) error {

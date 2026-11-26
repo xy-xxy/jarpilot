@@ -84,6 +84,9 @@ function auditLabel(e) {
   if (roleChange) return `修改账号角色 ${decodeURIComponent(roleChange[1])}`;
   const passwordReset = p.match(/^\/api\/users\/([^/]+)\/reset$/);
   if (passwordReset) return `重置账号密码 ${decodeURIComponent(passwordReset[1])}`;
+  const childAction = { '/api/children': '添加或修改下级控制端', '/api/children/remove': '移除下级控制端', '/api/children/reconnect': '重新连接下级控制端',
+    '/api/children/retrust': '重新信任下级控制端', '/api/children/upgrade': '升级下级控制端' }[p];
+  if (childAction && m === 'POST') return childAction;
   const R = [
     [/^\/api\/nodes\/([^/]+)\/terminal(\/start)?$/, () => '执行终端命令'],
     [/^\/api\/nodes\/([^/]+)\/terminal\/stop\/[^/]+$/, () => '停止终端命令'],

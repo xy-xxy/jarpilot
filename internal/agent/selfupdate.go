@@ -16,7 +16,24 @@ import (
 	"time"
 
 	"jarpilot/internal/proto"
+	"jarpilot/internal/upgradebackup"
 )
+
+const (
+	// How long a scanner may keep the new program open before the swap starts.
+	agentUpgradeReleaseTimeout = time.Minute
+	// How long each rename of the swap is retried while the file is held.
+	agentUpgradeRenameTimeout = 30 * time.Second
+)
+
+// agentUpgradeBusy explains a rename that failed because another process,
+// usually antivirus, still held the program.
+func agentUpgradeBusy(err error) error {
+	if upgradebackup.FileBusy(err) {
+		return fmt.Errorf("%w（程序文件被其他进程占用，多为杀毒或安全软件正在扫描；请稍后重试，或把 Agent 目录加入其信任区）", err)
+	}
+	return err
+}
 
 // AgentUpdate hands off supervision without stopping business processes. A
 // compatible new Agent resumes the identity-checked process records on startup.
@@ -100,6 +117,11 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 	if err := os.Chmod(helper, 0o755); err != nil {
 		return nil, err
 	}
+	// A scanner still reading the new program would make the swap below fail
+	// after supervision has been handed over; wait while nothing is changed.
+	if err := upgradebackup.WaitReleased(agentUpgradeReleaseTimeout, newPath); err != nil {
+		return nil, fmt.Errorf("新程序一直被占用，未做任何替换，业务不受影响: %w", agentUpgradeBusy(err))
+	}
 	if err := c.mgr.PrepareUpgrade(); err != nil {
 		if restoreErr := c.mgr.AbortUpgrade(); restoreErr != nil {
 			return nil, fmt.Errorf("准备交接失败: %v；恢复监管失败（业务进程未停止）: %w", err, restoreErr)
@@ -113,24 +135,24 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 		return nil, cause
 	}
 	oldPath := exe + ".old-" + id
-	if err := os.Rename(exe, oldPath); err != nil {
-		return abort(fmt.Errorf("备份当前程序失败: %w", err))
+	if err := upgradebackup.Rename(exe, oldPath, agentUpgradeRenameTimeout); err != nil {
+		return abort(fmt.Errorf("备份当前程序失败: %w", agentUpgradeBusy(err)))
 	}
 	// Retention orders backups by upgrade time, not by the binary build time.
 	now := time.Now()
 	_ = os.Chtimes(oldPath, now, now)
-	if err := os.Rename(newPath, exe); err != nil {
-		if restoreErr := os.Rename(oldPath, exe); restoreErr != nil {
+	if err := upgradebackup.Rename(newPath, exe, agentUpgradeRenameTimeout); err != nil {
+		if restoreErr := upgradebackup.Rename(oldPath, exe, agentUpgradeRenameTimeout); restoreErr != nil {
 			return abort(fmt.Errorf("替换失败: %v；程序备份在 %s，恢复失败: %w", err, oldPath, restoreErr))
 		}
-		return abort(fmt.Errorf("替换程序失败（旧程序已恢复）: %w", err))
+		return abort(fmt.Errorf("替换程序失败（旧程序已恢复）: %w", agentUpgradeBusy(err)))
 	}
 
 	if err := spawnAgentUpgradeHelper(helper, exe, c.paths.Base, os.Getpid(), agentUpgradeMode()); err != nil {
-		if moveErr := os.Rename(exe, newPath); moveErr != nil {
+		if moveErr := upgradebackup.Rename(exe, newPath, agentUpgradeRenameTimeout); moveErr != nil {
 			return abort(fmt.Errorf("启动辅助程序失败: %v；保留程序备份 %s，移开新程序失败: %w", err, oldPath, moveErr))
 		}
-		if restoreErr := os.Rename(oldPath, exe); restoreErr != nil {
+		if restoreErr := upgradebackup.Rename(oldPath, exe, agentUpgradeRenameTimeout); restoreErr != nil {
 			return abort(fmt.Errorf("辅助程序失败: %v；恢复程序失败: %w，备份: %s", err, restoreErr, oldPath))
 		}
 		return abort(fmt.Errorf("启动升级辅助程序失败，旧程序和监管已恢复: %w", err))

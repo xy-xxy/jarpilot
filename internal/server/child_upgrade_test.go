@@ -1,0 +1,164 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func childUpgradeRequest(t *testing.T, h http.Handler, id, user, password string, contents []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	f, err := mw.CreateFormFile("file", "jarpilot-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(contents); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://parent.example/api/children/upgrade?id="+id, &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.SetBasicAuth(user, password)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestChildServerUpgradeNeedsChildSuperAdmin(t *testing.T) {
+	child := newChildFixture(t)
+	exe := filepath.Join(child.paths.Base, "current-server")
+	if err := os.WriteFile(exe, []byte("old server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	contents := bytes.Repeat([]byte("next server"), (5<<20)/11) // several chunks
+	var mu sync.Mutex
+	var validated []byte
+	spawned := 0
+	child.api.updater = &ServerUpdater{dataDir: child.paths.Base, exe: exe, mode: "foreground",
+		validate: func(path string) (string, error) {
+			got, err := os.ReadFile(path)
+			mu.Lock()
+			validated = got
+			mu.Unlock()
+			return "0.67.0", err
+		},
+		spawn:    func(string, *UpgradePlan) error { mu.Lock(); spawned++; mu.Unlock(); return nil },
+		schedule: func(func()) {},
+	}
+	if err := child.api.accounts.create("ops", "operator", "operator-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	parent, handler, _ := newTestController(t, "parent-admin-password")
+	stop := make(chan struct{})
+	defer close(stop)
+	parent.children.start(stop)
+	save := func(id, user, password string) childServerView {
+		body, _ := json.Marshal(map[string]string{"id": id, "name": "下级", "url": child.srv.URL, "username": user, "password": password})
+		if id == "" {
+			body, _ = json.Marshal(map[string]string{"name": "下级", "url": child.srv.URL, "username": user, "password": password})
+		}
+		w := basicRequest(t, handler, http.MethodPost, "/api/children", "admin", "parent-admin-password", body)
+		var view childServerView
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil {
+			t.Fatalf("save child as %s: %d %s", user, w.Code, w.Body.String())
+		}
+		return view
+	}
+	// The list tells the page which accounts may upgrade.
+	role := func() string {
+		w := basicRequest(t, handler, http.MethodGet, "/api/children", "admin", "parent-admin-password", nil)
+		var list struct {
+			Children []childServerView `json:"children"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Children) != 1 {
+			t.Fatalf("children: %d %s", w.Code, w.Body.String())
+		}
+		return list.Children[0].AccountRole
+	}
+	ops := save("", "ops", "operator-password-123")
+	if got := role(); got != "operator" {
+		t.Fatalf("account role = %q, want operator", got)
+	}
+
+	// A child account that is not the child's super admin is refused here.
+	if w := basicRequest(t, handler, http.MethodGet, "/api/children/upgrade-info?id="+ops.ID, "admin", "parent-admin-password", nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "超级管理员") {
+		t.Fatalf("upgrade info with operator account: %d %s", w.Code, w.Body.String())
+	}
+	if w := childUpgradeRequest(t, handler, ops.ID, "admin", "parent-admin-password", contents); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "超级管理员") {
+		t.Fatalf("upgrade with operator account: %d %s", w.Code, w.Body.String())
+	}
+	// Only this server's super admin may upgrade a child.
+	if err := parent.accounts.create("mgr1", "manager", "manager-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.accounts.setNodeAccess("mgr1", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/children/upgrade-info?id="+ops.ID, "mgr1", "manager-password-123", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("manager read upgrade info: %d", w.Code)
+	}
+	if w := childUpgradeRequest(t, handler, ops.ID, "mgr1", "manager-password-123", contents); w.Code != http.StatusForbidden {
+		t.Fatalf("manager upgraded a child: %d", w.Code)
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/children/upgrade-info?id=00000000", "admin", "parent-admin-password", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown child: %d", w.Code)
+	}
+	mu.Lock()
+	if spawned != 0 || validated != nil {
+		t.Fatal("a refused upgrade reached the child")
+	}
+	mu.Unlock()
+	adm := save(ops.ID, "admin", "child-admin-password")
+	if got := role(); got != "admin" {
+		t.Fatalf("account role after switching to the child's admin = %q", got)
+	}
+
+	// With the child's super admin it reaches the child's own upgrade.
+	w := basicRequest(t, handler, http.MethodGet, "/api/children/upgrade-info?id="+adm.ID, "admin", "parent-admin-password", nil)
+	var info map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &info) != nil || info["os"] != runtime.GOOS || info["arch"] != runtime.GOARCH || info["supported"] != true {
+		t.Fatalf("upgrade info: %d %s", w.Code, w.Body.String())
+	}
+	w = childUpgradeRequest(t, handler, adm.ID, "admin", "parent-admin-password", contents)
+	var accepted struct {
+		Result     string `json:"result"`
+		ID         string `json:"upgrade_id"`
+		NewVersion string `json:"new_version"`
+	}
+	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.Result != "updating" || accepted.ID == "" || accepted.NewVersion != "0.67.0" {
+		t.Fatalf("upgrade: %d %s", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	if spawned != 1 || !bytes.Equal(validated, contents) {
+		t.Fatalf("child received %d bytes, spawned %d", len(validated), spawned)
+	}
+	mu.Unlock()
+	w = basicRequest(t, handler, http.MethodGet, "/api/children/upgrade-status?id="+adm.ID, "admin", "parent-admin-password", nil)
+	var status map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil || status["id"] != accepted.ID || status["state"] != "preparing" {
+		t.Fatalf("upgrade status: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), exe) {
+		t.Fatal("status exposes the child's paths")
+	}
+	// A second upgrade while one is running is the child's to refuse.
+	if w := childUpgradeRequest(t, handler, adm.ID, "admin", "parent-admin-password", contents); w.Code != http.StatusConflict {
+		t.Fatalf("second upgrade: %d %s", w.Code, w.Body.String())
+	}
+	entries, _ := os.ReadDir(parent.paths.UploadsDir())
+	if len(entries) != 0 {
+		t.Fatalf("parent kept %d uploaded files", len(entries))
+	}
+}

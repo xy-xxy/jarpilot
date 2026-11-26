@@ -1,0 +1,509 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"jarpilot/internal/proto"
+)
+
+type childFixture struct {
+	srv     *httptest.Server
+	api     *apiServer
+	paths   Paths
+	hub     *Hub
+	mu      sync.Mutex
+	actions []string
+}
+
+func (f *childFixture) seen() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.actions...)
+}
+
+func newTestController(t *testing.T, password string) (*apiServer, http.Handler, Paths) {
+	t.Helper()
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{UIPassword: password, ListenAddr: "127.0.0.1:0"}
+	accounts, err := openAccounts(paths.UsersFile(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(NewHub("token", paths.NodesFile()), cfg, paths, nil, accounts)
+	return h.(*handlerWithConsoles).consoles.api, h, paths
+}
+
+// newChildFixture runs a child controller with one fake machine "n1".
+func newChildFixture(t *testing.T) *childFixture {
+	t.Helper()
+	api, handler, paths := newTestController(t, "child-admin-password")
+	f := &childFixture{api: api, paths: paths, hub: api.hub}
+	conn := &agentConn{pending: map[string]chan *proto.Message{}, closeFn: func() {}}
+	conn.writeFn = func(m *proto.Message) error {
+		f.mu.Lock()
+		f.actions = append(f.actions, m.Action+":"+m.Name)
+		f.mu.Unlock()
+		go func() {
+			conn.pendingMu.Lock()
+			ch := conn.pending[m.ID]
+			delete(conn.pending, m.ID)
+			conn.pendingMu.Unlock()
+			if ch != nil {
+				data, _ := json.Marshal(map[string]string{"result": "ok", "action": m.Action})
+				if m.Action == proto.ActionDBList {
+					data = json.RawMessage(`{"conns":[{"name":"main","type":"mysql","host":"127.0.0.1","port":3306,"revision":"r1"},{"name":"cache","type":"redis","host":"127.0.0.1","port":6379,"revision":"r2"}]}`)
+				}
+				ch <- &proto.Message{Type: proto.TypeResp, ID: m.ID, OK: true, Data: data}
+			}
+		}()
+		return nil
+	}
+	cleanup := f.hub.registerConn(proto.NodeInfo{ID: "n1", Name: "app-01", OS: "linux", Arch: "amd64", TerminalStream: true}, conn, "10.0.0.5")
+	t.Cleanup(cleanup)
+	t.Cleanup(f.hub.registerConn(proto.NodeInfo{ID: "n2", Name: "web-02", OS: "linux", Arch: "amd64", FrontendOnly: true}, conn, "10.0.0.6"))
+	f.hub.mu.Lock()
+	f.hub.nodes["n1"].services = json.RawMessage(`[{"name":"app","state":"running"}]`)
+	f.hub.mu.Unlock()
+	f.srv = httptest.NewServer(handler)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func basicRequest(t *testing.T, h http.Handler, method, path, user, password string, body []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, "http://parent.example"+path, bytes.NewReader(body))
+	r.SetBasicAuth(user, password)
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func waitChildNodes(t *testing.T, h http.Handler, user, password string, want int) []map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		w := basicRequest(t, h, http.MethodGet, "/api/nodes", user, password, nil)
+		var nodes []map[string]any
+		if w.Code == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &nodes) == nil && len(nodes) == want {
+			return nodes
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("parent nodes never reached %d: %d %s", want, w.Code, w.Body.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestChildControllerListsAndControlsMachines(t *testing.T) {
+	child := newChildFixture(t)
+	parent, handler, parentPaths := newTestController(t, "parent-admin-password")
+	stop := make(chan struct{})
+	defer close(stop)
+	parent.children.start(stop)
+
+	add, _ := json.Marshal(map[string]string{"name": "生产", "url": child.srv.URL, "username": "admin", "password": "wrong-password"})
+	if w := basicRequest(t, handler, http.MethodPost, "/api/children", "admin", "parent-admin-password", add); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "登录失败") {
+		t.Fatalf("wrong child password accepted: %d %s", w.Code, w.Body.String())
+	}
+	add, _ = json.Marshal(map[string]string{"name": "生产", "url": child.srv.URL, "username": "admin", "password": "child-admin-password"})
+	w := basicRequest(t, handler, http.MethodPost, "/api/children", "admin", "parent-admin-password", add)
+	if w.Code != http.StatusOK {
+		t.Fatalf("add child: %d %s", w.Code, w.Body.String())
+	}
+	var view childServerView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || !childIDRe.MatchString(view.ID) || view.KeyFingerprint == "" {
+		t.Fatalf("child view = %#v (%v)", view, err)
+	}
+	if strings.Contains(w.Body.String(), "child-admin-password") {
+		t.Fatal("password leaked in child view")
+	}
+	stored, err := os.ReadFile(filepath.Join(parentPaths.Base, "children.json"))
+	if err != nil || !strings.Contains(string(stored), view.KeyFingerprint) {
+		t.Fatalf("children.json missing pinned key: %v", err)
+	}
+
+	nodes := waitChildNodes(t, handler, "admin", "parent-admin-password", 2)
+	fullID := view.ID + childNodeSeparator + "n1"
+	if nodes[0]["id"] != fullID || nodes[0]["name"] != "app-01" || nodes[0]["group_id"] != "" {
+		t.Fatalf("child node = %#v", nodes[0])
+	}
+	info, _ := nodes[0]["child"].(map[string]any)
+	if info["name"] != "生产" || info["server_online"] != true {
+		t.Fatalf("child info = %#v", info)
+	}
+
+	// Control a child machine through the parent.
+	w = basicRequest(t, handler, http.MethodPost, "/api/nodes/"+fullID+"/services/app/stop", "admin", "parent-admin-password", []byte(`{}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("stop through parent: %d %s", w.Code, w.Body.String())
+	}
+	found := false
+	for _, action := range child.seen() {
+		if action == proto.ActionStop+":app" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("child agent did not receive stop: %v", child.seen())
+	}
+
+	// Parent roles still apply: a viewer here cannot act on a child machine,
+	// and an operator cannot read a terminal it did not start.
+	if err := parent.accounts.create("viewer1", "viewer", "viewer-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.accounts.create("ops1", "operator", "operator-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"viewer1", "ops1"} {
+		if err := parent.accounts.setNodeAccess(name, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := basicRequest(t, handler, http.MethodPost, "/api/nodes/"+fullID+"/services/app/stop", "viewer1", "viewer-password-123", []byte(`{}`)); w.Code != http.StatusForbidden {
+		t.Fatalf("viewer stopped a child service: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+fullID+"/terminal/output/abc", "ops1", "operator-password-123", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("operator read a child terminal: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+fullID+"/terminal/output/abc", "admin", "parent-admin-password", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("terminal of another account readable: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, handler, http.MethodPost, "/api/nodes/"+fullID+"/group", "admin", "parent-admin-password", []byte(`{"group_id":""}`)); w.Code != http.StatusConflict {
+		t.Fatalf("parent group applied to child machine: %d %s", w.Code, w.Body.String())
+	}
+
+	// Developers run SQL only on SQL connections, naming the checked revision.
+	if err := parent.accounts.create("dev1", "developer", "developer-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.accounts.setNodeAccess("dev1", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, body string
+		want       int
+	}{
+		{"/db/main/query", `{"query":"select 1"}`, http.StatusForbidden},
+		{"/db/main/query", `{"query":"select 1","expected":"old"}`, http.StatusForbidden},
+		{"/db/cache/query", `{"query":"keys *","expected":"r2"}`, http.StatusForbidden},
+		{"/db/main/query", `{"query":"select 1","expected":"r1"}`, http.StatusOK},
+		{"/db/main/ping", `{}`, http.StatusForbidden},
+	} {
+		if w := basicRequest(t, handler, http.MethodPost, "/api/nodes/"+fullID+tc.path, "dev1", "developer-password-123", []byte(tc.body)); w.Code != tc.want {
+			t.Fatalf("developer %s %s = %d %s", tc.path, tc.body, w.Code, w.Body.String())
+		}
+	}
+
+	// Unknown endpoints are not forwarded.
+	before := len(child.seen())
+	if w := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+fullID+"/not-an-endpoint", "admin", "parent-admin-password", nil); w.Code != http.StatusNotFound || len(child.seen()) != before {
+		t.Fatalf("unknown endpoint forwarded: %d", w.Code)
+	}
+
+	// Machine visibility on the parent covers child machines too, including
+	// the second machine named by a remote frontend link.
+	if err := parent.accounts.setNodeAccess("ops1", false, []string{fullID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"target_node":"` + view.ID + `~n2","path":"/srv/www"}`,
+		`{"TARGET_NODE":"` + view.ID + `~n2","path":"/srv/www"}`,
+	} {
+		if w := basicRequest(t, handler, http.MethodPost, "/api/nodes/"+fullID+"/services/app/remote-web", "ops1", "operator-password-123", []byte(body)); w.Code != http.StatusNotFound {
+			t.Fatalf("remote web link to a hidden machine: %s => %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if w := basicRequest(t, handler, http.MethodPost, "/api/nodes/"+fullID+"/services/app/remote-web", "ops1", "operator-password-123", []byte(`{"target_node":"n2","path":"/srv/www"}`)); w.Code != http.StatusBadRequest {
+		t.Fatalf("untranslated remote web target accepted: %d %s", w.Code, w.Body.String())
+	}
+	if err := parent.accounts.setNodeAccess("ops1", false, []string{"other"}); err != nil {
+		t.Fatal(err)
+	}
+	if nodes := waitChildNodes(t, handler, "ops1", "operator-password-123", 0); len(nodes) != 0 {
+		t.Fatalf("hidden child machine listed: %v", nodes)
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+fullID+"/services", "ops1", "operator-password-123", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("hidden child machine reachable: %d", w.Code)
+	}
+
+	// A changed child key is refused until re-trusted.
+	state := parent.children.get(view.ID)
+	parent.children.mu.Lock()
+	state.cfg.KeyFingerprint = strings.Repeat("0", 64)
+	parent.children.mu.Unlock()
+	replacement, err := parent.children.newState(state.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent.children.mu.Lock()
+	state.cancel()
+	parent.children.items[view.ID] = replacement
+	parent.children.mu.Unlock()
+	if w := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+fullID+"/services", "admin", "parent-admin-password", nil); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "公钥") {
+		t.Fatalf("changed key accepted: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, handler, http.MethodPost, "/api/children/retrust", "admin", "parent-admin-password", []byte(`{"id":"`+view.ID+`"}`)); w.Code != http.StatusOK {
+		t.Fatalf("retrust: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+fullID+"/services", "admin", "parent-admin-password", nil); w.Code == http.StatusBadGateway {
+		t.Fatalf("retrusted child still refused: %s", w.Body.String())
+	}
+
+	// Only a super admin changes the list; a manager may read it.
+	if err := parent.accounts.create("mgr1", "manager", "manager-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	if w := basicRequest(t, handler, http.MethodPost, "/api/children/remove", "mgr1", "manager-password-123", []byte(`{"id":"`+view.ID+`"}`)); w.Code != http.StatusForbidden {
+		t.Fatalf("manager removed a child: %d", w.Code)
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/children", "mgr1", "manager-password-123", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("manager with a machine list read children: %d %s", w.Code, w.Body.String())
+	}
+	if err := parent.accounts.setNodeAccess("mgr1", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/children", "mgr1", "manager-password-123", nil); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "password") {
+		t.Fatalf("manager list: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, handler, http.MethodPost, "/api/children/remove", "admin", "parent-admin-password", []byte(`{"id":"`+view.ID+`"}`)); w.Code != http.StatusOK {
+		t.Fatalf("remove child: %d", w.Code)
+	}
+	if w := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+fullID+"/services", "admin", "parent-admin-password", nil); w.Code == http.StatusOK {
+		t.Fatal("removed child still reachable")
+	}
+}
+
+func TestChildFileForwardingUsesChunks(t *testing.T) {
+	child := newChildFixture(t)
+	parent, _, parentPaths := newTestController(t, "parent-admin-password")
+	state, err := parent.children.newState(childServerConfig{ID: "a1b2c3d4", Name: "c", URL: child.srv.URL, Username: "admin", Password: "child-admin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, 5*stagedChunkSize+12345)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parentPaths.UploadsDir(), "0123456789abcdef.bin")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://parent.example/api/nodes/a1b2c3d4~n1/agent", nil)
+	uploadID, err := parent.sendFileToChild(r, state, "/api/nodes/n1/agent", "0123456789abcdef.bin", path, int64(len(data)), map[string]string{"filename": "jarpilot-agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(child.paths.UploadsDir(), uploadID))
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("forwarded file differs (err=%v, %d vs %d bytes)", err, len(got), len(data))
+	}
+	child.api.uploadMu.Lock()
+	stage := child.api.uploads[uploadID]
+	child.api.uploadMu.Unlock()
+	if stage == nil || stage.fields["filename"] != "jarpilot-agent" {
+		t.Fatalf("child stage = %#v", stage)
+	}
+	for i, digest := range stage.received {
+		if digest == "" {
+			t.Fatalf("chunk %d missing", i)
+		}
+	}
+}
+
+func TestChildNodeLoopsAreDropped(t *testing.T) {
+	m := &childManager{items: map[string]*childState{}, dataDir: t.TempDir()}
+	self := m.id()
+	state := &childState{cfg: childServerConfig{ID: "a1b2c3d4", Name: "B"}, online: true, serverID: strings.Repeat("b", 32)}
+	m.items[state.cfg.ID] = state
+	m.order = []string{state.cfg.ID}
+	mine, _ := json.Marshal(childNodeInfo{ID: "ffffffff", Name: "A", Path: []string{"A"}, Chain: []string{self}})
+	other, _ := json.Marshal(childNodeInfo{ID: "eeeeeeee", Name: "C", Path: []string{"C"}, Chain: []string{strings.Repeat("c", 32)}, Group: "核心"})
+	state.nodes = []map[string]json.RawMessage{
+		{"id": json.RawMessage(`"local"`), "online": json.RawMessage("true")},
+		{"id": json.RawMessage(`"ffffffff~x"`), "child": mine},
+		{"id": json.RawMessage(`"eeeeeeee~y"`), "child": other, "online": json.RawMessage("true")},
+	}
+	var ids []string
+	for _, raw := range m.nodes() {
+		var node struct {
+			ID    string        `json:"id"`
+			Child childNodeInfo `json:"child"`
+		}
+		if err := json.Unmarshal(raw, &node); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, node.ID)
+		if node.ID == "a1b2c3d4~eeeeeeee~y" && (strings.Join(node.Child.Path, "/") != "B/C" || node.Child.Group != "核心" || len(node.Child.Chain) != 2) {
+			t.Fatalf("nested child info = %#v", node.Child)
+		}
+	}
+	if strings.Join(ids, ",") != "a1b2c3d4~local,a1b2c3d4~eeeeeeee~y" {
+		t.Fatalf("ids = %v", ids)
+	}
+	if _, child, ok := m.split("a1b2c3d4~eeeeeeee~y"); !ok || child != "eeeeeeee~y" {
+		t.Fatalf("split nested id = %q %v", child, ok)
+	}
+	if _, _, ok := m.split("12345678~x"); ok {
+		t.Fatal("unknown child prefix resolved")
+	}
+	if _, _, ok := m.split("n1"); ok {
+		t.Fatal("local node resolved as child")
+	}
+}
+
+// Every node route must be classified for child machines: either the route
+// table alone governs it, or childAccessError mirrors its handler's checks.
+func TestChildAccessCoversNodeRoutes(t *testing.T) {
+	routeOnly := map[string]bool{
+		"metrics": true, "services/+/remote-web/**": false, "services/+/nacos": true, "services/+/nacos/database": true, "nacos/database": true,
+		"": true, "label": true, "sysinfo": true, "tomcat": true, "nacos": true, "binary-service": true, "agent": true, "jar-preflight": true,
+		"agentlog": true, "export": true, "agentlog/clear": true, "services/*/logs/clear": true, "services": true, "services/*": true,
+		"services/*/remove-plan": true,
+	}
+	mirrored := map[string]bool{
+		"web-proxy": true, "web-proxy/close": true, "disks": true, "disks/dirs": true, "disks/mount": true, "terminal": true, "terminal/start": true,
+		"terminal/output/+": true, "terminal/stop/+": true, "machine-files": true, "machine-files/download": true, "machine-files/download-folder": true,
+		"machine-files/upload": true, "system-time": true, "machine-env": true, "services/+/remote-web/**": true, "services/+/console": true,
+		"group": true, "reboot": true, "reboot/cancel": true, "nginx/**": true, "existing-service/**": true, "db/**": true, "containers": true, "jdks/**": true,
+	}
+	for _, route := range nodeRouteTable {
+		pattern := route.pattern
+		if routeOnly[pattern] || mirrored[pattern] {
+			continue
+		}
+		if strings.HasPrefix(pattern, "services/*/") || strings.HasPrefix(pattern, "services/+/") {
+			// Service sub-routes: file and backup checks are mirrored by
+			// action name in childAccessError; the rest use the route table.
+			continue
+		}
+		t.Errorf("node route %q is not classified for child machines; update childAccessError and this test", pattern)
+	}
+}
+
+func TestChildURLParsing(t *testing.T) {
+	for raw, want := range map[string]string{
+		"10.0.0.5:7700":                    "http://10.0.0.5:7700",
+		"https://ops.example/jarpilot/":    "https://ops.example/jarpilot",
+		"http://[2001:db8::1]:7700":        "http://[2001:db8::1]:7700",
+		"ftp://10.0.0.5":                   "",
+		"http://user:pass@10.0.0.5:7700":   "",
+		"http://10.0.0.5:7700/?x=1":        "",
+		"http://10.0.0.5:7700/a/../../etc": "",
+	} {
+		u, err := parseChildURL(raw)
+		if want == "" {
+			if err == nil {
+				t.Errorf("%q accepted as %v", raw, u)
+			}
+			continue
+		}
+		if err != nil || u.String() != want {
+			t.Errorf("%q => %v, %v; want %s", raw, u, err, want)
+		}
+	}
+	_ = context.Background()
+}
+
+// Concurrent requests after the child session is lost must end with one
+// session and its own CSRF token, so later changes are not refused.
+func TestChildConcurrentLoginKeepsSessionAndCSRFTogether(t *testing.T) {
+	child := newChildFixture(t)
+	parent, _, _ := newTestController(t, "parent-admin-password")
+	state, err := parent.children.newState(childServerConfig{ID: "a1b2c3d4", Name: "c", URL: child.srv.URL, Username: "admin", Password: "child-admin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 3; round++ {
+		state.client.mu.Lock()
+		state.client.session, state.client.csrf = "", ""
+		state.client.mu.Unlock()
+		var wg sync.WaitGroup
+		errs := make(chan string, 16)
+		for i := 0; i < 16; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resp, err := state.client.do(context.Background(), childRequest{method: http.MethodPost, uri: "/api/nodes/n1/services/app/restart", body: []byte(`{}`)})
+				if err != nil {
+					errs <- err.Error()
+					return
+				}
+				if resp.StatusCode != http.StatusOK {
+					errs <- readChildError(resp)
+					return
+				}
+				resp.Body.Close()
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for message := range errs {
+			t.Fatalf("round %d: %s", round, message)
+		}
+	}
+	// A stale 401 from an old session must not throw away a newer one.
+	state.client.mu.Lock()
+	current := state.client.session
+	state.client.mu.Unlock()
+	if err := state.client.login(context.Background(), "stale-session-value-that-is-long-enough"); err != nil {
+		t.Fatal(err)
+	}
+	state.client.mu.Lock()
+	unchanged := state.client.session == current
+	state.client.mu.Unlock()
+	if !unchanged {
+		t.Fatal("login replaced a session that was still current")
+	}
+}
+
+func TestChildConfigLoadFailureIsNotOverwritten(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "children.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newChildManager(nil, dir)
+	if err := m.save(); err == nil {
+		t.Fatal("saved over an unreadable children.json")
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "children.json"))
+	if string(data) != "{broken" {
+		t.Fatalf("children.json changed: %q", data)
+	}
+}
+
+func TestChildRelayPassesOnlyChildCookies(t *testing.T) {
+	relay := &childRelay{cookie: "jarpilot_relay_abc", cookies: map[string]bool{"jarpilot_console_1234": true, "JSESSIONID": true}}
+	header := http.Header{"Cookie": {"jarpilot_console_1234=child; jarpilot_console_9999=parent-console; jarpilot_relay_abc=relay; JSESSIONID=app; other=x"}}
+	relay.filterCookies(header)
+	if got := header.Get("Cookie"); got != "jarpilot_console_1234=child; JSESSIONID=app" {
+		t.Fatalf("forwarded cookies = %q", got)
+	}
+	header = http.Header{"Cookie": {"jarpilot_relay_abc=relay"}}
+	relay.filterCookies(header)
+	if header.Get("Cookie") != "" {
+		t.Fatalf("relay cookie forwarded: %q", header.Get("Cookie"))
+	}
+	resp := &http.Response{Header: http.Header{"Set-Cookie": {"NEW=1; Path=/", "jarpilot_relay_abc=x"}}}
+	_ = relay.rememberCookies(resp)
+	if !relay.cookies["NEW"] || relay.cookies["jarpilot_relay_abc"] {
+		t.Fatalf("remembered cookies = %v", relay.cookies)
+	}
+}

@@ -239,7 +239,7 @@ function machineLinkTile() {
   const online = nodes.filter(node => node.online), measured = online.filter(node => node.latency_probe && !node.latency_error && Number.isFinite(node.latency_ms));
   const slowest = measured.slice().sort((a, b) => b.latency_ms - a.latency_ms)[0], timeouts = online.filter(node => node.latency_probe && node.latency_error).length;
   const average = measured.length ? measured.reduce((sum, node) => sum + node.latency_ms, 0) / measured.length : 0;
-  const offline = nodes.length - online.length, mismatched = svVersion ? online.filter(node => node.version !== svVersion).length : 0;
+  const offline = nodes.length - online.length, mismatched = online.filter(node => nodeExpectedVersion(node) && node.version !== nodeExpectedVersion(node)).length;
   const lines = [
     measured.length ? `<span>平均延迟 ${average < 10 ? average.toFixed(1) : average.toFixed(0)} ms${timeouts ? ` · <span class="err-text">${timeouts} 台超时</span>` : ''}</span>` : timeouts ? `<span class="err-text">${timeouts} 台测延迟超时</span>` : '',
     slowest && measured.length > 1 ? `<span class="sit-slowest" title="${esc('延迟最高的机器：' + (slowest.label || slowest.name))}">最慢 <button type="button" class="sit-link" onclick="selNode(${jsArg(slowest.id)})">${esc(slowest.label || slowest.name)}</button> ${slowest.latency_ms} ms</span>` : '',

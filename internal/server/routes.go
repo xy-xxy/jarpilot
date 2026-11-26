@@ -157,6 +157,9 @@ func buildRouteTable() []routeRule {
 		{path: "/api/dial/legacy", action: "machine.remove", adminOnly: true},
 		{prefix: "/api/dial/", action: "machine.remove"},
 		{prefix: "/api/node-groups", action: "machine.group"},
+		// The stored child account acts on every machine of the child.
+		{path: "/api/children/upgrade", adminOnly: true, upload: true},
+		{prefix: "/api/children", adminOnly: true},
 		{path: "/api/agents/upgrade", action: "agent.upgrade", upload: true},
 		{prefix: "/api/roles", menu: "accounts"},
 		{path: "/api/audit/clear", menu: "operations", adminOnly: true},

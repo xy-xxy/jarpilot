@@ -14,8 +14,8 @@ function renderBatchUp() {
   if (!w) return;
   if (!canManage()) { w.innerHTML = ''; delete w.dataset.batchSignature; return; }
   const online = nodes.filter(n => n.online);
-  const misCount = svVersion ? online.filter(n => n.version !== svVersion).length : 0;
-  const signature = JSON.stringify([batchUpOpen, svVersion, online.map(n => [n.id, n.name, n.label, n.os, n.arch, n.version, n.preserve_upgrade])]);
+  const misCount = online.filter(n => nodeExpectedVersion(n) && n.version !== nodeExpectedVersion(n)).length;
+  const signature = JSON.stringify([batchUpOpen, svVersion, online.map(n => [n.id, n.name, n.label, n.os, n.arch, n.version, n.preserve_upgrade, n.child ? [n.child.path, n.child.owner_version] : null])]);
   if (w.dataset.batchSignature === signature) return;
   const scrollPositions = new Map([...w.querySelectorAll('.batch-node-list')].map(list => [list.dataset.plat, list.scrollTop]));
   const focusedID = w.contains(document.activeElement) && document.activeElement.matches('.bu') ? document.activeElement.value : '';
@@ -36,11 +36,12 @@ function renderBatchUp() {
         <span class="batch-platform-actions"><button type="button" onclick="buSelectPlat(${jsArg(plat)},true)">全选</button><button type="button" onclick="buSelectPlat(${jsArg(plat)},false)">清空</button></span>
       </div>
       <div class="batch-node-list" data-plat="${esc(plat)}"><table><thead><tr><th class="batch-select-col"></th><th>机器</th><th class="batch-version-col">Agent 版本</th></tr></thead><tbody>${groups[plat].map(n => {
-        const mism = svVersion && n.version !== svVersion;
-        return `<tr class="batch-node-card" title="${esc(n.label || n.name)} · ${esc(n.id)}${n.preserve_upgrade ? '' : ' · 首次迁移需安排维护'}">
+        const expected = nodeExpectedVersion(n), mism = expected && n.version !== expected;
+        const display = (n.child ? childPathText(n) + ' / ' : '') + (n.label || n.name);
+        return `<tr class="batch-node-card" title="${esc(display)} · ${esc(n.id)}${n.preserve_upgrade ? '' : ' · 首次迁移需安排维护'}${n.child ? ' · 由下级控制端升级，请选与其同版本的 Agent' : ''}">
           <td class="batch-select-col"><input type="checkbox" class="bu" aria-label="选择 ${esc(n.label || n.name)}" data-plat="${esc(plat)}" value="${esc(n.id)}" onchange="batchUpNodeChanged(this)" ${n.preserve_upgrade ? (saved.includes(n.id) ? 'checked' : '') : 'disabled'}></td>
-          <td><span class="batch-node-name" title="${esc(n.label || n.name)}">${esc(n.label || n.name)}</span></td>
-          <td><span class="batch-node-version${mism ? ' mismatch' : ''}" title="Agent ${esc(n.version)}${mism ? ' · 与控制端版本不同' : ''}">${esc(n.version)}${mism ? ' ⚠' : ''}</span></td>
+          <td><span class="batch-node-name" title="${esc(display)}">${esc(display)}</span></td>
+          <td><span class="batch-node-version${mism ? ' mismatch' : ''}" title="Agent ${esc(n.version)}${mism ? ' · 与' + (n.child ? '下级' : '') + '控制端版本 ' + esc(expected) + ' 不同' : ''}">${esc(n.version)}${mism ? ' ⚠' : ''}</span></td>
         </tr>`;
       }).join('')}</tbody></table></div>
     </section>`).join('');
@@ -203,7 +204,8 @@ document.getElementById('agentUpFile').addEventListener('change', async e => {
   if (!agentUpgradeFileAllowed(f, [id])) return;
   const n = nodes.find(x => x.id === id);
   const mb = (f.size / 1048576).toFixed(1);
-  if (!confirm(`远程升级 ${n.label || n.name} 的 agent？\n\n` +
+  if (!confirm(`远程升级 ${n.child ? childPathText(n) + ' / ' : ''}${n.label || n.name} 的 agent？\n\n` +
+    (n.child ? `该机器属于下级控制端，文件会先传到本控制端再转给下级，请选择与下级控制端 ${n.child.owner_version || ''} 同版本的 Agent。\n\n` : '') +
     `目标平台: ${n.os}/${n.arch} —— 请确认选择的是对应平台的 jarpilot-agent 可执行文件\n` +
     `上传文件: ${f.name}（${mb} MB）\n\n` +
     `升级将保留受管 JAR 进程与 PID，仅 Agent 短暂离线后重新接管。\n` +

@@ -52,6 +52,10 @@ func (a *apiServer) handleDatabaseProxy(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusNotFound, fmt.Errorf("机器不存在"))
 			return
 		}
+		if a.children.isChildNode(input.NodeID) {
+			writeErr(w, http.StatusConflict, fmt.Errorf("下级控制端的机器请到下级控制端开启数据库端口代理"))
+			return
+		}
 		if _, err := normalizeProxyAllow(input.Allowed); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return

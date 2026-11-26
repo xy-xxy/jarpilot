@@ -38,7 +38,7 @@ func (c *Connector) nodeInfo(controlFiles bool) *proto.NodeInfo {
 		LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, NacosManage: true,
 		BinaryServiceInstall: true, BinaryPackages: true, NacosMode: true, NacosDatabase: true, RemoveFiles: true, DiskMount: runtime.GOOS == "linux", ServiceConsole: true, CrestConsole: true, CrestDiscovery: true,
 		JdkCertImport: true, JdkRegister: true, MachineEnv: true, SystemTime: true, TerminalExec: true, TerminalStream: true, Containers: true,
-		MachineFiles: true, MachineFileAdvanced: true, MachineWebProxy: true, RelayPipeline: true,
+		MachineFiles: true, MachineFileAdvanced: true, MachineFileMkdir: true, MachineWebProxy: true, RelayPipeline: true,
 	}
 }
 

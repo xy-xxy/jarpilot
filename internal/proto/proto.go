@@ -365,6 +365,7 @@ type NodeInfo struct {
 	Containers           bool     `json:"containers,omitempty"`
 	MachineFiles         bool     `json:"machine_files,omitempty"`
 	MachineFileAdvanced  bool     `json:"machine_file_advanced,omitempty"`
+	MachineFileMkdir     bool     `json:"machine_file_mkdir,omitempty"`
 	MachineWebProxy      bool     `json:"machine_web_proxy,omitempty"`
 	RelayPipeline        bool     `json:"relay_pipeline,omitempty"`
 	EncryptedControl     bool     `json:"encrypted_control,omitempty"`

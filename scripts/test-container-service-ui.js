@@ -57,6 +57,13 @@ const run = `<script>(async () => {
   selNode('n2'); toggleAdd(true);
   assert(el('serviceTabContainer').disabled && el('serviceTabContainer').title.includes('0.65.0'), 'old Agent offers containers');
   toggleContainer(true); assert(!el('containerFields'), 'form opened for an old Agent');
+  assert(el('containerServiceBtn').disabled && el('containerServiceBtn').title.includes('0.65.0'), 'old Agent offers the container button');
+  // The header button next to "添加服务" opens the same form as the drawer tab.
+  closeDrawers(); selNode('n1'); await tick();
+  assert(el('existingServiceBtn').nextElementSibling === el('containerServiceBtn') && !el('containerServiceBtn').disabled, 'container button not beside 添加服务');
+  el('containerServiceBtn').click(); await tick();
+  assert(!el('containerWrap').hidden && el('serviceTabContainer').getAttribute('aria-pressed') === 'true' && el('containerFields'), 'container button did not open the form');
+  closeDrawers();
   selNode('n1'); toggleAdd(true); el('serviceTabContainer').click(); await tick();
   assert(!el('containerWrap').hidden && el('serviceTabContainer').getAttribute('aria-pressed') === 'true', 'form did not open');
   assert(el('ct_runtime').textContent.includes('Docker 24.0.7') && [...el('ct_networks').options].map(o => o.value).join() === 'appnet,host', 'machine not described');

@@ -479,6 +479,12 @@ func lookupNodeRoute(method string, parts []string) *nodeRoute {
 
 func (a *apiServer) handleNode(w http.ResponseWriter, r *http.Request) {
 	parts := nodeRouteParts(r.URL.Path)
+	if len(parts) > 0 {
+		if state, childNodeID, ok := a.children.split(parts[0]); ok {
+			a.proxyChildNode(w, r, state, parts[0], childNodeID)
+			return
+		}
+	}
 	if route := lookupNodeRoute(r.Method, parts); route != nil {
 		route.serve(a, w, r, parts[0], parts)
 		return

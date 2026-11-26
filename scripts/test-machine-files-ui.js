@@ -8,7 +8,7 @@ window.machineTest={calls:[],copied:'',uploaded:'',files:{'/tmp/demo':[ {name:'s
 const response=(data,status=200)=>({ok:status<400,status,text:async()=>JSON.stringify(data)});
 window.fetch=async(url,opt={})=>{
  if(url==='/api/me')return response({role:'admin',role_id:'admin',username:'admin'});
- if(url==='/api/nodes')return response([{id:'n',name:'Agent',online:true,os:'linux',arch:'amd64',version:'0.62.9',data_dir:'/tmp/demo',machine_files:true,machine_file_advanced:true,services:[]}]);
+ if(url==='/api/nodes')return response([{id:'n',name:'Agent',online:true,os:'linux',arch:'amd64',version:'0.62.9',data_dir:'/tmp/demo',machine_files:true,machine_file_advanced:true,machine_file_mkdir:true,services:[]}]);
  if(url==='/api/node-groups')return response({groups:[]});
  if(url==='/api/server/info')return response({version:'0.62.6',sysinfo:{},upgrade:{supported:false}});
  if(url==='/api/dial')return response({endpoints:[]});
@@ -19,6 +19,7 @@ window.fetch=async(url,opt={})=>{
    if(p.op==='list')return response({files:machineTest.files[p.path]||[],more:false,next_offset:(machineTest.files[p.path]||[]).length});
    if(p.op==='read')return response({content:'hello'});
    if(p.op==='write')return response({result:'ok'});
+   if(p.op==='mkdir'){(machineTest.files[p.path]=machineTest.files[p.path]||[]).push({name:p.new_name,is_dir:true});return response({result:'ok',path:p.path+'/'+p.new_name});}
    if(p.op==='move')return response({result:'ok'});
    if(p.op==='rename-dir'){machineTest.files['/tmp/demo'].find(f=>f.name==='sub').name=p.new_name;machineTest.files['/tmp/demo/'+p.new_name]=machineTest.files['/tmp/demo/sub'];delete machineTest.files['/tmp/demo/sub'];return response({result:'ok'});}
    if(p.op==='delete-dir'){machineTest.files['/tmp/demo']=machineTest.files['/tmp/demo'].filter(f=>f.name!=='new-folder');return response({result:'ok'});}
@@ -70,6 +71,39 @@ const run=`<script>(async()=>{
  const copyFor=p=>[...document.querySelectorAll('#machineFilesTree button')].find(b=>b.dataset.machinePath===p&&b.textContent==='复制路径');
  assert(!copyFor('/tmp/demo/sub')&&copyFor('/tmp/demo/file.txt'),'copy path should be offered on files only');
  await machineFilesCopyPath('/tmp/demo/file.txt');assert(machineTest.copied==='/tmp/demo/file.txt','absolute path not copied');
+ // The right-click menu replaces the browser's and lists the row's actions plus creating a folder.
+ const rowOf=p=>document.querySelector('#machineFilesTree .mf-row[data-mf-path="'+p+'"]'),menu=()=>el('machineFilesMenu');
+ const rightClick=(target,x=60,y=80)=>!target.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:x,clientY:y}));
+ const items=()=>[...menu().querySelectorAll('button')].map(b=>b.textContent+(b.disabled?'(off)':'')).join(',');
+ const pick=text=>[...menu().querySelectorAll('button')].find(b=>b.textContent===text).click();
+ const key=k=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true}));
+ assert(rightClick(rowOf('/tmp/demo/file.txt').querySelector('.mf-name')),'browser menu not replaced on a file');
+ assert(!menu().hidden&&items()==='查看,编辑,下载,复制路径,移动,重命名,删除,在所在文件夹新建文件夹','file menu: '+items());
+ assert(document.activeElement===menu().querySelector('button')&&menu().querySelector('.mf-menu-title').textContent==='file.txt','menu did not take focus or name the file');
+ key('ArrowDown');assert(document.activeElement.textContent==='编辑','arrow keys do not move through the menu');
+ key('ArrowUp');key('ArrowUp');assert(document.activeElement.textContent==='在所在文件夹新建文件夹','arrow keys do not wrap');
+ key('Escape');assert(menu().hidden&&el('machineFilesDrawer').classList.contains('open'),'Escape did not close only the menu');
+ machineTest.copied='';rightClick(rowOf('/tmp/demo/file.txt'));pick('复制路径');await new Promise(r=>setTimeout(r,0));
+ assert(machineTest.copied==='/tmp/demo/file.txt'&&menu().hidden,'menu action did not run or menu stayed open');
+ rightClick(rowOf('/tmp/demo/sub'));
+ assert(items()===(machineFilesState.expanded.has('/tmp/demo/sub')?'进入,收起':'进入,展开')+',新建文件夹,上传到此文件夹,下载（zip）,复制路径,重命名,删除','folder menu: '+items());
+ document.body.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));assert(menu().hidden,'clicking elsewhere did not close the menu');
+ window.prompt=()=>'logs';rightClick(rowOf('/tmp/demo/sub'));pick('新建文件夹');await new Promise(r=>setTimeout(r,50));
+ assert(machineTest.calls.some(p=>p.op==='mkdir'&&p.path==='/tmp/demo/sub'&&p.new_name==='logs')&&rowOf('/tmp/demo/sub/logs'),'new folder not created inside the folder');
+ const current=machineFilesState.current;window.prompt=()=>'made-here';
+ const blank=document.createElement('div');blank.style.height='40px';el('machineFilesTree').appendChild(blank);
+ assert(rightClick(blank),'browser menu not replaced on empty space');
+ assert(items()==='新建文件夹,上传文件,刷新'&&menu().querySelector('.mf-menu-title').textContent===current,'empty-space menu: '+items());
+ pick('新建文件夹');await new Promise(r=>setTimeout(r,50));
+ assert(machineTest.calls.some(p=>p.op==='mkdir'&&p.path===current&&p.new_name==='made-here'),'empty-space folder not created in the current folder');
+ nodes.find(n=>n.id==='n').machine_file_mkdir=false;machineFilesState.advanced=false;
+ rightClick(rowOf('/tmp/demo/sub'));const off=[...menu().querySelectorAll('button')].find(b=>b.textContent==='新建文件夹');
+ assert(off.disabled&&off.title.includes('升级')&&items().includes('重命名(off)')&&items().includes('进入')&&!items().includes('进入(off)'),'old Agent menu: '+items());
+ closeMachineFilesMenu();nodes.find(n=>n.id==='n').machine_file_mkdir=true;machineFilesState.advanced=true;
+ window.prompt=message=>message.includes('文件夹')?'new-folder':'renamed.txt';
+ machineTest.files['/tmp/demo/sub']=machineTest.files['/tmp/demo/sub'].filter(f=>!f.is_dir);
+ machineTest.files[current]=(machineTest.files[current]||[]).filter(f=>f.name!=='made-here');
+ await machineFilesRefresh();
  const fileName=document.querySelector('#machineFilesTree button.mf-name[data-machine-path="/tmp/demo/file.txt"]');
  assert(fileName&&getComputedStyle(fileName).cursor==='pointer','viewable file name is not a clickable link');
  fileName.click();await new Promise(r=>setTimeout(r,50));
@@ -101,4 +135,4 @@ const run=`<script>(async()=>{
  document.documentElement.dataset.machineFilesTest='PASS';
 })().catch(error=>{document.documentElement.dataset.machineFilesTest='FAIL';const p=document.createElement('pre');p.id='machine-files-error';p.textContent=error.stack;document.body.appendChild(p)});</script>`;
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'jarpilot-machine-files-'));
-(async()=>{try{const file=path.join(temp,'test.html');fs.writeFileSync(file,html.replace('<script>',setup+'<script>').replace('</body>',run+'</body>'));const output=await new Promise((resolve,reject)=>execFile(chrome,['--headless=new','--disable-gpu','--no-first-run','--disable-background-networking','--disable-dev-shm-usage','--user-data-dir='+path.join(temp,'profile'),'--virtual-time-budget=10000','--dump-dom','file://'+file],{timeout:25000,maxBuffer:10<<20},(err,stdout,stderr)=>err?reject(new Error(err.message+' '+stderr)):resolve(stdout)));if(!output.includes('data-machine-files-test="PASS"')){const failures=[...output.matchAll(/<pre id="machine-files-error">([\s\S]*?)<\/pre>/g)];throw new Error(failures.length?failures.at(-1)[1]:'machine file test did not finish')}console.log('PASS: machine file tree, folder arrow expand/collapse, click file name to view, copy path on files only, path box follows expand/collapse, one-line rows with shortened names, path copy, view/edit, rename, delete, upload, concurrent expand, folder errors')}finally{fs.rmSync(temp,{recursive:true,force:true})}})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{try{const file=path.join(temp,'test.html');fs.writeFileSync(file,html.replace('<script>',setup+'<script>').replace('</body>',run+'</body>'));const output=await new Promise((resolve,reject)=>execFile(chrome,['--headless=new','--disable-gpu','--no-first-run','--disable-background-networking','--disable-dev-shm-usage','--user-data-dir='+path.join(temp,'profile'),'--virtual-time-budget=10000','--dump-dom','file://'+file],{timeout:25000,maxBuffer:10<<20},(err,stdout,stderr)=>err?reject(new Error(err.message+' '+stderr)):resolve(stdout)));if(!output.includes('data-machine-files-test="PASS"')){const failures=[...output.matchAll(/<pre id="machine-files-error">([\s\S]*?)<\/pre>/g)];throw new Error(failures.length?failures.at(-1)[1]:'machine file test did not finish')}console.log('PASS: machine file tree, folder arrow expand/collapse, click file name to view, copy path on files only, path box follows expand/collapse, one-line rows with shortened names, path copy, view/edit, rename, delete, upload, concurrent expand, folder errors, right-click menu (row actions, new folder, keyboard, old Agent)')}finally{fs.rmSync(temp,{recursive:true,force:true})}})().catch(e=>{console.error(e);process.exitCode=1});

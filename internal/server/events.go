@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -209,6 +210,21 @@ func (s *eventStore) nodeDisconnected(nodeID, nodeName string) {
 	})
 }
 
+// childServerChanged records a child controller that stayed unreachable, and
+// its recovery.
+func (s *eventStore) childServerChanged(id, name string, reachable bool, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if reachable {
+		s.addLocked(serverEvent{Level: "info", Kind: "child_online", NodeName: name, Message: fmt.Sprintf("下级控制端 %s 已恢复连接", name)})
+		return
+	}
+	if len(message) > 300 {
+		message = message[:300]
+	}
+	s.addLocked(serverEvent{Level: "critical", Kind: "child_offline", NodeName: name, Message: fmt.Sprintf("下级控制端 %s 连接失败：%s", name, message)})
+}
+
 // diskSample raises an alert when the data-directory disk crosses a threshold
 // and a recovery notice once it falls back below diskRecoverPercent.
 func (s *eventStore) diskSample(nodeID, nodeName string, usedPercent float64) {
@@ -283,7 +299,12 @@ func (s *eventStore) ack(ids []string, all bool, user string, visible func(serve
 }
 
 func (a *apiServer) eventVisible(p principal) func(serverEvent) bool {
-	return func(e serverEvent) bool { return e.Node == "" || a.canViewNode(p, e.Node) }
+	return func(e serverEvent) bool {
+		if strings.HasPrefix(e.Kind, "child_") {
+			return a.seesAllChildren(p) // names and addresses of child controllers
+		}
+		return e.Node == "" || a.canViewNode(p, e.Node)
+	}
 }
 
 // GET /api/events?n=  and  POST /api/events/ack {"ids":[...]} | {"all":true}

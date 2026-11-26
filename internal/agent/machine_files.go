@@ -223,6 +223,23 @@ func (c *Connector) MachineFiles(p proto.MachineFilePayload) (map[string]any, er
 			return nil, fmt.Errorf("移除原文件失败: %w", err)
 		}
 		return map[string]any{"result": "ok", "path": dst}, nil
+	case "mkdir":
+		// path is the folder to create the new one in.
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("所在目录不存在或不是普通目录")
+		}
+		if !validFileName(p.NewName) {
+			return nil, fmt.Errorf("文件夹名无效")
+		}
+		dst := filepath.Join(path, p.NewName)
+		if err := os.Mkdir(dst, 0o755); err != nil {
+			if os.IsExist(err) {
+				return nil, fmt.Errorf("已有同名文件或文件夹")
+			}
+			return nil, err
+		}
+		return map[string]any{"result": "ok", "path": dst}, nil
 	case "rename-dir":
 		if err := machineMutableDirectory(path); err != nil {
 			return nil, err
