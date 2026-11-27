@@ -3,6 +3,7 @@
 package upgradebackup
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,5 +56,20 @@ func TestRenameWaitsForScannerOnWindows(t *testing.T) {
 	}
 	if _, err := os.Stat(to); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A file antivirus refuses is reported as such and not waited for.
+func TestFileInfectedOnWindows(t *testing.T) {
+	for _, err := range []error{
+		&os.PathError{Op: "open", Path: `D:\data\uploads\a.bin`, Err: windows.ERROR_VIRUS_INFECTED},
+		fmt.Errorf("暂存: %w", &os.PathError{Op: "open", Path: "a.exe", Err: windows.ERROR_VIRUS_DELETED}),
+	} {
+		if !FileInfected(err) || FileBusy(err) {
+			t.Fatalf("%v: infected %v busy %v", err, FileInfected(err), FileBusy(err))
+		}
+	}
+	if FileInfected(&os.PathError{Op: "open", Path: "a.exe", Err: windows.ERROR_SHARING_VIOLATION}) || FileInfected(nil) {
+		t.Fatal("a busy file or no error counted as infected")
 	}
 }

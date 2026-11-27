@@ -175,11 +175,28 @@ func (a *apiServer) upgradeChildServer(w http.ResponseWriter, r *http.Request, s
 		message := readChildError(resp)
 		if strings.HasPrefix(message, oldServerProgramRefusal) {
 			message = oldChildUnreadable(state, info.Sysinfo.OS, info.Sysinfo.Arch)
+		} else if childInfectedReply(message) {
+			message = childInfected(state)
 		}
 		writeErr(w, http.StatusBadRequest, errors.New(message))
 		return
 	}
 	writeChildResponse(w, state, resp)
+}
+
+// childInfectedReply recognises a child refusing the forwarded program because
+// its antivirus judged it a threat: a child before 0.66.2 replies with the
+// Windows error itself, in English or Chinese, a newer one with infectedFile.
+func childInfectedReply(message string) bool {
+	return strings.Contains(message, "contains a virus") || strings.Contains(message, "包含病毒") || strings.Contains(message, infectedVerdict)
+}
+
+// childInfected names the child whose antivirus refused the program, since a
+// child's own message cannot tell it apart from the parent's machine.
+func childInfected(state *childState) string {
+	return childDisplayName(state) + "所在机器的杀毒软件（Windows 上通常是 Microsoft Defender）把收到的新程序" + infectedVerdict +
+		"并拦截了，可能已隔离，下级读不了它，下级控制端没有任何改动。一级已核对过这是正确的 jarpilot-server，转发时也逐片核对了下级保存的内容。" +
+		infectedAdvice("下级机器", "下级控制端")
 }
 
 // oldServerProgramRefusal is how a child before 0.66.1 refuses an upgrade

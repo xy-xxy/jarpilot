@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jarpilot/internal/securefile"
@@ -29,10 +31,17 @@ import (
 const (
 	childNodeSeparator   = "~"
 	childPollInterval    = 3 * time.Second
+	childPollTimeout     = 20 * time.Second
 	childGroupsInterval  = 30 * time.Second
 	childOfflineAlert    = 60 * time.Second
 	maxChildServers      = 64
 	maxChildNodesPayload = 64 << 20
+
+	// childBusyWindow is how long after a successful read of a child's list a
+	// read that runs out of time keeps the machines it listed. On a slow line
+	// the read can wait behind other traffic, or the list itself can take
+	// longer than one read allows, while the child is still there.
+	childBusyWindow = 30 * time.Second
 )
 
 var (
@@ -108,6 +117,17 @@ type childState struct {
 	version    string
 	serverID   string
 	latency    *int64
+	// transfers counts uploads to and downloads from the child in progress.
+	// They can fill a slow line for minutes, and a read of the list that runs
+	// out of time meanwhile does not mean the child is gone.
+	transfers atomic.Int32
+}
+
+// transfer marks an upload to or a download from the child as running until
+// the returned function is called.
+func (s *childState) transfer() func() {
+	s.transfers.Add(1)
+	return func() { s.transfers.Add(-1) }
 }
 
 type childManager struct {
@@ -127,6 +147,10 @@ type childManager struct {
 	saveMu   sync.Mutex
 	observer func(id, name string, reachable bool, message string)
 	relays   *childRelays
+
+	// Zero means childPollTimeout and childBusyWindow; tests shorten them.
+	pollTimeout time.Duration
+	busyWindow  time.Duration
 }
 
 func newChildManager(a *apiServer, dataDir string) *childManager {
@@ -306,7 +330,11 @@ func (m *childManager) poll(ctx context.Context, state *childState) {
 
 // refresh reads the child's machine list once.
 func (m *childManager) refresh(ctx context.Context, state *childState) {
-	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	timeout := m.pollTimeout
+	if timeout <= 0 {
+		timeout = childPollTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	m.mu.Lock()
 	state.readSeq++
@@ -345,6 +373,13 @@ func (m *childManager) refresh(ctx context.Context, state *childState) {
 		return // removed, or a newer read already answered
 	}
 	state.appliedSeq = seq
+	if err != nil && state.online && childTimedOut(err) && (state.transfers.Load() > 0 || time.Since(state.lastOK) < m.busyWindowOrDefault()) {
+		// The line is busy, not down: keep the machines last listed instead
+		// of showing every one of them offline. Refusals and errors the
+		// child answers with are reported at once below.
+		m.mu.Unlock()
+		return
+	}
 	var notify func()
 	if err != nil {
 		state.online = false
@@ -386,6 +421,23 @@ func (m *childManager) refresh(ctx context.Context, state *childState) {
 	if notify != nil {
 		notify()
 	}
+}
+
+func (m *childManager) busyWindowOrDefault() time.Duration {
+	if m.busyWindow > 0 {
+		return m.busyWindow
+	}
+	return childBusyWindow
+}
+
+// childTimedOut reports a request to a child that ran out of time, as opposed
+// to one refused or answered with an error.
+func childTimedOut(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // split resolves a node ID to its child and the child's own node ID.

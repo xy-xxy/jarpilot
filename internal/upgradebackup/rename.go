@@ -42,6 +42,13 @@ func FileBusy(err error) bool {
 	return err != nil && fileBusy(err)
 }
 
+// FileInfected reports whether err means antivirus judged the file a virus or
+// potentially unwanted software and will not let it be opened or run; it may
+// also have removed it. Waiting does not help: someone has to allow the file.
+func FileInfected(err error) bool {
+	return err != nil && fileInfected(err)
+}
+
 func retryBusy(deadline time.Time, busy func(error) bool, op func() error) error {
 	delay := 50 * time.Millisecond
 	for {

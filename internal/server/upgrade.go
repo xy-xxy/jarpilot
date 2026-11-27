@@ -196,6 +196,9 @@ func (u *ServerUpdater) prepare(src, wantSHA string, size int64, requester ...st
 		}
 	}()
 	if err := copyUpgradeFile(src, p.Staged, wantSHA, size); err != nil {
+		if upgradebackup.FileInfected(err) {
+			return nil, errors.New(infectedFile("上传的新程序"))
+		}
 		return nil, fmt.Errorf("暂存新控制端失败: %w", err)
 	}
 	p.NewVersion, err = u.validate(p.Staged)
@@ -314,6 +317,9 @@ func validateServerBinary(path string) (string, error) {
 		return err
 	})
 	if err != nil {
+		if upgradebackup.FileInfected(err) {
+			return "", errors.New(infectedFile("上传的新程序"))
+		}
 		if upgradebackup.FileBusy(err) {
 			return "", fmt.Errorf("新程序无法运行（--version）: %w；%s", err, antivirusHint)
 		}

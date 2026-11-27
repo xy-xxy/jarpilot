@@ -32,9 +32,31 @@ func waitReadable(path string, timeout time.Duration) error {
 	})
 }
 
+// infectedVerdict is in every message about a file that antivirus refused, so
+// a parent recognises it in a child's reply.
+const infectedVerdict = "判定为病毒或潜在不需要的软件"
+
+// infectedFile explains a received file that antivirus judged a threat and
+// will not let the Server open. what names the file, such as "上传的文件".
+func infectedFile(what string) string {
+	return what + "已完整收到，但控制端所在机器的杀毒软件（Windows 上通常是 Microsoft Defender）把它" + infectedVerdict +
+		"并拦截了，可能已隔离，控制端读不了它。" + infectedAdvice("控制端所在机器", "控制端")
+}
+
+// infectedAdvice says how to let a trusted file through on machine, for the
+// data and program directories of program.
+func infectedAdvice(machine, program string) string {
+	return "确认文件可信后再放行：JarPilot 的程序可以用发布附件里的 SHA256SUMS 核对，没有数字签名的程序容易被误报。然后在" + machine +
+		"的“Windows 安全中心 → 病毒和威胁防护 → 保护历史记录”里找到这条记录，选择“允许在设备上”，并在“病毒和威胁防护设置 → 排除项”里加入" + program +
+		"的数据目录和程序所在目录，再重试；用其他杀毒软件时，在它的隔离区和信任区里做同样的处理。"
+}
+
 // unreadableProgram explains a program that was received but cannot be read,
 // without the internal path.
 func unreadableProgram(err error) string {
+	if upgradebackup.FileInfected(err) {
+		return infectedFile("上传的新程序")
+	}
 	if os.IsNotExist(err) {
 		return "上传的文件已完整收到，但写入的新程序随即不见了，多半被杀毒或安全软件隔离；" + antivirusHint
 	}

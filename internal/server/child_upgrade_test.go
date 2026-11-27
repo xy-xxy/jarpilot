@@ -266,6 +266,23 @@ func TestChildServerUpgradeExplainsOldChildRefusal(t *testing.T) {
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "新程序身份校验失败") || strings.Contains(w.Body.String(), "不是选错了文件") {
 		t.Fatalf("other refusal: %d %s", w.Code, w.Body.String())
 	}
+	// A child whose antivirus blocks the program: older children reply with
+	// the Windows error itself, newer ones explain it without naming a child.
+	for _, blocked := range []string{
+		`open D:\Tools\jarpilot-server\uploads\37034bccb38086ef.bin: Operation did not complete successfully because the file contains a virus or potentially unwanted software.`,
+		`open D:\Tools\jarpilot-server\uploads\37034bccb38086ef.bin: This file contains a virus or potentially unwanted software and cannot be opened. Due to the nature of this virus or potentially unwanted software, the file has been removed from this location.`,
+		`open D:\Tools\jarpilot-server\uploads\37034bccb38086ef.bin: 无法成功完成操作，因为文件包含病毒或潜在的垃圾软件。`,
+		infectedFile("上传的文件“jarpilot-server-windows-amd64.exe”"),
+	} {
+		mu.Lock()
+		refusal = blocked
+		mu.Unlock()
+		w = childUpgradeRequest(t, handler, view.ID, "admin", "parent-admin-password", []byte("server"))
+		if body := w.Body.String(); w.Code != http.StatusBadRequest || !strings.Contains(body, "下级控制端「生产二区」所在机器的杀毒软件") ||
+			!strings.Contains(body, "保护历史记录") || strings.Contains(body, "uploads") {
+			t.Fatalf("antivirus refusal %q: %d %s", blocked, w.Code, body)
+		}
+	}
 	if windows := oldChildUnreadable(&childState{cfg: childServerConfig{Name: "a"}}, "windows", "amd64"); !strings.Contains(windows, "杀毒") || !strings.Contains(windows, "windows/amd64") {
 		t.Fatalf("windows advice: %q", windows)
 	}

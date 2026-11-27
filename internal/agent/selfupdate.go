@@ -6,6 +6,7 @@ import (
 	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -34,6 +35,12 @@ func agentUpgradeBusy(err error) error {
 	}
 	return err
 }
+
+// agentProgramInfected explains a new Agent program that antivirus judged a
+// virus or potentially unwanted software and will not let be read or run.
+const agentProgramInfected = "新 Agent 程序已完整收到，但这台机器的杀毒软件（Windows 上通常是 Microsoft Defender）把它判定为病毒或潜在不需要的软件并拦截了，可能已隔离；没有做任何替换，业务不受影响。" +
+	"确认程序可信后再放行：可以用发布附件里的 SHA256SUMS 核对，没有数字签名的程序容易被误报。然后在这台机器的“Windows 安全中心 → 病毒和威胁防护 → 保护历史记录”里找到这条记录，选择“允许在设备上”，" +
+	"并在“病毒和威胁防护设置 → 排除项”里加入 Agent 的程序所在目录和数据目录，再重试；用其他杀毒软件时，在它的隔离区和信任区里做同样的处理。"
 
 // AgentUpdate hands off supervision without stopping business processes. A
 // compatible new Agent resumes the identity-checked process records on startup.
@@ -96,6 +103,9 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 	if p.Format != "" {
 		expected := "jarpilot-agent" + suffix
 		if err := extractAgentUpgrade(downloadPath, newPath, p.Format, expected); err != nil {
+			if upgradebackup.FileInfected(err) {
+				return nil, errors.New(agentProgramInfected)
+			}
 			return nil, fmt.Errorf("解压 Agent 升级包失败: %w", err)
 		}
 	}
@@ -181,6 +191,9 @@ func CurrentAgentUpgradeProbe() AgentUpgradeProbe {
 
 func validateAgentUpgrade(path string) (string, error) {
 	info, err := buildinfo.ReadFile(path)
+	if upgradebackup.FileInfected(err) {
+		return "", errors.New(agentProgramInfected)
+	}
 	if err != nil || info.Path != "jarpilot/cmd/jarpilot-agent" {
 		return "", fmt.Errorf("请选择正确的 Agent 二进制文件")
 	}
@@ -197,6 +210,9 @@ func validateAgentUpgrade(path string) (string, error) {
 	var out limitedAgentUpgradeOutput
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
+		if upgradebackup.FileInfected(err) {
+			return "", errors.New(agentProgramInfected)
+		}
 		return "", fmt.Errorf("新 Agent 不支持保留业务进程的升级协议（需要 0.21.0 或更新版本）: %w", err)
 	}
 	var p AgentUpgradeProbe

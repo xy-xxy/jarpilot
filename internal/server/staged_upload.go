@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"jarpilot/internal/upgradebackup"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -227,17 +229,35 @@ func (a *apiServer) takeStagedUpload(r *http.Request, id, ext string) (string, s
 		_ = os.Remove(path)
 		return "", "", 0, nil, err
 	}
+	// Antivirus scans the file once it is closed, and the first open after
+	// that is where it refuses one it judges a threat.
 	file, err := os.Open(path)
 	if err != nil {
 		_ = os.Remove(path)
-		return "", "", 0, nil, err
+		return "", "", 0, nil, stagedReadError(err, stage.fields["filename"])
 	}
 	hash := sha256.New()
 	size, copyErr := io.Copy(hash, file)
 	closeErr := file.Close()
+	if upgradebackup.FileInfected(copyErr) {
+		_ = os.Remove(path)
+		return "", "", 0, nil, stagedReadError(copyErr, stage.fields["filename"])
+	}
 	if copyErr != nil || closeErr != nil || size != stage.size {
 		_ = os.Remove(path)
 		return "", "", 0, nil, fmt.Errorf("分片文件校验失败: %v %v", copyErr, closeErr)
 	}
 	return id, hex.EncodeToString(hash.Sum(nil)), size, stage.fields, nil
+}
+
+// stagedReadError explains an assembled upload that cannot be read back.
+func stagedReadError(err error, filename string) error {
+	if !upgradebackup.FileInfected(err) {
+		return err
+	}
+	what := "上传的文件"
+	if name := filepath.Base(filepath.Clean(strings.ReplaceAll(filename, "\\", "/"))); filename != "" && name != "." && name != "/" {
+		what += "“" + name + "”"
+	}
+	return errors.New(infectedFile(what))
 }

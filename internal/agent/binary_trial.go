@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"jarpilot/internal/logfile"
+	"jarpilot/internal/upgradebackup"
 )
 
 const trialOutputLimit = 16 << 10
@@ -176,6 +177,8 @@ func trialStartFailure(err error) string {
 	}
 	var errno syscall.Errno
 	switch {
+	case upgradebackup.FileInfected(err):
+		return fmt.Sprintf("杀毒软件（Windows 上通常是 Microsoft Defender）把程序判定为病毒或潜在不需要的软件，不允许运行（%v）；确认程序可信后，在“Windows 安全中心 → 病毒和威胁防护 → 保护历史记录”里找到这条记录选择“允许在设备上”，或把 Agent 数据目录加入排除项，再重试", err)
 	case errors.Is(err, os.ErrPermission):
 		return fmt.Sprintf("系统不允许执行（%v），请检查 Agent 数据目录所在磁盘是否以 noexec 挂载，或被 SELinux、杀毒软件拦截", err)
 	case errors.Is(err, syscall.ENOEXEC), runtime.GOOS == "windows" && errors.As(err, &errno) && (errno == 193 || errno == 216):

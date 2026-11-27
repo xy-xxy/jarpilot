@@ -62,6 +62,9 @@ func writeChildError(w http.ResponseWriter, state *childState, err error) {
 // writeChildResponse streams the child's decrypted reply to the browser.
 func writeChildResponse(w http.ResponseWriter, state *childState, resp *childResponse) {
 	defer resp.Body.Close()
+	if resp.Header.Get("Content-Disposition") != "" {
+		defer state.transfer()() // a file download
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		message := readChildError(resp)
 		code := resp.StatusCode
@@ -121,6 +124,7 @@ func (a *apiServer) proxyChildNode(w http.ResponseWriter, r *http.Request, state
 	if !safeMethod(r.Method) && staged == "" {
 		if uploadRequest(r) {
 			request.stream = r.Body
+			defer state.transfer()()
 		} else {
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -355,6 +359,7 @@ func (a *apiServer) proxyChildStagedUpload(w http.ResponseWriter, r *http.Reques
 // and returns the child's upload ID. Progress shows in this server's task
 // list, and the transfer can be stopped from there.
 func (a *apiServer) sendFileToChild(r *http.Request, state *childState, uri, fileID, path string, size int64, fields map[string]string) (string, error) {
+	defer state.transfer()()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	tracked := a.operations != nil && operationID(r) != ""

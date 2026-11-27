@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,5 +48,24 @@ func TestWaitReadableWaitsForExclusiveScannerOnWindows(t *testing.T) {
 	}
 	if time.Since(start) < time.Second {
 		t.Fatal("waitReadable returned while the file was held")
+	}
+}
+
+// A file antivirus refuses is explained, with what to do, instead of the raw
+// Windows error and the internal upload path.
+func TestInfectedUploadExplainedOnWindows(t *testing.T) {
+	path := `D:\Tools\jarpilot-server\uploads\37034bccb38086ef.bin`
+	infected := &os.PathError{Op: "open", Path: path, Err: windows.ERROR_VIRUS_INFECTED}
+	for _, message := range []string{unreadableProgram(infected), stagedReadError(infected, `C:\fakepath\jarpilot-server-windows-amd64.exe`).Error()} {
+		if !strings.Contains(message, infectedVerdict) || !strings.Contains(message, "保护历史记录") || strings.Contains(message, "uploads") {
+			t.Fatalf("message %q", message)
+		}
+	}
+	if message := stagedReadError(infected, `C:\fakepath\jarpilot-server-windows-amd64.exe`).Error(); !strings.Contains(message, "“jarpilot-server-windows-amd64.exe”") {
+		t.Fatalf("file not named: %q", message)
+	}
+	other := &os.PathError{Op: "open", Path: path, Err: windows.ERROR_FILE_NOT_FOUND}
+	if err := stagedReadError(other, "a.exe"); !errors.Is(err, other) {
+		t.Fatalf("other error changed: %v", err)
 	}
 }

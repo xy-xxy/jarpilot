@@ -15,6 +15,10 @@ func fileBusy(err error) bool {
 		errors.Is(err, windows.ERROR_ACCESS_DENIED)
 }
 
+func fileInfected(err error) bool {
+	return errors.Is(err, windows.ERROR_VIRUS_INFECTED) || errors.Is(err, windows.ERROR_VIRUS_DELETED)
+}
+
 // checkReleased opens the file for delete access, which a rename needs and
 // which conflicts with the same handles of other processes, and closes it.
 func checkReleased(path string) error {
