@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,9 +128,12 @@ func TestTerminalStreamAPI(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 	hub := NewHub("token", paths.NodesFile())
 	conn := &agentConn{pending: map[string]chan *proto.Message{}}
+	var actionsMu sync.Mutex
 	var actions []string
 	conn.writeFn = func(msg *proto.Message) error {
+		actionsMu.Lock()
 		actions = append(actions, msg.Action)
+		actionsMu.Unlock()
 		data := `{}`
 		switch msg.Action {
 		case proto.ActionTerminalStart:
@@ -140,6 +144,11 @@ func TestTerminalStreamAPI(t *testing.T) {
 			data = `{"id":"` + id + `"}`
 		case proto.ActionTerminalRead:
 			var p proto.TerminalReadPayload
+			if err := json.Unmarshal(msg.Payload, &p); err == nil && p.ID == id && p.Offset == terminalEndOffset {
+				// The Server waiting for the end, to record it.
+				data = `{"output":"","offset":17,"done":true,"exit_code":2,"duration_ms":30}`
+				break
+			}
 			if err := json.Unmarshal(msg.Payload, &p); err != nil || p.ID != id || p.Offset != 12 || p.WaitMS != 5000 {
 				t.Errorf("read payload %+v, %v", p, err)
 			}
@@ -185,8 +194,11 @@ func TestTerminalStreamAPI(t *testing.T) {
 	if got := request("manager1", http.MethodGet, output, ""); got.Code != http.StatusNotFound {
 		t.Errorf("command nobody started: %d", got.Code)
 	}
-	if len(actions) != 0 {
-		t.Fatalf("refused requests reached the Agent: %v", actions)
+	actionsMu.Lock()
+	reached := len(actions)
+	actionsMu.Unlock()
+	if reached != 0 {
+		t.Fatalf("refused requests reached the Agent: %v", reached)
 	}
 	for _, body := range []string{`{"command":" "}`, `{"command":"x","timeout_seconds":3601}`, `{"command":"x","extra":1}`, `{"command":"x"}{}`} {
 		if got := request("manager1", http.MethodPost, start, body); got.Code != http.StatusBadRequest {

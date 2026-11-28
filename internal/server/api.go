@@ -58,6 +58,7 @@ type apiServer struct {
 	dialer      *Dialer
 	updater     *ServerUpdater
 	loginLimit  *authLimiter
+	tokenLimit  *authLimiter
 	loginMu     sync.Mutex
 	remoteWebMu sync.Mutex
 	accounts    *accountStore
@@ -74,6 +75,12 @@ type apiServer struct {
 	terminals   terminalOwners
 	tlsExpires  time.Time // zero when this server does not terminate TLS itself
 	children    *childManager
+	mcp         *mcpStore
+	// mcpLarge admits two large MCP requests at a time; each holds its body
+	// in memory.
+	mcpLarge chan struct{}
+	// mux is the router MCP tools send their API requests to.
+	mux *http.ServeMux
 	// checkServerProgram vets a program for a child's upgrade; nil means
 	// serverProgramProblem. Tests replace it to forward placeholder files.
 	checkServerProgram func(path, goos, goarch, target string) string
@@ -92,6 +99,9 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	a.metrics = newMetricsStore(filepath.Join(paths.Base, "metrics"))
 	a.releases = newReleaseStore(filepath.Join(paths.Base, "releases.json"))
 	a.children = newChildManager(a, paths.Base)
+	a.mcp = newMCPStore(paths.Base)
+	a.mcpLarge = make(chan struct{}, 2)
+	a.revokeOrphanMCPTokens()
 	if len(updaters) > 0 {
 		a.updater = updaters[0]
 	}
@@ -141,6 +151,10 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/node-groups", a.auth(a.handleNodeGroups))
 	mux.HandleFunc("/api/node-groups/", a.auth(a.handleNodeGroups))
 	mux.HandleFunc("/api/nodes/", a.auth(a.handleNode))
+	mux.HandleFunc("/api/mcp", a.auth(a.handleMCPSettings))
+	mux.HandleFunc("/api/mcp/", a.auth(a.handleMCPSettings))
+	mux.HandleFunc("/mcp", a.handleMCP) // authenticates its own bearer tokens
+	a.mux = mux
 	mux.HandleFunc("/", a.auth(a.handleIndex))
 	return &handlerWithConsoles{Handler: securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := cfg.BasePath
@@ -922,6 +936,10 @@ func (a *apiServer) principalOf(r *http.Request) principal {
 			return p
 		}
 	}
+	if _, bearer := bearerToken(r); bearer {
+		p, _ := a.mcpPrincipal(r)
+		return p
+	}
 	username, password, ok := r.BasicAuth()
 	if !ok {
 		return principal{}
@@ -952,8 +970,16 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		limiter := a.getAuthLimiter()
+		if _, bearer := bearerToken(r); bearer {
+			// Tokens have their own count, so that a valid token does not clear
+			// password failures from the same address, nor typos lock out MCP.
+			limiter = a.getTokenLimiter()
+		}
 		ip := clientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"), a.cfg.TrustedProxies)
 		p := a.principalOf(r)
+		if p.MCPToken != "" {
+			r = withPrincipal(r, p) // so that every audit record names the token
+		}
 		basicAttempt := r.Header.Get("Authorization") != "" && !p.Session
 		if basicAttempt {
 			if wait := limiter.retryAfter(ip, time.Now()); wait > 0 {
@@ -965,6 +991,11 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 		if p.Role == "" {
 			if basicAttempt {
 				limiter.failure(ip, time.Now())
+			}
+			if _, bearer := bearerToken(r); bearer {
+				_, err := a.mcpPrincipal(r)
+				writeErr(w, http.StatusUnauthorized, err)
+				return
 			}
 			if r.URL.Path == "/" && r.Method == http.MethodGet {
 				http.Redirect(w, r, a.externalPath("/login"), http.StatusSeeOther)
@@ -990,9 +1021,26 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 		if a.accounts != nil {
 			authorizedRole = a.accounts.effectiveRole(roleID, p.Role, r.Method, r.URL.Path)
 		}
+		// A refused attempt is recorded with what it carried, so that what was
+		// tried (a command, say) can be seen.
+		logRefused := func(code int) {
+			a.audit.LogDetail(p.Role, p.Username, r, code, 0, captureAuditDetail(r))
+		}
+		if p.MCPToken != "" {
+			if reason := mcpForbidden(r.Method, r.URL.Path, p.ReadOnly); reason != "" {
+				writeErr(w, http.StatusForbidden, errors.New(reason))
+				logRefused(http.StatusForbidden)
+				return
+			}
+		}
+		if p.ReadOnly && !safeMethod(r.Method) && !readOnlyPost(r) {
+			writeErr(w, http.StatusForbidden, errMCPReadOnly)
+			logRefused(http.StatusForbidden)
+			return
+		}
 		if !safeMethod(r.Method) && (!roleMayMutate(authorizedRole, r.Method, r.URL.Path) || (a.accounts != nil && !a.accounts.actionAllowed(roleID, r.Method, r.URL.Path))) {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权执行此操作"))
-			a.audit.LogUser(p.Role, p.Username, r, http.StatusForbidden)
+			logRefused(http.StatusForbidden)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/nodes/") {
@@ -1000,7 +1048,7 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 			if nodeID != "" && !a.canViewNode(p, nodeID) {
 				writeErr(w, http.StatusNotFound, fmt.Errorf("节点不存在"))
 				if !safeMethod(r.Method) && a.audit != nil {
-					a.audit.LogUser(p.Role, p.Username, r, http.StatusNotFound)
+					logRefused(http.StatusNotFound)
 				}
 				return
 			}
@@ -1015,7 +1063,7 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if !safeMethod(r.Method) && !requestOriginAllowed(r, a.cfg.AllowedOrigins) {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("拒绝跨站请求"))
-			a.audit.LogUser(p.Role, p.Username, r, http.StatusForbidden)
+			logRefused(http.StatusForbidden)
 			return
 		}
 		if err := limitRequestBody(w, r); err != nil {
@@ -1036,6 +1084,9 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 			tracker := a.getOperations()
 			var id string
 			r, id = tracker.begin(r, p, ip)
+			detail := captureAuditDetail(r)
+			var result *auditResult
+			r, result = withAuditResult(r)
 			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
 				r.Body = &operationReadCloser{ReadCloser: r.Body, tracker: tracker, id: id}
 				tracker.setUploadBody(id, r.Body)
@@ -1046,7 +1097,8 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 				if !completed {
 					rec.status = http.StatusInternalServerError
 				}
-				a.audit.LogUserDuration(p.Role, p.Username, r, rec.status, tracker.finish(id))
+				detail.CommandID, detail.Exit, detail.Result = result.CommandID, result.Exit, result.Result
+				a.audit.LogDetail(p.Role, p.Username, r, rec.status, tracker.finish(id), detail)
 			}()
 			next(rec, r)
 			completed = true
@@ -1054,6 +1106,15 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+func (a *apiServer) getTokenLimiter() *authLimiter {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	if a.tokenLimit == nil {
+		a.tokenLimit = newAuthLimiter()
+	}
+	return a.tokenLimit
 }
 
 func (a *apiServer) getAuthLimiter() *authLimiter {
@@ -1076,6 +1137,9 @@ func (a *apiServer) handleAudit(w http.ResponseWriter, r *http.Request) {
 	visible := make([]AuditEntry, 0, len(entries))
 	for _, entry := range entries {
 		if a.canViewOperationPath(p, entry.Path) {
+			if p.Role != "admin" {
+				entry = entry.withoutDetail() // commands and bodies are the super administrator's
+			}
 			visible = append(visible, entry)
 		}
 	}
@@ -1359,6 +1423,14 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 		}
 		data, err = a.hub.CallT(nodeID, action, "",
 			proto.DBQueryPayload{Name: parts[2], Query: q.Query, Expected: q.Expected}, timeout)
+		// The record keeps how it went, on the same entry as the SQL.
+		if record := auditResultOf(r); record != nil {
+			if err != nil {
+				record.Result = "失败：" + cutAuditText(err.Error(), 500)
+			} else {
+				record.Result = databaseQuerySummary(data)
+			}
+		}
 	default:
 		writeErr(w, http.StatusNotFound, fmt.Errorf("未知路径或方法"))
 		return

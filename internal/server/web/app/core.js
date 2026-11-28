@@ -731,6 +731,7 @@ function renderMain() {
     renderBatchUp();
     renderDial();
     renderChildServers();
+    renderMCP();
     if (canManage()) loadOperations();
     return;
   }
@@ -858,7 +859,7 @@ function renderMain() {
     ${serviceAddActionIDs.some(id => id !== 'service.add.container' && canAddService(id))
       ? `<button id="existingServiceBtn" class="node-head-action node-head-add" data-icon="＋" ${n.online ? '' : 'disabled'} onclick="openAddService()">添加服务</button>` : ''}
     ${canAddService('service.add.container')
-      ? `<button id="containerServiceBtn" class="node-head-action node-head-add" data-icon="▤" ${!n.online ? 'disabled' : n.containers ? '' : 'disabled title="目标 Agent 需升级到 0.65.0 后才能部署容器"'} onclick="toggleContainer(true, true)">部署容器</button>` : ''}
+      ? `<button id="containerServiceBtn" class="node-head-action node-head-container" data-icon="▤" ${!n.online ? 'disabled' : n.containers ? 'title="用 Docker（或 Podman）部署容器服务"' : 'disabled title="目标 Agent 需升级到 0.65.0 后才能部署容器"'} onclick="toggleContainer(true, true)">部署容器（Docker）</button>` : ''}
     ${svUpgradeRoleReady && canManage() && n.online && nodeExpectedVersion(n) && n.version !== nodeExpectedVersion(n)
       ? `<button class="node-head-action node-head-upgrade" data-icon="⇧" onclick="pickAgentUp()"
            title="${n.preserve_upgrade ? '保留受管 JAR 进程与 PID，重启 Agent' : '旧版 Agent 首次迁移需要安排维护，暂不支持保留进程升级'}${n.child ? '；请上传与下级控制端同版本的 Agent' : ''}">升级 Agent ${esc(n.version)}→${esc(nodeExpectedVersion(n))}</button>`
@@ -2375,6 +2376,30 @@ async function readLicenseBase64(file) {
   let text = '';
   for (const byte of bytes) text += String.fromCharCode(byte);
   return btoa(text);
+}
+
+// copyText copies text and reports whether it did. navigator.clipboard is
+// there only on HTTPS and localhost; on a plain-HTTP controller on the LAN the
+// text is selected in a hidden field and copied the old way. Inside a modal
+// dialog the field goes into the dialog, since the page behind it is inert.
+async function copyText(text) {
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* the old way below */ }
+  }
+  const host = document.querySelector('dialog[open]') || document.body, previous = document.activeElement;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0';
+  host.appendChild(field);
+  field.focus();
+  field.select();
+  field.setSelectionRange(0, text.length);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
+  field.remove();
+  if (previous && previous.focus) previous.focus();
+  return copied;
 }
 
 async function copyBinaryCredential(id) {

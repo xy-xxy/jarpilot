@@ -26,16 +26,14 @@ function renderOperationTasks() {
     const cancel = task.cancel_requested ? '<span class="d-note">终止已请求</span>' : task.cancellable
       ? `<button class="btn-sm btn-danger" onclick="cancelOperation(${jsArg(task.id)})">终止操作</button>`
       : '<span class="d-note" title="当前步骤已下发，无法安全终止">不可终止</span>';
-    return `<tr><td>${esc(task.username || task.role)}</td><td>${esc(auditLabel(task))}</td><td>${esc(task.phase || '执行中')}${esc(step + upload + transfer)}${task.cancel_requested ? ' · 等待当前节点结束' : ''}${bar}</td><td>${esc(concurrency)}</td><td>${elapsed} 秒</td><td>${cancel}</td></tr>`;
+    return `<tr><td>${esc(task.username || task.role)}${mcpViaTag(task.via)}</td><td>${esc(auditLabel(task))}</td><td>${esc(task.phase || '执行中')}${esc(step + upload + transfer)}${task.cancel_requested ? ' · 等待当前节点结束' : ''}${bar}</td><td>${esc(concurrency)}</td><td>${elapsed} 秒</td><td>${cancel}</td></tr>`;
   });
   if (upgrade.id && ['preparing', 'restarting', 'rolling_back'].includes(upgrade.state)) {
     const labels = { preparing: '准备重启', restarting: '正在重启', rolling_back: '正在回滚', succeeded: '已完成', failed: '失败', rolled_back: '已回滚', unknown: '状态未知' };
     rows.push(`<tr><td>${esc(upgrade.username || '管理员')}</td><td>控制端升级</td><td>${esc(labels[upgrade.state] || upgrade.state)} · ${esc(upgrade.message || '')}</td><td>—</td><td>—</td><td>不可终止</td></tr>`);
   }
-  const recent = (operationState.recent || []).slice(0, 10).map(entry => {
-    const status = entry.status < 400 ? '完成' : `失败（HTTP ${entry.status}）`;
-    return `<tr><td>${esc(entry.time)}</td><td>${esc(entry.username || entry.role)}</td><td>${esc(auditLabel(entry))}</td><td>${esc(status)}${entry.duration_ms ? ` · ${(entry.duration_ms / 1000).toFixed(1)} 秒` : ''}</td></tr>`;
-  }).join('');
+  const recent = auditMerge(operationState.recent || []).slice(0, 10).map(entry =>
+    `<tr><td>${esc(entry.time)}</td><td>${esc(entry.username || entry.role)}${mcpViaTag(entry.via)}</td><td>${esc(auditLabel(entry))}</td><td>${esc(auditResultText(entry))}</td></tr>`).join('');
   const completedUpgrade = upgrade.id && !['idle', 'preparing', 'restarting', 'rolling_back'].includes(upgrade.state)
     ? `<tr><td>${esc(upgrade.updated_at ? new Date(upgrade.updated_at).toLocaleString() : '')}</td><td>${esc(upgrade.username || '管理员')}</td><td>控制端升级</td><td>${esc(upgrade.state)} · ${esc(upgrade.message || '')}</td></tr>` : '';
   wrap.innerHTML = `<div style="font-weight:600;margin:5px 0">进行中</div>` +
@@ -78,8 +76,22 @@ function nodeNameOf(id) {
   return n ? (n.label || n.name) : (id || '').slice(0, 6);
 }
 
+// MCP 来源标签：AI 助手经 MCP 令牌做的操作。
+function mcpViaTag(via) {
+  return via ? ` <span class="tag mcp" title="经 MCP 令牌由 AI 助手执行">${esc(via)}</span>` : '';
+}
+
 function auditLabel(e) {
   const p = e.path, m = e.method;
+  if (m === 'MCP') {
+    // 只读或被拒绝的 MCP 工具调用，每次调用一条；机器已在前缀里，括号里只写其余路径。
+    const node = p.match(/^\/api\/nodes\/([^/]+)\/?(.*)$/);
+    if (node) return `[${nodeNameOf(decodeURIComponent(node[1]))}] ${e.tool || 'MCP 调用'}${node[2] ? `（${node[2]}）` : ''}`;
+    return `${e.tool || 'MCP 调用'}（${p}）`;
+  }
+  if (p === '/api/mcp' && m === 'PUT') return '修改 MCP 接入设置';
+  if (p === '/api/mcp/tokens' && m === 'POST') return '生成 MCP 令牌';
+  if (p.startsWith('/api/mcp/tokens/') && m === 'DELETE') return '撤销 MCP 令牌';
   const roleChange = p.match(/^\/api\/users\/([^/]+)\/role$/);
   if (roleChange) return `修改账号角色 ${decodeURIComponent(roleChange[1])}`;
   const passwordReset = p.match(/^\/api\/users\/([^/]+)\/reset$/);
@@ -87,6 +99,11 @@ function auditLabel(e) {
   const childAction = { '/api/children': '添加或修改下级控制端', '/api/children/remove': '移除下级控制端', '/api/children/reconnect': '重新连接下级控制端',
     '/api/children/retrust': '重新信任下级控制端', '/api/children/upgrade': '升级下级控制端' }[p];
   if (childAction && m === 'POST') return childAction;
+  if (m === 'END') {
+    // How a terminal command ended, recorded when it ends.
+    const node = p.match(/^\/api\/nodes\/([^/]+)\/terminal/);
+    return `${node ? `[${nodeNameOf(decodeURIComponent(node[1]))}] ` : ''}终端命令结束`;
+  }
   const R = [
     [/^\/api\/nodes\/([^/]+)\/terminal(\/start)?$/, () => '执行终端命令'],
     [/^\/api\/nodes\/([^/]+)\/terminal\/stop\/[^/]+$/, () => '停止终端命令'],
@@ -162,18 +179,128 @@ function auditLabel(e) {
 
 let auditEntries = [];
 
+// How a terminal command ended, from its "END" entry.
+// A streamed terminal command is recorded twice, when it starts and, as
+// "END", when it ends; both carry its command_id. The page shows one row:
+// the start, with how the command ended.
+// Entries come newest first, so a start follows its end.
+function auditMerge(entries) {
+  const endOf = new Map(); // start entry → its end entry
+  entries.forEach((end, i) => {
+    if (end.method !== 'END') return;
+    const node = (end.path.match(/^\/api\/nodes\/([^/]+)\/terminal(\/|$)/) || [])[1];
+    const starts = [`/api/nodes/${node}/terminal/start`, `/api/nodes/${node}/terminal`];
+    const start = entries.find((e, k) => k > i && e.method !== 'END' && !endOf.has(e) && (end.command_id
+      ? e.command_id === end.command_id
+      // Recorded before starts carried the id: the nearest earlier start of
+      // the same command, on the same machine, by the same account.
+      : !e.command_id && e.method === 'POST' && starts.includes(e.path) && e.command === end.command && e.username === end.username));
+    if (start) endOf.set(start, end);
+  });
+  const merged = new Set(endOf.values());
+  return entries.filter(e => !merged.has(e)).map(e => endOf.has(e) ? { ...e, end: endOf.get(e) } : e);
+}
+
+// How the command of a row ended: from its end record, or its own (a lone end
+// record, or a command run to the end in one request); null when not known.
+function auditEnded(e) {
+  if (e.end) return { exit: e.end.exit || {}, duration: e.end.duration_ms, time: e.end.time };
+  if (e.exit) return { exit: e.exit, duration: e.duration_ms, time: e.method === 'END' ? e.time : '' };
+  return null;
+}
+function auditExitText(x) {
+  if (x.unknown) return '结果未知';
+  if (x.timed_out) return '超时被结束';
+  if (x.stopped) return '已中断';
+  return `退出码 ${x.code}`;
+}
+function auditExitClass(x) { return !x.unknown && !x.timed_out && !x.stopped && x.code === 0 ? 'ok' : x.unknown || x.stopped ? 'backoff' : 'FAIL'; }
+const auditStartedTitle = '还没有记录到结束：命令可能仍在运行，或控制端在它结束前重启过';
+
+// A database query keeps its SQL or Redis command, shown with "> ";
+// a terminal command with "$ ".
+function auditIsQuery(e) { return /^\/api\/nodes\/[^/]+\/db\/[^/]+\/query$/.test(e.path); }
+function auditCommandLine(e) {
+  if (!e.command) return '';
+  const text = e.command.length > 160 ? e.command.slice(0, 160) + '…' : e.command;
+  return `<div class="audit-command" title="${esc(e.command)}">${auditIsQuery(e) ? '&gt;' : '$'} ${esc(text)}</div>`;
+}
+
+// The result as text, for the recent operations list.
+function auditResultText(e) {
+  if (e.result) return e.result + (e.duration_ms ? ` · ${(e.duration_ms / 1000).toFixed(1)} 秒` : '');
+  const ended = auditEnded(e);
+  if (ended) return auditExitText(ended.exit) + (ended.duration ? ` · ${(ended.duration / 1000).toFixed(1)} 秒` : '');
+  if (e.command_id && e.status < 400) return '已开始';
+  return (e.status < 400 ? '完成' : `失败（HTTP ${e.status}）`) + (e.duration_ms ? ` · ${(e.duration_ms / 1000).toFixed(1)} 秒` : '');
+}
+
+function auditResultHtml(e) {
+  if (e.result) {
+    // How a database query went, on its own row.
+    if (e.status < 400) return `<span class="tag ok">${esc(e.result)}</span>`;
+    const reason = e.result.length > 120 ? e.result.slice(0, 120) + '…' : e.result;
+    return `<span class="tag FAIL" title="${esc(e.result)}">HTTP ${e.status}</span><div class="d-note">${esc(reason)}</div>`;
+  }
+  const ended = auditEnded(e);
+  if (ended) return `<span class="tag ${auditExitClass(ended.exit)}">${esc(auditExitText(ended.exit))}</span>${ended.duration ? ` <span class="d-note">${(ended.duration / 1000).toFixed(1)} 秒</span>` : ''}`;
+  if (e.command_id && e.status < 400) return `<span class="tag" title="${esc(auditStartedTitle)}">已开始</span>`;
+  return e.status < 400 ? `<span class="tag ok">${e.status}</span>` : `<span class="tag FAIL">${e.status}</span>`;
+}
+
+function auditDetailShown() { return svUpgradeRoleReady && myRole === 'admin'; }
+
 function auditRowsHtml(q) {
   const ql = (q || '').toLowerCase();
+  const detail = auditDetailShown();
   return auditEntries
-    .map(e => ({ e, label: auditLabel(e) }))
-    .filter(x => !ql || `${x.e.time} ${x.e.username || ''} ${x.e.role} ${x.e.ip} ${x.label}`.toLowerCase().includes(ql))
+    .map((e, index) => ({ e, index, label: auditLabel(e) }))
+    .filter(x => !ql || `${x.e.time} ${x.e.username || ''} ${x.e.role} ${x.e.ip} ${x.label} ${x.e.via || ''} ${x.e.command || ''} ${x.e.result || ''} ${x.e.query || ''} ${x.e.request ? JSON.stringify(x.e.request) : ''}`.toLowerCase().includes(ql))
     .map(x => {
-      const st = x.e.status < 400
-        ? `<span class="tag ok">${x.e.status}</span>`
-        : `<span class="tag FAIL">${x.e.status}</span>`;
-      return `<tr><td>${esc(x.e.time)}</td><td>${esc(x.e.username ? x.e.username + '（' + x.e.role + '）' : x.e.role)}</td><td>${esc(x.e.ip)}</td>
-        <td>${esc(x.label)}</td><td>${st}</td></tr>`;
+      const command = auditCommandLine(x.e);
+      return `<tr><td>${esc(x.e.time)}</td><td>${esc(x.e.username ? x.e.username + '（' + x.e.role + '）' : x.e.role)}${mcpViaTag(x.e.via)}</td><td>${esc(x.e.ip)}</td>
+        <td>${esc(x.label)}${command}</td><td>${auditResultHtml(x.e)}</td>${detail ? `<td><button type="button" onclick="openAuditDetail(${x.index})">详情</button></td>` : ''}</tr>`;
     }).join('');
+}
+
+// 操作详情：超级管理员查看一条记录的全部内容，含完整命令和提交的内容（密码等已隐藏）。
+function openAuditDetail(index) {
+  const e = auditEntries[index], dialog = document.getElementById('auditDetailDialog');
+  if (!e || !dialog || !auditDetailShown()) return;
+  const rows = [
+    ['时间', e.time],
+    ['结束时间', e.end ? e.end.time : ''],
+    ['账号', e.username ? `${e.username}（${roleLabel(e.role)}）` : roleLabel(e.role)],
+    ['来源 IP', e.ip],
+    ['来源', e.via || '网页或 API'],
+    ['MCP 工具', e.tool],
+    ['操作', auditLabel(e)],
+    ['请求', e.method === 'END' ? `命令结束（${e.path}）` : `${e.method} ${e.path}`],
+    ['查询参数', e.query],
+    ['结果', auditEnded(e) ? auditExitText(auditEnded(e).exit) + (auditEnded(e).exit.unknown ? `：${auditEnded(e).exit.unknown}` : '')
+      : e.command_id && e.status < 400 ? `已开始（${auditStartedTitle}）` : `HTTP ${e.status}${e.status < 400 ? '（成功）' : '（失败）'}`],
+    ['执行结果', e.result],
+    ['耗时', auditEnded(e) && auditEnded(e).duration ? `${(auditEnded(e).duration / 1000).toFixed(1)} 秒` : e.duration_ms ? `${(e.duration_ms / 1000).toFixed(1)} 秒` : ''],
+  ].filter(([, value]) => value !== undefined && value !== null && value !== '');
+  let request = '';
+  if (e.request !== undefined && e.request !== null) request = typeof e.request === 'string' ? e.request : JSON.stringify(e.request, null, 2);
+  document.getElementById('auditDetailBody').innerHTML = `<table class="audit-detail"><tbody>${rows.map(([name, value]) => `<tr><th>${esc(name)}</th><td>${esc(value)}</td></tr>`).join('')}</tbody></table>
+    ${e.command ? `<div class="audit-detail-block"><div class="audit-detail-title">${auditIsQuery(e) ? 'SQL / Redis 命令' : '命令'} <button type="button" data-icon="⧉" onclick="copyAuditText()">复制</button></div><pre id="auditDetailCommand">${esc(e.command)}</pre></div>` : ''}
+    ${request ? `<div class="audit-detail-block"><div class="audit-detail-title">提交的内容 <span class="d-note">密码、令牌等已隐藏，文件内容只记大小</span></div><pre>${esc(request)}</pre></div>` : ''}
+    <div class="d-note" style="margin-top:8px">命令和程序的输出、数据库查询到的数据都不保存。</div>`;
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeAuditDetail() {
+  const dialog = document.getElementById('auditDetailDialog');
+  if (dialog && dialog.open) dialog.close();
+}
+
+async function copyAuditText() {
+  const pre = document.getElementById('auditDetailCommand');
+  if (!pre) return;
+  if (await copyText(pre.textContent)) toast('已复制');
+  else toast('复制失败，请手动选中复制', true);
 }
 
 function auditFilterChanged() {
@@ -185,7 +312,7 @@ let auditClearBusy = false, auditReadSeq = 0;
 
 async function clearAuditLog() {
   if (!svUpgradeRoleReady || myRole !== 'admin' || auditClearBusy) return;
-  if (!confirm('确认清空全部操作审计（含轮转记录）？\n\n历史记录无法恢复。清空后仍会保留本次清空操作的审计记录。')) return;
+  if (!confirm('确认清空全部操作审计（含最近 30 天的每日记录文件和更早的按月归档压缩包）？\n\n历史记录无法恢复。清空后仍会保留本次清空操作的审计记录。')) return;
   auditClearBusy = true; auditReadSeq++;
   const button = document.getElementById('clearAuditBtn');
   if (button) button.disabled = true;
@@ -215,14 +342,14 @@ async function renderAudit() {
   try {
     const d = await api('GET', '/api/audit?n=100');
     if (ticket !== auditReadSeq || wrap !== document.getElementById('auditWrap') || !auditOpen) return;
-    auditEntries = d.entries || [];
+    auditEntries = auditMerge(d.entries || []);
     const controls = svUpgradeRoleReady && myRole === 'admin' ? `<button id="clearAuditBtn" class="danger" onclick="clearAuditLog()" ${auditClearBusy ? 'disabled' : ''} style="margin:0 8px 8px 0">清空审计记录</button>` : '';
     wrap.innerHTML = controls + (auditEntries.length
-      ? `<input id="auditFilter" placeholder="过滤（机器/操作/IP…）" oninput="auditFilterChanged()"
-           style="width:220px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px">
-         <div class="table-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>来源 IP</th><th>操作</th><th>结果</th></tr></thead>
+      ? `<input id="auditFilter" placeholder="${auditDetailShown() ? '过滤（机器/操作/IP/MCP/命令…）' : '过滤（机器/操作/IP/MCP…）'}" oninput="auditFilterChanged()"
+           style="width:240px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px">
+         <div class="table-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>来源 IP</th><th>操作</th><th>结果</th>${auditDetailShown() ? '<th>详情</th>' : ''}</tr></thead>
          <tbody id="auditTbody">${auditRowsHtml('')}</tbody></table></div>
-         <div class="d-note" style="margin-top:6px">最近 100 条；完整记录在控制端数据目录 audit.log（10MB 自动轮转）</div>`
+         <div class="d-note" style="margin-top:6px">最近 100 条；完整记录保存在控制端数据目录的 audit 文件夹：最近 30 天每天一个文件（如 audit-2026-11-27.log），更早的按月打包成 audit-2026-10.zip 归档保存</div>`
       : '<div class="d-note">暂无记录</div>');
   } catch (e) {
     if (ticket !== auditReadSeq || wrap !== document.getElementById('auditWrap') || !auditOpen) return;

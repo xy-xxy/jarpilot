@@ -132,6 +132,10 @@ func (a *apiServer) handleTerminalStart(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	a.terminals.add(result.ID, nodeID, a.principalOf(r).Username, time.Duration(p.TimeoutSeconds)*time.Second)
+	if record := auditResultOf(r); record != nil {
+		record.CommandID = result.ID
+	}
+	a.watchTerminalEnd(a.terminalEndEntry(r, nodeID, result.ID, p.Command), nodeID, result.ID, time.Duration(p.TimeoutSeconds)*time.Second)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -192,5 +196,79 @@ func (a *apiServer) handleTerminalExec(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 	data, err := a.hub.CallT(nodeID, proto.ActionTerminalExec, "", p, time.Duration(p.TimeoutSeconds+15)*time.Second)
+	// The command has ended: how goes into the record of this request.
+	if record := auditResultOf(r); err == nil && record != nil {
+		var result proto.TerminalExecResult
+		if json.Unmarshal(data, &result) == nil {
+			record.Exit = &auditExit{Code: result.ExitCode, TimedOut: result.TimedOut}
+		}
+	}
 	writeTerminalReply(w, data, err)
+}
+
+// The end of a streamed command is recorded as its own entry, "END", with
+// how it ended, the command again and the command's id, which its start
+// entry carries too; never its output.
+const (
+	// terminalEndOffset reads past any output: an Agent answers a read
+	// beyond the end with no output, once the command has ended or the wait
+	// is over, so learning the end costs no output on the line.
+	terminalEndOffset = int64(1) << 62
+	terminalEndWait   = 20 * time.Second
+	// terminalEndSlack is how long past its timeout a command is waited for
+	// before its end is recorded as unknown.
+	terminalEndSlack = 2 * time.Minute
+)
+
+func (a *apiServer) terminalEndEntry(r *http.Request, nodeID, id, command string) AuditEntry {
+	p := a.principalOf(r)
+	path := "/api/nodes/" + nodeID + "/terminal"
+	if id != "" {
+		path += "/" + id
+	}
+	entry := AuditEntry{Role: p.Role, Username: p.Username, IP: auditIP(r), Method: "END", Path: path, Status: http.StatusOK,
+		Command: cutAuditText(command, auditTextLimit), CommandID: id}
+	if p.MCPName != "" {
+		entry.Via = mcpVia(p)
+	}
+	return entry
+}
+
+// watchTerminalEnd records how a streamed command ends, whether or not anyone
+// reads its output to the end.
+func (a *apiServer) watchTerminalEnd(entry AuditEntry, nodeID, id string, timeout time.Duration) {
+	if a.audit == nil || a.hub == nil {
+		return
+	}
+	go func() {
+		deadline := time.Now().Add(timeout + terminalEndSlack)
+		for time.Now().Before(deadline) {
+			asked := time.Now()
+			data, err := a.hub.CallT(nodeID, proto.ActionTerminalRead, "", proto.TerminalReadPayload{ID: id, Offset: terminalEndOffset, WaitMS: int(terminalEndWait / time.Millisecond)}, terminalEndWait+20*time.Second)
+			var reply proto.TerminalReadResult
+			if err == nil && json.Unmarshal(data, &reply) == nil && reply.Done {
+				entry.DurationMs = reply.DurationMS
+				entry.Exit = &auditExit{Code: reply.ExitCode, TimedOut: reply.TimedOut, Stopped: reply.Stopped}
+				if reply.Lost {
+					entry.Exit = &auditExit{Code: -1, Unknown: "Agent 已不再保留这条命令（Agent 重启过），结束状态未知"}
+				}
+				a.writeTerminalEnd(entry)
+				return
+			}
+			// Asks again after a while when the machine is away, and never more
+			// often than every 2 seconds should an answer come back at once.
+			if err != nil {
+				time.Sleep(5 * time.Second)
+			} else if took := time.Since(asked); took < 2*time.Second {
+				time.Sleep(2*time.Second - took)
+			}
+		}
+		entry.Exit = &auditExit{Code: -1, Unknown: "机器一直未连接，控制端没能读到命令的结束状态"}
+		a.writeTerminalEnd(entry)
+	}()
+}
+
+func (a *apiServer) writeTerminalEnd(entry AuditEntry) {
+	entry.Time = time.Now().Format("2006-01-02 15:04:05")
+	a.audit.write(entry)
 }

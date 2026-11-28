@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"jarpilot/internal/proto"
 )
@@ -99,7 +100,16 @@ func TestAuditClearKeepsItsOwnAuditEntry(t *testing.T) {
 	h, paths, _ := logClearHandler(t)
 	audit := NewAuditor(paths.AuditLog())
 	audit.Log("admin", httptest.NewRequest("POST", "/api/before", nil), 200)
+	// An earlier day's file and the audit.log of an earlier version go too.
+	yesterday := time.Now().AddDate(0, 0, -1).Format(auditDayLayout)
+	if err := os.WriteFile(filepath.Join(paths.Base, "audit", auditFileName(yesterday)), []byte(`{"time":"`+yesterday+` 10:00:00","path":"/api/old"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(paths.AuditLog()+".1", []byte("previous audit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(paths.Base, "audit", "audit-2026-01.zip")
+	if err := os.WriteFile(archive, []byte("zip"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if w := logClearRequest(h, "POST", "/api/audit/clear", "viewer", `{}`, ""); w.Code != 403 {
@@ -113,8 +123,14 @@ func TestAuditClearKeepsItsOwnAuditEntry(t *testing.T) {
 	if len(entries) != 1 || entries[0].Path != "/api/audit/clear" || entries[0].Status != 200 {
 		t.Fatalf("clear was not audited: %+v", entries)
 	}
-	if data, err := os.ReadFile(paths.AuditLog() + ".1"); err != nil || len(data) != 0 {
-		t.Fatalf("rotated audit not truncated: %q %v", data, err)
+	if _, err := os.Stat(paths.AuditLog() + ".1"); !os.IsNotExist(err) {
+		t.Fatalf("earlier audit kept: %v", err)
+	}
+	if files := audit.dayFiles(); len(files) != 1 || files[0] != auditFileName(time.Now().Format(auditDayLayout)) {
+		t.Fatalf("files after clear: %v", files)
+	}
+	if _, err := os.Stat(archive); !os.IsNotExist(err) {
+		t.Fatalf("monthly zip kept after clear: %v", err)
 	}
 }
 
@@ -124,19 +140,25 @@ func TestAuditClearRejectsSymlinkWithoutClearingOtherFile(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("outside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(paths.AuditLog(), []byte("keep\n"), 0o600); err != nil {
+	dir := filepath.Join(paths.Base, "audit")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(secret, paths.AuditLog()+".1"); err != nil {
+	today := time.Now().Format(auditDayLayout)
+	keep := filepath.Join(dir, auditFileName(today))
+	if err := os.WriteFile(keep, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, auditFileName(time.Now().AddDate(0, 0, -1).Format(auditDayLayout)))); err != nil {
 		if runtime.GOOS == "windows" {
 			t.Skip(err)
 		}
 		t.Fatal(err)
 	}
 	if err := NewAuditor(paths.AuditLog()).Clear(); err == nil {
-		t.Fatal("accepted rotated audit symlink")
+		t.Fatal("accepted a daily audit symlink")
 	}
-	if data, _ := os.ReadFile(paths.AuditLog()); string(data) != "keep\n" {
+	if data, _ := os.ReadFile(keep); string(data) != "keep\n" {
 		t.Fatal("preflight failure partially cleared current audit")
 	}
 	if w := logClearRequest(h, "POST", "/api/audit/clear", "admin", `{}`, ""); w.Code != 400 {
@@ -144,6 +166,20 @@ func TestAuditClearRejectsSymlinkWithoutClearingOtherFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(secret); string(data) != "outside" {
 		t.Fatal("audit clear changed symlink target")
+	}
+	// The audit.log of an earlier version as a symlink is refused as well.
+	if err := os.Remove(filepath.Join(dir, auditFileName(time.Now().AddDate(0, 0, -1).Format(auditDayLayout)))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, paths.AuditLog()+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewAuditor(paths.AuditLog()).Clear(); err == nil {
+		t.Fatal("accepted an earlier audit symlink")
+	}
+	// The refused clear request above was recorded after "keep".
+	if data, _ := os.ReadFile(keep); !strings.HasPrefix(string(data), "keep\n") {
+		t.Fatal("earlier symlink: current audit cleared")
 	}
 	if err := os.Symlink(secret, paths.ServerLog()); err != nil {
 		t.Fatal(err)

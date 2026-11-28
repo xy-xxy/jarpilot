@@ -61,6 +61,8 @@ const run = `<script>(async () => {
   // The header button next to "添加服务" opens the same form as the drawer tab.
   closeDrawers(); selNode('n1'); await tick();
   assert(el('existingServiceBtn').nextElementSibling === el('containerServiceBtn') && !el('containerServiceBtn').disabled, 'container button not beside 添加服务');
+  assert(el('containerServiceBtn').textContent === '部署容器（Docker）' && el('containerServiceBtn').classList.contains('node-head-container') && !el('containerServiceBtn').classList.contains('node-head-add')
+    && getComputedStyle(el('containerServiceBtn')).color !== getComputedStyle(el('existingServiceBtn')).color, 'container button text or colour not its own');
   el('containerServiceBtn').click(); await tick();
   assert(!el('containerWrap').hidden && el('serviceTabContainer').getAttribute('aria-pressed') === 'true' && el('containerFields'), 'container button did not open the form');
   // Opened from the header it shows only the container form, starting on the command tab.

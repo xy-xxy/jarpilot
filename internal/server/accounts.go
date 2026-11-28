@@ -189,6 +189,13 @@ func (s *accountStore) list() []accountView {
 	return out
 }
 
+func (s *accountStore) record(username string) (accountRecord, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.users[username]
+	return u, ok
+}
+
 func (s *accountStore) roleOf(username string) (string, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

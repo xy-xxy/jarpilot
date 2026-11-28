@@ -24,7 +24,7 @@ window.fetch=async (url,opt={})=>{
   if(url==='/api/dial')return response({endpoints:[]});
   if(url==='/api/node-groups')return response({groups:[]});
   if(url==='/api/users'&&method==='GET')return response({users:roleTest.users});
-  if(url==='/api/roles'&&method==='GET')return response({roles:roleTest.roles,menus:[{id:'machines',label:'机器列表'},{id:'monitoring',label:'监控'},{id:'services',label:'受管服务'}],actions:[{id:'service.add',label:'添加服务'},{id:'service.control',label:'启停服务'},{id:'machine.terminal',label:'执行终端命令'}]});
+  if(url==='/api/roles'&&method==='GET')return response({roles:roleTest.roles,menus:[{id:'machines',label:'机器列表'},{id:'monitoring',label:'监控'},{id:'services',label:'受管服务'}],actions:[{id:'service.add',label:'添加服务',group:'添加服务'},{id:'service.control',label:'启停服务',group:'服务运维'},{id:'machine.terminal',label:'执行终端命令',group:'机器'},{id:'release.rollback',label:'整批回退发布',group:'发布与告警'}]});
   if(url==='/api/roles'&&method==='POST'){roleTest.roles.push({...body,builtin:false});return response({result:'saved'});}
   if(url==='/api/roles/developer'&&method==='PUT'){const index=roleTest.roles.findIndex(role=>role.id==='developer');roleTest.roles[index]={...body,builtin:true};return response({result:'saved'});}
   if(url==='/api/users'&&method==='POST'){roleTest.users.push({username:body.username,role:body.role,all_nodes:false});return response({result:'created'},201);}
@@ -43,6 +43,8 @@ const run = `<script>
   document.getElementById('roleEditorName').value='发布运维';
   assert(!document.getElementById('roleEditorBase'),'permission template is still visible');
   assert(document.querySelector('#roleMenuChoices input[value="machines"]')&&document.querySelector('#roleMenuChoices input[value="monitoring"]'),'machine list and monitoring are not separate menu choices');
+  const groups=[...document.querySelectorAll('#roleActionChoices .role-action-group')].map(group=>[group.querySelector('.role-group-title').textContent,[...group.querySelectorAll('input')].map(input=>input.value).join()]);
+  assert(JSON.stringify(groups)===JSON.stringify([['添加服务','service.add'],['服务运维','service.control'],['机器','machine.terminal'],['发布与告警','release.rollback']]),'operations not grouped: '+JSON.stringify(groups));
   document.querySelector('#roleMenuChoices input[value="services"]').checked=true;
   document.querySelector('#roleActionChoices input[value="service.add"]').checked=true;
   await saveRoleEditor();
@@ -94,6 +96,6 @@ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'jarpilot-role-manager-'));
       const failures=[...result.stdout.matchAll(/<pre id="role-manager-error">([\s\S]*?)<\/pre>/g)];
       throw new Error(failures.length?failures[failures.length-1][1]:result.stderr||'role UI test did not finish');
     }
-    console.log('PASS: role editor, custom role binding, menu and button visibility');
+    console.log('PASS: role editor with grouped operations, custom role binding, menu and button visibility');
   }finally{fs.rmSync(temp,{recursive:true,force:true,maxRetries:10,retryDelay:100})}
 })().catch(error=>{console.error(error);process.exitCode=1});

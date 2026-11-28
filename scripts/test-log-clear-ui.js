@@ -163,7 +163,7 @@ const run = `<script>
   assert(logTest.posts.length === 1, 'duplicate audit clear sent');
   pending = logTest.posts.pop();
   assert(pending.url === '/api/audit/clear' && JSON.stringify(pending.body) === '{}', 'wrong audit clear POST');
-  assert(logTest.prompts.at(-1).includes('保留本次清空操作的审计记录') && logTest.prompts.at(-1).includes('含轮转记录'), 'audit confirmation missing retained self-record/rotation');
+  assert(logTest.prompts.at(-1).includes('保留本次清空操作的审计记录') && logTest.prompts.at(-1).includes('最近 30 天的每日记录文件和更早的按月归档压缩包'), 'audit confirmation missing retained self-record/daily files/archives');
   logTest.holdReads = false; resolveClear(pending); await auditClear;
   auditResponse.resolve(mockResponse(auditResponse.data)); await oldAuditRead;
   assert(auditEntries.length === 1 && auditEntries[0].path === '/api/audit/clear', 'old audit GET overwrote retained clear record');

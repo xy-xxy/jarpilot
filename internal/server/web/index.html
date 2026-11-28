@@ -28,6 +28,7 @@
     --ok-bg: #eaf7ef; --bad-bg: #fef0ef; --warn-bg: #fff5df;
     --action-edit: #6d28d9; --action-edit-bg: #f2edff;
     --action-machine: #0f766e; --action-machine-bg: #e7f7f3;
+    --action-container: #0a66c2; --action-container-bg: #e3effd;
     --tag-ok-bg: #dcfce7; --tag-bad-bg: #fee2e2; --tag-warn-bg: #fef3c7;
   }
   :root[data-theme="dark"] {
@@ -41,6 +42,7 @@
     --ok-bg: #163a2b; --bad-bg: #48242e; --warn-bg: #4a3719;
     --action-edit: #c4b5fd; --action-edit-bg: #30234d;
     --action-machine: #5eead4; --action-machine-bg: #153b3a;
+    --action-container: #6cb6ff; --action-container-bg: #12304f;
     --tag-ok-bg: #163a2b; --tag-bad-bg: #48242e; --tag-warn-bg: #4a3719;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -287,6 +289,7 @@
   .tag.failed, .tag.FAIL { background: var(--tag-bad-bg); color: var(--bad); }
   .tag.backoff, .tag.starting { background: var(--tag-warn-bg); color: var(--warn); }
   .tag.ok { background: var(--tag-ok-bg); color: var(--ok); }
+  .tag.mcp { background: var(--action-edit-bg); color: var(--action-edit); font-size: 11px; margin-left: 4px; white-space: nowrap; }
   button { border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; cursor: pointer; font-size: 12px; font-weight: 500; margin-right: 4px; color: var(--text); transition: background-color .15s, border-color .15s, color .15s, box-shadow .15s; }
   :is(button, summary, .server-upgrade-picker)[data-icon]::before { content: attr(data-icon); display: inline-block; min-width: 1em; margin-right: 4px; text-align: center; font-weight: 700; line-height: 1; }
   .d-head button[onclick="closeDrawers()"]::before { content: '×'; display: inline-block; margin-right: 4px; font-size: 15px; line-height: .6; }
@@ -338,6 +341,7 @@
   #nodeHead .node-head-machine { background: var(--action-machine-bg); color: var(--action-machine); }
   #nodeHead .node-head-jdk { background: var(--action-edit-bg); color: var(--action-edit); }
   #nodeHead .node-head-add { background: var(--ok-bg); color: var(--ok); }
+  #nodeHead .node-head-container { background: var(--action-container-bg); color: var(--action-container); }
   #nodeHead .node-head-upgrade { background: var(--warn-bg); color: var(--warn); }
   .node-info-head .node-config-action { margin-bottom: 0; background: var(--selected); color: var(--accent); }
   .server-upgrade-picker { position: relative; display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; margin-right: 4px; color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer; overflow: hidden; }
@@ -401,6 +405,9 @@
   .jar-batch-target-list label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 12px; }
   [data-role-hidden] { display: none !important; }
   .sibar > #siData[data-role-hidden] { display: none !important; }
+  .role-action-group { margin: 8px 0 0; }
+  .role-action-group > .role-group-title { color: var(--muted); font-size: 12px; font-weight: 600; }
+  .role-action-group > .role-grid { margin-top: 4px; margin-bottom: 6px; }
   .role-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px 10px; margin: 8px 0 14px; }
   #accountDrawer .role-grid label { display: flex; align-items: center; gap: 7px; margin: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); cursor: pointer; }
   #accountDrawer .role-grid input[type="checkbox"] { display: inline-block; flex: 0 0 16px; width: 16px; height: 16px; min-height: 16px; margin: 0; padding: 0; }
@@ -733,6 +740,7 @@
   .node-actions-bar .node-head-machine { background: var(--action-machine-bg); color: var(--action-machine); }
   .node-actions-bar .node-head-jdk { background: var(--action-edit-bg); color: var(--action-edit); }
   .node-actions-bar .node-head-add { background: var(--ok-bg); color: var(--ok); }
+  .node-actions-bar .node-head-container { background: var(--action-container-bg); color: var(--action-container); }
   .node-actions-bar .node-head-upgrade { background: var(--warn-bg); color: var(--warn); }
   .node-info-head .node-more-menu .node-config-action { display: block; min-height: 0; margin: 0; padding: 7px 9px; background: transparent; color: var(--text); font-weight: 500; }
   .sibar > #siData, .sibar > #svData { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(134px, 1fr)); width: 100%; flex: 1 1 100%; }
@@ -951,6 +959,35 @@
   .app-dialog { width: min(600px, calc(100vw - 28px)); max-height: min(88vh, 780px); margin: auto; padding: 0; border: 1px solid var(--border); border-radius: 15px; background: var(--panel); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.32); overflow: hidden; }
   .app-dialog[open] { display: flex; flex-direction: column; }
   .app-dialog::backdrop { background: rgba(5, 11, 24, .62); }
+  .audit-command { margin-top: 3px; color: var(--muted); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; white-space: normal; overflow-wrap: anywhere; max-width: 520px; }
+  .audit-detail-dialog { width: min(760px, calc(100vw - 28px)); }
+  .audit-detail { width: 100%; }
+  .audit-detail th { width: 84px; color: var(--muted); font-weight: 500; vertical-align: top; }
+  .audit-detail td { white-space: normal; overflow-wrap: anywhere; }
+  .audit-detail-block { margin-top: 12px; }
+  .audit-detail-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-weight: 600; }
+  .audit-detail-block pre { margin: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--filebox); white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; max-height: 360px; overflow: auto; }
+  .mcp-guide-dialog { width: min(1000px, calc(100vw - 28px)); max-height: min(92vh, 1100px); }
+  .md-doc { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+  .md-doc h1 { font-size: 20px; margin: 4px 0 10px; }
+  .md-doc h2 { font-size: 17px; margin: 22px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .md-doc h3 { font-size: 14px; margin: 18px 0 6px; }
+  .md-doc h4 { font-size: 13px; margin: 14px 0 4px; }
+  .md-doc p { margin: 6px 0; }
+  .md-doc ul, .md-doc ol { margin: 6px 0; padding-left: 22px; }
+  .md-doc li { margin: 2px 0; }
+  .md-doc hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
+  .md-doc a { color: var(--accent); }
+  .md-doc code { padding: 1px 5px; border-radius: 5px; background: var(--stripe); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .md-doc .table-scroll { margin: 8px 0; }
+  .md-doc table { width: auto; min-width: 60%; border: 1px solid var(--border); }
+  .md-doc th, .md-doc td { white-space: normal; vertical-align: top; border: 1px solid var(--border); padding: 6px 9px; min-width: 64px; }
+  .md-doc th { background: var(--stripe); color: var(--text); font-weight: 600; }
+  .md-doc .md-code { position: relative; margin: 8px 0; }
+  .md-doc .md-code pre { margin: 0; padding: 10px 12px; padding-right: 72px; border: 1px solid var(--border); border-radius: 9px; background: var(--filebox); overflow: auto; white-space: pre; line-height: 1.55; }
+  .md-doc .md-code pre code { padding: 0; background: none; }
+  .md-doc .md-code button { position: absolute; top: 6px; right: 6px; min-height: 26px; padding: 2px 8px; font-size: 12px; }
+  .md-doc .md-endpoint { margin: 0 0 12px; padding: 9px 12px; border: 1px solid var(--accent); border-radius: 9px; background: var(--selected); }
   .app-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
   .app-dialog-head h3 { margin: 0; font-size: 16px; }
   .app-dialog-body { padding: 14px 18px 16px; overflow: auto; font-size: 13px; line-height: 1.6; }
@@ -1096,7 +1133,7 @@
     <span>
       <button data-icon="↻" onclick="reloadUpdDrawer()" title="重新读取文件列表、配置与历史版本">刷新</button>
       <button id="updCompareBtn" data-icon="⇄" onclick="openCompare(updSvc)" title="与其它机器上的同名服务对比服务定义、JAR 与配置文件">多机对比</button>
-      <button id="updReleaseBtn" data-icon="≡" onclick="openReleases(updSvc)" title="查看该服务的 JAR 发布记录并整批回退">发布记录</button>
+      <button id="updReleaseBtn" data-icon="≡" data-role-menu="releases" onclick="openReleases(updSvc)" title="查看该服务的 JAR 发布记录并整批回退">发布记录</button>
       <button id="updRestartBtn" data-icon="↻" onclick="restartFromDrawer()">重启服务</button>
       <button onclick="closeDrawers()" title="关闭" aria-label="关闭">关闭</button>
     </span>
@@ -1113,7 +1150,7 @@
   <div class="d-body" id="compareBody"></div>
 </div>
 
-<div class="drawer" id="releaseDrawer" data-role-menu="services">
+<div class="drawer" id="releaseDrawer" data-role-menu="releases">
   <div class="d-resize" onmousedown="startResize(event, 'releaseDrawer')"></div>
   <div class="d-head"><strong id="releaseTitle">发布记录</strong>
     <span><button onclick="loadReleases()">刷新</button><button onclick="closeDrawers()">关闭</button></span>
@@ -1178,8 +1215,8 @@
         <div class="form-grid"><label>角色标识（新建时可留空自动生成）<input id="roleEditorID" maxlength="32" placeholder="如 release_operator；留空自动生成"></label>
         <label>角色名称（必填）<input id="roleEditorName" maxlength="40" placeholder="如 发布运维"></label></div>
         <h4>可见菜单</h4><div id="roleMenuChoices" class="role-grid"></div>
-        <h4>操作按钮</h4><div id="roleActionChoices" class="role-grid"></div>
-        <p class="d-note">机器文件和网页代理按各自按钮授权，不要求勾选“机器列表”；账号仍须在账号行的“机器权限”中获准查看目标机器，权限变更后重新登录。</p>
+        <h4>操作按钮</h4><div id="roleActionChoices"></div>
+        <p class="d-note">机器文件和网页代理按各自按钮授权，不要求勾选“机器列表”；“整批回退发布”还需要勾选“发布记录”菜单；账号仍须在账号行的“机器权限”中获准查看目标机器，权限变更后重新登录。</p>
         <div class="responsive-toolbar"><button class="primary" type="button" onclick="saveRoleEditor()">保存角色</button><button id="deleteRoleButton" class="danger" type="button" onclick="deleteRoleEditor()">删除角色</button></div>
       </div>
       </div>
@@ -1190,6 +1227,14 @@
 <dialog id="removeServiceDialog" class="app-dialog" aria-labelledby="removeServiceTitle" oncancel="event.preventDefault();closeRemoveDialog()">
   <div class="app-dialog-head"><h3 id="removeServiceTitle">删除服务</h3><button type="button" onclick="closeRemoveDialog()">关闭</button></div>
   <div class="app-dialog-body" id="removeServiceBody"></div>
+</dialog>
+<dialog id="auditDetailDialog" class="app-dialog audit-detail-dialog" aria-labelledby="auditDetailTitle" oncancel="event.preventDefault();closeAuditDetail()">
+  <div class="app-dialog-head"><h3 id="auditDetailTitle">操作详情</h3><button type="button" onclick="closeAuditDetail()">关闭</button></div>
+  <div class="app-dialog-body" id="auditDetailBody"></div>
+</dialog>
+<dialog id="mcpGuideDialog" class="app-dialog mcp-guide-dialog" aria-labelledby="mcpGuideTitle" oncancel="event.preventDefault();closeMCPGuide()">
+  <div class="app-dialog-head"><h3 id="mcpGuideTitle">MCP 调用说明</h3><div style="display:flex;gap:6px"><button type="button" onclick="mcpGuideTop()">回到顶部</button><button type="button" onclick="closeMCPGuide()">关闭</button></div></div>
+  <div class="app-dialog-body" id="mcpGuideBody" onclick="mcpGuideClick(event)"></div>
 </dialog>
 <dialog id="nacosDatabaseDialog" class="app-dialog" aria-labelledby="nacosDatabaseTitle" oncancel="event.preventDefault();closeNacosDatabase()">
   <div class="app-dialog-head"><h3 id="nacosDatabaseTitle">数据库设置</h3><button type="button" onclick="closeNacosDatabase()">关闭</button></div>
@@ -1332,6 +1377,7 @@
 <script src="assets/app/server-info.js"></script>
 <script src="assets/app/dial.js"></script>
 <script src="assets/app/children.js"></script>
+<script src="assets/app/mcp.js"></script>
 <script src="assets/app/agent-upgrade.js"></script>
 <script src="assets/app/database.js"></script>
 <script src="assets/app/sql-console.js"></script>

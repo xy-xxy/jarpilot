@@ -259,6 +259,7 @@ func (a *apiServer) handleUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.sessions.revokeUser(parts[0])
+		a.revokeOrphanMCPTokens()
 		writeJSON(w, http.StatusOK, map[string]string{"result": "deleted"})
 		return
 	}

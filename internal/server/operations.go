@@ -29,6 +29,7 @@ type OperationView struct {
 	IP                       string    `json:"ip"`
 	Method                   string    `json:"method"`
 	Path                     string    `json:"path"`
+	Via                      string    `json:"via,omitempty"`
 	StartedAt                time.Time `json:"started_at"`
 	Phase                    string    `json:"phase"`
 	UploadBytes              int64     `json:"upload_bytes,omitempty"`
@@ -88,6 +89,9 @@ func (t *OperationTracker) begin(r *http.Request, p principal, ip string) (*http
 	}
 	t.active[id] = &OperationView{ID: id, ClientID: clientID, Username: p.Username, Role: p.Role, IP: ip,
 		Method: r.Method, Path: r.URL.Path, StartedAt: time.Now(), Phase: phase, UploadTotal: total, Cancellable: phase == "接收上传文件"}
+	if p.MCPName != "" {
+		t.active[id].Via = mcpVia(p)
+	}
 	t.mu.Unlock()
 	return r.WithContext(context.WithValue(r.Context(), operationContextKey{}, id)), id
 }
@@ -459,6 +463,9 @@ func (a *apiServer) handleOperations(w http.ResponseWriter, r *http.Request) {
 	recent := make([]AuditEntry, 0)
 	for _, item := range a.audit.ReadLast(20) {
 		if a.canViewOperationPath(p, item.Path) {
+			if p.Role != "admin" {
+				item = item.withoutDetail()
+			}
 			recent = append(recent, item)
 		}
 	}

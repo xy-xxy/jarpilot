@@ -50,10 +50,11 @@ function homeHtml() {
     ${eventsCardHtml()}
     <div id="dialWrap" data-role-menu="machines"></div>
     <div id="childrenWrap" data-role-menu="machines"></div>
+    <div id="mcpWrap"></div>
     ${canManage() ? `<div class="card home-operation-card" data-role-menu="operations"><h2>操作任务 <span id="operationCount" class="card-count">读取中…</span> <button data-icon="↻" type="button" onclick="loadOperations(true)">刷新</button></h2><div id="operationWrap" class="d-note">正在读取任务…</div></div>
     <div class="card home-section-card" data-role-menu="operations">
       <h2 style="cursor:pointer" onclick="auditOpen=!auditOpen;renderAudit()">操作记录 <span id="auditArrow">▸</span></h2>
       <div id="auditWrap"></div>
     </div>` : ''}
-    <div class="card home-section-card" data-role-menu="services"><h2>发布记录 <button data-icon="≡" type="button" onclick="openReleases()">查看全部</button></h2><div class="d-note">每次 JAR 发布都会记录目标机器与发布前备份，可整批回退到发布前的版本；单个服务的记录也可在“修改”里查看。</div></div>`;
+    <div class="card home-section-card" data-role-menu="releases"><h2>发布记录 <button data-icon="≡" type="button" onclick="openReleases()">查看全部</button></h2><div class="d-note">每次 JAR 发布都会记录目标机器与发布前备份，可整批回退到发布前的版本；单个服务的记录也可在“修改”里查看。</div></div>`;
 }

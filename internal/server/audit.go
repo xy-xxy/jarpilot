@@ -2,21 +2,23 @@ package server
 
 import (
 	"encoding/json"
-	"jarpilot/internal/logfile"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
 )
 
-const auditMaxSize = 10 << 20
-
-// Auditor 操作审计：所有变更请求记 JSONL 到 audit.log（10MB 轮转）
+// Auditor 操作审计：所有变更请求记 JSONL，每天一个文件
+// （数据目录 audit/audit-2006-01-02.log），保留 30 天。
 type Auditor struct {
-	mu   sync.Mutex
-	path string
+	mu sync.Mutex
+	// path is the audit.log of earlier versions, moved into the daily files
+	// on first use; dir holds the daily files.
+	path, dir string
+	now       func() time.Time
+	moved     bool   // the earlier audit.log has been moved
+	pruned    string // the day old files were last removed on
 }
 
 type AuditEntry struct {
@@ -28,26 +30,45 @@ type AuditEntry struct {
 	Path       string `json:"path"`
 	Status     int    `json:"status"`
 	DurationMs int64  `json:"duration_ms,omitempty"`
+	// Via names the MCP token a request came with. Tool names the MCP tool
+	// of a call that only read: such calls are recorded once each, while a
+	// call that changes something is recorded by its requests.
+	Via  string `json:"via,omitempty"`
+	Tool string `json:"tool,omitempty"`
+	// Command is a terminal command, or the SQL or Redis command of a
+	// database query, in full. Query and Request are what the request
+	// carried, secrets hidden. Only the super administrator reads these,
+	// and Result.
+	Command string `json:"command,omitempty"`
+	// Result sums up how a database command went: rows returned or
+	// affected, or the error; never the data.
+	Result string `json:"result,omitempty"`
+	// CommandID links a streamed command's start to its "END" entry.
+	CommandID string          `json:"command_id,omitempty"`
+	Query     string          `json:"query,omitempty"`
+	Request   json.RawMessage `json:"request,omitempty"`
+	// Exit is how a terminal command ended, on the "END" entry written when
+	// it ends.
+	Exit *auditExit `json:"exit,omitempty"`
 }
 
-func NewAuditor(path string) *Auditor { return &Auditor{path: path} }
+type auditExit struct {
+	Code     int  `json:"code"`
+	TimedOut bool `json:"timed_out,omitempty"`
+	Stopped  bool `json:"stopped,omitempty"`
+	// Unknown says why the end could not be learnt: the Agent restarted, or
+	// the machine stayed unreachable.
+	Unknown string `json:"unknown,omitempty"`
+}
 
-// Clear and Log share a mutex so rotation cannot replace either file mid-clear.
-func (a *Auditor) Clear() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	base, file := filepath.Dir(a.path), filepath.Base(a.path)
-	for _, name := range []string{file, file + ".1"} {
-		if _, err := logfile.Resolve(base, name); err != nil {
-			return err
-		}
-	}
-	for _, name := range []string{file, file + ".1"} {
-		if err := logfile.Truncate(base, name); err != nil {
-			return err
-		}
-	}
-	return nil
+// withoutDetail drops what only the super administrator may read.
+func (e AuditEntry) withoutDetail() AuditEntry {
+	e.Command, e.Query, e.Request, e.Result = "", "", nil, ""
+	return e
+}
+
+func NewAuditor(path string) *Auditor {
+	return &Auditor{path: path, dir: filepath.Join(filepath.Dir(path), "audit"), now: time.Now}
 }
 
 func (a *Auditor) Log(role string, r *http.Request, status int) {
@@ -59,55 +80,47 @@ func (a *Auditor) LogUser(role, username string, r *http.Request, status int) {
 }
 
 func (a *Auditor) LogUserDuration(role, username string, r *http.Request, status int, durationMs int64) {
-	ip := r.RemoteAddr
-	if h, _, err := net.SplitHostPort(ip); err == nil {
-		ip = h
-	}
+	a.LogDetail(role, username, r, status, durationMs, auditDetail{})
+}
+
+// LogDetail records a request with what it carried.
+func (a *Auditor) LogDetail(role, username string, r *http.Request, status int, durationMs int64, d auditDetail) {
 	e := AuditEntry{
 		Time:       time.Now().Format("2006-01-02 15:04:05"),
 		Role:       role,
 		Username:   username,
-		IP:         ip,
+		IP:         auditIP(r),
 		Method:     r.Method,
 		Path:       r.URL.Path,
 		Status:     status,
 		DurationMs: durationMs,
+		Command:    d.Command,
+		CommandID:  d.CommandID,
+		Query:      d.Query,
+		Request:    d.Request,
+		Exit:       d.Exit,
+		Result:     d.Result,
 	}
-	data, err := json.Marshal(e)
-	if err != nil {
-		return
+	if p, ok := r.Context().Value(principalContextKey{}).(principal); ok && p.MCPName != "" {
+		e.Via = mcpVia(p)
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if fi, err := os.Stat(a.path); err == nil && fi.Size() > auditMaxSize {
-		_ = os.Remove(a.path + ".1")
-		_ = os.Rename(a.path, a.path+".1")
-	}
-	f, err := os.OpenFile(a.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	_, _ = f.Write(append(data, '\n'))
-	_ = f.Close()
+	a.write(e)
 }
 
-// ReadLast 返回最近 n 条（新的在前）
-func (a *Auditor) ReadLast(n int) []AuditEntry {
-	if n <= 0 || n > 1000 {
-		n = 200
+// auditIP is the address recorded for a request: the peer's.
+func auditIP(r *http.Request) string {
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return h
 	}
-	lines, err := logfile.ReadLastLines(a.path, n)
-	if err != nil {
-		return []AuditEntry{}
-	}
-	out := make([]AuditEntry, 0, len(lines))
-	for i := len(lines) - 1; i >= 0; i-- {
-		var e AuditEntry
-		if json.Unmarshal([]byte(lines[i]), &e) == nil && e.Time != "" {
-			out = append(out, e)
-		}
-	}
-	return out
+	return r.RemoteAddr
+}
+
+func mcpVia(p principal) string { return "MCP · " + p.MCPName }
+
+// LogMCPRead records an MCP tool call that only read, under the path it read.
+func (a *Auditor) LogMCPRead(p principal, ip, path, tool string, status int, durationMs int64) {
+	a.write(AuditEntry{Time: time.Now().Format("2006-01-02 15:04:05"), Role: p.Role, Username: p.Username, IP: ip,
+		Method: "MCP", Path: path, Status: status, DurationMs: durationMs, Via: mcpVia(p), Tool: tool})
 }
 
 // statusRecorder 捕获响应码用于审计

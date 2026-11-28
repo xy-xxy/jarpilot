@@ -80,6 +80,8 @@ function roleControlAction(button) {
     [/openNacosDatabase|saveNacosDatabase|testNacosDatabase|initNacosDatabase|uploadNacosJars/, 'service.file'],
     [/pickFiles|pickWebUp|pushFile|uploadWeb|webUpload|serviceFileTree|createServiceFolder|confirmServiceFileMove|saveRemoteWebLink|removeWebDir|renameWebDir|editWebDirNote|saveCfg/, 'service.file'],
     [/deleteBackup|editBackupNote|rollbackWebBackup/, 'service.backup'],
+    [/rollbackRelease/, 'release.rollback'],
+    [/ackEvents/, 'monitoring.ack'],
     [/clearLog|clearCurrentLog/, 'service.logs'],
     [/openServiceConsole/, 'service.console'],
     [/toggleDBAdd|saveDB|dbConnectionAction|dbSave|dbDelete|dbExpire|dbNewRedisKey/, 'database.manage'],
@@ -95,6 +97,7 @@ function roleControlMenu(button) {
   const action = button.getAttribute('onclick') || '';
   for (const [pattern, menu] of [
     [/openUpdate|openAddService|toggleAdd|toggleTomcat|toggleNacos|toggleBinaryService|toggleContainer|toggleExistingService/, 'services'],
+    [/openReleases|loadReleases/, 'releases'],
     [/openDB|dbOpen|loadDBs|dbSelectTab|dbSearchSQL|dbScanRedis/, 'database'],
     [/openNginx|ngOpen|ngRefreshFiles|ngRender|ngDiscoverRunning/, 'proxy'],
     [/openJdk|loadJdks/, 'jdk'],
@@ -296,9 +299,18 @@ function renderRoleEditor() {
   document.getElementById('deleteRoleButton').hidden = !role || !!role.builtin;
 }
 
+// Operations are listed under their group, in the order the server gives.
 function renderRoleActionChoices(selected) {
   if (!selected) selected = new Set([...document.querySelectorAll('#roleActionChoices input:checked')].map(input => input.value));
-  document.getElementById('roleActionChoices').innerHTML = roleActionCatalog.map(item => `<label><input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? 'checked' : ''}>${esc(item.label)}</label>`).join('');
+  const groups = [];
+  for (const item of roleActionCatalog) {
+    const title = item.group || '其他';
+    let group = groups.find(g => g.title === title);
+    if (!group) groups.push(group = { title, items: [] });
+    group.items.push(item);
+  }
+  document.getElementById('roleActionChoices').innerHTML = groups.map(group => `<div class="role-action-group"><div class="role-group-title">${esc(group.title)}</div><div class="role-grid">${
+    group.items.map(item => `<label><input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? 'checked' : ''}>${esc(item.label)}</label>`).join('')}</div></div>`).join('');
 }
 
 async function saveRoleEditor() {

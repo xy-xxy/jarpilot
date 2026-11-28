@@ -124,6 +124,7 @@ func (p *Program) setup() error {
 func (p *Program) serve() {
 	if h, ok := p.httpSrv.Handler.(*handlerWithConsoles); ok {
 		defer h.consoles.api.dbProxy.Close()
+		defer h.consoles.api.mcp.flush()
 		stopBackground := make(chan struct{})
 		defer close(stopBackground)
 		h.consoles.api.startBackground(stopBackground)

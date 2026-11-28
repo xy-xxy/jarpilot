@@ -23,7 +23,7 @@ const svc = { name: 'app', state: 'running', jar: '/opt/app/app.jar', auto_start
 window.fetch = async (url, opt = {}) => {
   const method = opt.method || 'GET', body = opt.body && typeof opt.body === 'string' ? JSON.parse(opt.body) : null;
   if (method !== 'GET') monTest.posts.push({ url, method, body });
-  if (url === '/api/me') return reply({ role: monTest.role, role_id: monTest.role, username: 'admin', menus: 'dashboard,machines,monitoring,services,files', actions: 'service.control,service.backup' });
+  if (url === '/api/me') return reply({ role: monTest.role, role_id: monTest.role, username: 'admin', menus: 'dashboard,machines,monitoring,services,files,releases', actions: 'service.control,service.backup,monitoring.ack,release.rollback' });
   if (url === '/api/nodes') return reply([
     { id: 'n1', name: 'App-1', online: true, os: 'linux', arch: 'amd64', version: '0.63.0', services: [svc] },
     { id: 'n2', name: 'App-2', online: true, os: 'linux', arch: 'amd64', version: '0.62.0', services: [svc] }]);
@@ -105,6 +105,19 @@ const run = `<script>(async () => {
   assert(!el('serverBackupSlot').textContent.includes('下载备份'), 'manager sees controller backup');
   myRole = 'viewer'; myRoleActions = new Set(); builtFor = null; renderMain(); await sleep(10);
   assert(!canAckEvents() && !canRollbackReleases(), 'viewer may ack or roll back');
+  // Acknowledging and rolling back are their own permissions, not 启停服务 and 管理备份.
+  myRole = 'operator'; myRoleActions = new Set(['service.control', 'service.backup']); myRoleMenus = new Set(['dashboard', 'machines', 'monitoring', 'services', 'files', 'releases']);
+  assert(!canAckEvents() && !canRollbackReleases(), 'service control or backup still allows ack or rollback');
+  myRoleActions = new Set(['monitoring.ack', 'release.rollback']);
+  assert(canAckEvents() && canRollbackReleases(), 'the new permissions do not allow ack or rollback');
+  myRoleMenus.delete('releases');
+  assert(!canRollbackReleases(), 'rollback offered without the release records menu');
+  myRole = 'admin'; myRoleActions = null; myRoleMenus = null; builtFor = null; selId = null; renderMain(); await sleep(10);
+  myRoleMenus = new Set(['dashboard', 'machines', 'monitoring', 'services', 'files']); applyRoleControlVisibility(); await sleep(0);
+  const card = [...document.querySelectorAll('.home-section-card')].find(c => c.textContent.includes('发布记录'));
+  assert(card && card.dataset.roleHidden === '1' && el('updReleaseBtn').dataset.roleHidden === '1', 'release records shown without their menu');
+  myRoleMenus.add('releases'); applyRoleControlVisibility(); await sleep(0);
+  assert(!card.dataset.roleHidden && !el('updReleaseBtn').dataset.roleHidden, 'release records hidden with their menu');
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer);
   document.documentElement.dataset.monitoringTest = 'PASS';
 })().catch(error => { document.documentElement.dataset.monitoringTest = 'FAIL'; const pre = document.createElement('pre'); pre.id = 'monitoring-error'; pre.textContent = error.stack; document.body.appendChild(pre); });</script>`;
@@ -125,6 +138,6 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-monitoring-ui-'));
       const failure = [...result.stdout.matchAll(/<pre id="monitoring-error">([\s\S]*?)<\/pre>/g)];
       throw new Error(failure.length ? failure[failure.length - 1][1] : result.stderr || 'UI test did not finish');
     }
-    console.log('PASS: alert badge/list/ack, history charts with gaps/hover/table/range, compare spec+file diff, release rollback, every drawer closes, admin-only backup');
+    console.log('PASS: alert badge/list/ack, history charts with gaps/hover/table/range, compare spec+file diff, release rollback, ack and rollback and the release records menu are their own permissions, every drawer closes, admin-only backup');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

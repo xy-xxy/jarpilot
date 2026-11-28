@@ -211,6 +211,18 @@ func (a *apiServer) handleReleases(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, fmt.Errorf("未知路径或方法"))
 		return
 	}
+	// Rolling back needs the records too: a role without them cannot see what
+	// it would undo.
+	if a.accounts != nil {
+		roleID := p.RoleID
+		if roleID == "" {
+			roleID = p.Role
+		}
+		if !a.accounts.menuAllowed(roleID, "releases") {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号没有“发布记录”菜单权限，不能整批回退"))
+			return
+		}
+	}
 	record, ok := a.releases.get(parts[0])
 	if !ok {
 		writeErr(w, http.StatusNotFound, errReleaseNotFound)

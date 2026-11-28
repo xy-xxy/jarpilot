@@ -11,7 +11,7 @@ function fmtDateTime(value) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { hour12: false });
 }
 
-function canAckEvents() { return svUpgradeRoleReady && myRole !== 'viewer' && roleActionAllowed('service.control'); }
+function canAckEvents() { return svUpgradeRoleReady && myRole !== 'viewer' && roleActionAllowed('monitoring.ack'); }
 
 async function loadEvents() {
   if (!svUpgradeRoleReady || !roleMenuAllowed('monitoring')) return;
@@ -40,7 +40,7 @@ function eventsCardHtml() {
   return `<div class="card home-section-card" id="eventsCard" data-role-menu="monitoring">
     <h2>告警事件 <span id="eventsCount" class="card-count"></span>
       <button data-icon="↻" type="button" onclick="loadEvents()">刷新</button>
-      <button data-icon="✓" type="button" id="eventsAckAll" data-role-action="service.control" onclick="ackEvents([], true)">全部确认</button>
+      <button data-icon="✓" type="button" id="eventsAckAll" data-role-action="monitoring.ack" onclick="ackEvents([], true)">全部确认</button>
       <label class="card-option"><input type="checkbox" ${eventsShowAcked ? 'checked' : ''} onchange="eventsShowAcked=this.checked;renderEvents()"> 显示已确认与恢复记录</label>
     </h2>
     <div id="homeProblems" class="home-problems" hidden></div>
@@ -66,7 +66,7 @@ function renderEvents() {
       <span class="event-time">${esc(fmtDateTime(e.time))}</span>
       <span class="event-message">${e.node_name ? `<b>${esc(e.node_name)}</b> ` : ''}${esc(e.message)}</span>
       <span class="event-actions">${e.acked_at ? `<span class="d-note">${esc(e.acked_by || '')} 已确认</span>`
-        : e.level !== 'info' && canAckEvents() ? `<button type="button" data-role-action="service.control" onclick="ackEvents([${jsArg(e.id)}], false)">确认</button>` : ''}
+        : e.level !== 'info' && canAckEvents() ? `<button type="button" data-role-action="monitoring.ack" onclick="ackEvents([${jsArg(e.id)}], false)">确认</button>` : ''}
         ${e.node && nodes.some(n => n.id === e.node) ? `<button type="button" onclick="selNode(${jsArg(e.node)})">查看机器</button>` : ''}</span>
     </div>`).join('')}</div>`;
 }
@@ -228,7 +228,7 @@ let releaseService = '';
 let releaseItems = [];
 let releaseBusy = false;
 
-function canRollbackReleases() { return svUpgradeRoleReady && myRole !== 'viewer' && roleActionAllowed('service.backup'); }
+function canRollbackReleases() { return svUpgradeRoleReady && myRole !== 'viewer' && roleMenuAllowed('releases') && roleActionAllowed('release.rollback'); }
 
 async function openReleases(service = '') {
   releaseService = service || '';
@@ -261,7 +261,7 @@ function renderReleases() {
     const targets = r.targets || [], ok = targets.filter(t => t.ok).length;
     const detail = targets.map(t => `${t.node_name || t.node}：${t.ok ? '成功' : t.skipped ? '跳过' : '失败'}${t.error ? '（' + t.error + '）' : ''}`).join('\n');
     const rollback = r.rollback ? `<span title="${esc((r.rollback.results || []).map(t => `${t.node_name || t.node}：${t.ok ? '已回退' : t.skipped ? '跳过' : '失败'}${t.error ? '（' + t.error + '）' : ''}`).join('\n'))}">${esc(fmtDateTime(r.rollback.time))} 由 ${esc(r.rollback.user || '')} 回退</span>`
-      : releaseRollbackable(r) && canRollbackReleases() ? `<button type="button" class="danger" data-role-action="service.backup" ${releaseBusy ? 'disabled' : ''} onclick="rollbackRelease(${jsArg(r.id)})">整批回退</button>` : '<span class="d-note">-</span>';
+      : releaseRollbackable(r) && canRollbackReleases() ? `<button type="button" class="danger" data-role-action="release.rollback" ${releaseBusy ? 'disabled' : ''} onclick="rollbackRelease(${jsArg(r.id)})">整批回退</button>` : '<span class="d-note">-</span>';
     return `<tr><td>${esc(fmtDateTime(r.time))}</td><td>${esc(r.service)}</td><td title="SHA256 ${esc(r.sha256)}">${esc(r.file || '-')}<br><span class="d-note">${esc(fmtSize(r.size))}${r.note ? ' · ' + esc(r.note) : ''}</span></td>
       <td>${esc(r.user || '-')}</td><td title="${esc(detail)}"><span class="tag ${ok === targets.length ? 'ok' : ok ? 'backoff' : 'failed'}">${ok}/${targets.length} 台成功</span></td><td>${rollback}</td></tr>`;
   }).join('')}</tbody></table></div>`;
