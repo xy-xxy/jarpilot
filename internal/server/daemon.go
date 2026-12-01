@@ -45,10 +45,22 @@ func NewProgram(dataDir string) *Program {
 
 func (p *Program) Start(s service.Service) error {
 	if err := p.setup(); err != nil {
+		p.recordStartFailure(err)
 		return err
 	}
 	go p.serve()
 	return nil
+}
+
+// recordStartFailure writes why the Server did not start to server.log: run
+// as a system service, the error printed on exit is seen by no one.
+func (p *Program) recordStartFailure(err error) {
+	f, openErr := os.OpenFile(p.paths.ServerLog(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if openErr != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s 控制端启动失败: %v\n", time.Now().Format("2006/01/02 15:04:05"), err)
 }
 
 func (p *Program) setup() error {
@@ -98,6 +110,11 @@ func (p *Program) setup() error {
 		}
 	}
 
+	for _, origin := range cfg.AllowedOrigins {
+		if !usableOrigin(origin) {
+			log.Printf("server.yaml 的 allowed_origins 中 %q 无法使用：应写成浏览器地址栏里的“协议://主机:端口”，例如 http://10.0.0.5:9040，不带路径", origin)
+		}
+	}
 	p.cfg = cfg
 	p.accounts = accounts
 	p.hub = NewHub(cfg.Token, p.paths.NodesFile(), cfg.AllowedOrigins)

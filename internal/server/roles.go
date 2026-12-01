@@ -410,23 +410,32 @@ func (s *accountStore) effectiveRole(roleID, base, method, path string) string {
 	}
 	if safeMethod(method) {
 		menu := roleMenuForRoute(path)
-		if menu == "" || !s.menuAllowed(roleID, menu) {
-			return base
-		}
-		needed := map[string][]string{
-			"accounts":   {"accounts.manage"},
-			"operations": {"operations.cancel"},
-			"database":   {"database.manage", "database.query", "database.proxy"},
-			"proxy":      {"proxy.manage"},
-			"jdk":        {"jdk.manage"},
-			"files":      {"service.file", "service.backup"},
-		}
-		for _, required := range needed[menu] {
-			for _, granted := range role.Actions {
-				if granted == required {
-					return "manager"
+		if menu != "" && s.menuAllowed(roleID, menu) {
+			needed := map[string][]string{
+				"accounts":   {"accounts.manage"},
+				"operations": {"operations.cancel"},
+				"database":   {"database.manage", "database.query", "database.proxy"},
+				"proxy":      {"proxy.manage"},
+				"jdk":        {"jdk.manage"},
+				"files":      {"service.file", "service.backup"},
+			}
+			for _, required := range needed[menu] {
+				for _, granted := range role.Actions {
+					if granted == required {
+						return "manager"
+					}
 				}
 			}
+		}
+		// Reading a feature follows the right to change it: a role given an
+		// operation beyond its base reads that feature (the disks, the machine
+		// environment, the files to download…) as it may change it, instead of
+		// being turned away when the page first loads what it shows.
+		if menu != "" && !s.menuAllowed(roleID, menu) {
+			return base
+		}
+		if id := roleActionForRoute(method, path); id != "" && !lookupRouteAdminOnly(path) && grantedBeyondBase(role, id) {
+			return "manager"
 		}
 		return base
 	}
@@ -437,20 +446,33 @@ func (s *accountStore) effectiveRole(roleID, base, method, path string) string {
 	if id == "" || !roleMayMutate("manager", method, path) {
 		return base
 	}
-	// Existing roles keep their old route boundaries until an operation outside
-	// their default preset is explicitly selected by the administrator.
-	defaults := defaultRoles()[role.Base]
-	for _, item := range defaults.Actions {
+	if grantedBeyondBase(role, id) {
+		return "manager"
+	}
+	return base
+}
+
+// grantedBeyondBase reports a route's operation that the role holds although
+// its base role's preset does not. Existing roles keep their old route
+// boundaries until an operation outside their default preset is explicitly
+// selected by the administrator.
+func grantedBeyondBase(role roleDefinition, id string) bool {
+	for _, item := range defaultRoles()[role.Base].Actions {
 		if routeActionIncludes(id, item) {
-			return base
+			return false
 		}
 	}
 	for _, item := range role.Actions {
 		if routeActionIncludes(id, item) {
-			return "manager"
+			return true
 		}
 	}
-	return base
+	return false
+}
+
+func lookupRouteAdminOnly(path string) bool {
+	rule, _, _ := lookupRoute(path)
+	return rule.adminOnly
 }
 
 func (s *accountStore) menuAllowed(roleID, menu string) bool {

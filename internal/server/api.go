@@ -635,6 +635,14 @@ func (a *apiServer) handleNginxUpload(w http.ResponseWriter, r *http.Request, no
 		return
 	}
 	payload := proto.PutFilePayload{FileID: id, SHA256: sha, Size: size, Path: path, Dest: fields["dest"], Extract: extract}
+	if payload.Dest == "install" {
+		// Installing nginx or Crest: path is the install directory on the machine.
+		payload.Path, payload.ProxyType, payload.Overwrite = strings.TrimSpace(fields["path"]), fields["proxy_type"], fields["overwrite"] == "1"
+		if payload.Path == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("请填写安装目录"))
+			return
+		}
+	}
 	data, err := a.callFile(nodeID, proto.ActionNginxPutFile, "", payload, proto.FileTransferTimeout(size)+10*time.Minute)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
@@ -1062,7 +1070,7 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if !safeMethod(r.Method) && !requestOriginAllowed(r, a.cfg.AllowedOrigins) {
-			writeErr(w, http.StatusForbidden, fmt.Errorf("拒绝跨站请求"))
+			writeErr(w, http.StatusForbidden, crossSiteError(r))
 			logRefused(http.StatusForbidden)
 			return
 		}
@@ -1127,7 +1135,7 @@ func (a *apiServer) getAuthLimiter() *authLimiter {
 }
 
 func (a *apiServer) handleAudit(w http.ResponseWriter, r *http.Request) {
-	if !canManage(a.roleOf(r)) {
+	if !a.mayReadOperations(r) {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可查看操作记录"))
 		return
 	}

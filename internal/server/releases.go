@@ -45,6 +45,9 @@ type releaseRecord struct {
 	Note     string           `json:"note,omitempty"`
 	Targets  []releaseTarget  `json:"targets"`
 	Rollback *releaseRollback `json:"rollback,omitempty"`
+	// Partial marks a record shown without the machines the account cannot
+	// see; it cannot be rolled back as a whole by that account.
+	Partial bool `json:"partial,omitempty"`
 }
 
 type releaseStore struct {
@@ -176,6 +179,7 @@ func (a *apiServer) visibleRelease(p principal, record releaseRecord) *releaseRe
 	if len(targets) == 0 {
 		return nil
 	}
+	record.Partial = len(targets) < len(record.Targets)
 	record.Targets = targets
 	return &record
 }

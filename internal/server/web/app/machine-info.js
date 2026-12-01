@@ -48,7 +48,7 @@ function siMs() {
 function applySiTimer() {
   if (siTimer) { clearInterval(siTimer); siTimer = null; }
   const ms = siMs();
-  if (ms > 0) siTimer = setInterval(pollSysInfo, ms);
+  if (ms > 0) siTimer = setInterval(() => { if (!selectingIn(document.getElementById('siData'))) pollSysInfo(true); }, ms);
 }
 
 function siChanged() {
@@ -69,6 +69,14 @@ function initSiBar() {
 
 // 阈值语义色：≥90% 红、≥75% 琥珀、其余主题蓝；数字常显，颜色只是辅助通道
 function meterColor(p) { return p >= 90 ? 'var(--bad)' : p >= 75 ? 'var(--warn)' : 'var(--accent)'; }
+
+// Until the first reading arrives, the tiles are drawn empty at their full
+// size, so the page below does not jump down when they fill in.
+const serverInfoTiles = ['CPU', '内存', '物理磁盘', '磁盘 I/O', '网络', '机器连接', '系统信息'];
+const machineInfoTiles = ['CPU', '内存', '物理磁盘', '磁盘 I/O', '网络', '受管服务', '系统信息'];
+function infoTilesSkeleton(labels, text) {
+  return `<span class="sr-only">${esc(text)}</span>` + labels.map(label => `<div class="sit sit-skeleton" aria-hidden="true"><div class="sit-l">${esc(label)}</div><div class="sit-v"><span class="skel skel-lg"></span><span class="skel"></span><span class="skel skel-short"></span></div></div>`).join('');
+}
 
 function siTile(label, valueHtml, pct, extraClass = '') {
   const meter = pct == null ? '' :
@@ -268,18 +276,20 @@ document.addEventListener('click', event => {
   if (event.target.closest('#siData .sit-disk') && !event.target.closest('.sit-link')) openDisks();
 });
 
-async function pollSysInfo() {
+async function pollSysInfo(periodic = false) {
   const box = document.getElementById('siData');
   if (!box || !selId || !roleMenuAllowed('monitoring') || siBusyNode === selId) return;
   const n = nodes.find(x => x.id === selId);
   if (!n) return;
-  if (!n.online) { box.innerHTML = '<span class="lbl">节点离线，无法采集机器信息</span>'; return; }
+  if (!n.online) { box.removeAttribute('aria-busy'); box.innerHTML = '<span class="lbl">节点离线，无法采集机器信息</span>'; return; }
   const nodeId = selId, ticket = ++siRequest;
   siBusyNode = nodeId;
   try {
     const d = await api('GET', `/api/nodes/${encodeURIComponent(nodeId)}/sysinfo`);
     if (ticket !== siRequest || selId !== nodeId || box !== document.getElementById('siData')) return;
     rememberMachineMetrics(nodeId, d);
+    if (periodic && selectingIn(box)) return; // selected while the reading was on its way
+    box.removeAttribute('aria-busy');
     box.innerHTML =
       cpuTile(d) +
       siTile('内存', memoryMiniView(d), null) +
@@ -287,8 +297,10 @@ async function pollSysInfo() {
       machineIOTiles(d, nodeId) + serviceMetricTile(n) +
       siTile('系统信息', systemInfoTile(d), null);
   } catch (e) {
-    if (ticket === siRequest && selId === nodeId && box === document.getElementById('siData'))
+    if (ticket === siRequest && selId === nodeId && box === document.getElementById('siData')) {
+      box.removeAttribute('aria-busy');
       box.innerHTML = '<span class="lbl">机器信息采集失败: ' + esc(e.message) + '</span>';
+    }
   } finally {
     if (ticket === siRequest) {
       siBusyNode = '';

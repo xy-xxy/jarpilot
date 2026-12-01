@@ -40,9 +40,9 @@ function homeHtml() {
   return `<div class="card home-server-card" data-role-menu="dashboard">
       <h2>控制端信息 ${myAllNodes ? `<button data-icon="≡" onclick="openLogs('@server')">控制端日志</button>` : ''} <span id="serverUpgradeButtonSlot" hidden style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:middle"><label id="serverUpgradeBtn" class="server-upgrade-picker" data-icon="⇧" aria-disabled="true"><span id="serverUpgradeBtnText">升级控制端</span><input type="file" id="serverUpFile" disabled onchange="const file=this.files[0];this.value='';uploadServerUpgrade(file)"></label><span id="serverUpgradeReason" style="font-size:12px;font-weight:400;color:var(--muted);line-height:1.4"></span></span><span class="home-server-tools"><span class="machine-sample-controls"><span class="lbl">采集频率</span><select id="svSel" aria-label="采集频率" onchange="svChanged()"><option value="1000">1秒</option><option value="3000">3秒</option><option value="5000">5秒</option><option value="10000">10秒</option><option value="0">暂停</option></select></span><span id="serverBackupSlot" class="server-backup-actions"></span></span></h2>
       <div class="sibar">
-        <span id="svData" style="display:flex;flex-wrap:wrap;gap:6px 18px">采集中…</span>
+        <span id="svData" style="display:flex;flex-wrap:wrap;gap:6px 18px" aria-busy="true">${infoTilesSkeleton(serverInfoTiles, '控制端信息采集中…')}</span>
       </div>
-      <div id="svMeta"></div>
+      <div id="svMeta"><div class="sv-meta-skeleton" aria-hidden="true"><span class="skel"></span></div></div>
       <div id="svUpgradeWrap"></div>
     </div>
     <div id="homeEmpty" class="card home-section-card" hidden><div class="empty">${canAddMachine() ? '还没有机器接入。在目标机器安装 Agent 后会出现在左侧；Agent 连不到控制端时，用下方“主动连接节点”。' : '没有可查看的机器，请联系管理员授权。'}</div></div>
@@ -51,7 +51,7 @@ function homeHtml() {
     <div id="dialWrap" data-role-menu="machines"></div>
     <div id="childrenWrap" data-role-menu="machines"></div>
     <div id="mcpWrap"></div>
-    ${canManage() ? `<div class="card home-operation-card" data-role-menu="operations"><h2>操作任务 <span id="operationCount" class="card-count">读取中…</span> <button data-icon="↻" type="button" onclick="loadOperations(true)">刷新</button></h2><div id="operationWrap" class="d-note">正在读取任务…</div></div>
+    ${canReadOperations() ? `<div class="card home-operation-card" data-role-menu="operations"><h2>操作任务 <span id="operationCount" class="card-count">读取中…</span> <button data-icon="↻" type="button" onclick="loadOperations(true)">刷新</button></h2><div id="operationWrap" class="d-note">正在读取任务…</div></div>
     <div class="card home-section-card" data-role-menu="operations">
       <h2 style="cursor:pointer" onclick="auditOpen=!auditOpen;renderAudit()">操作记录 <span id="auditArrow">▸</span></h2>
       <div id="auditWrap"></div>

@@ -2,7 +2,7 @@
 let diskState = null;
 const diskActionNames = { mount: '挂载', format: '格式化并挂载', persist: '设为开机自动挂载' };
 
-function canManageDisks(node) { return canManage() && roleActionAllowed('machine.terminal') && !!node && node.online && !!node.disk_mount; }
+function canManageDisks(node) { return assignedRoleAction('machine.terminal', canManage()) && !!node && node.online && !!node.disk_mount; }
 
 function openDisks() {
   const node = nodes.find(n => n.id === selId);

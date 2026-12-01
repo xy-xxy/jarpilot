@@ -160,6 +160,24 @@ function canManageFilesAndBackups() { return assignedRoleAction('service.file', 
 function canRebootMachine() { return assignedRoleAction('machine.reboot', canManage()); }
 function canManageAccounts() { return roleMenuAllowed('accounts') && assignedRoleAction('accounts.manage', canManage()); }
 function nodeGroupsAdmin() { return assignedRoleAction('machine.group', canManage()) && (myRole === 'admin' || myAllNodes); }
+// The task list and the operation record follow the "操作任务与审计" menu,
+// as the server decides; cancelling needs its own operation. (Helpers the home
+// page uses live here: /api/me may answer before later scripts load.)
+function canReadOperations() { return svUpgradeRoleReady && roleMenuAllowed('operations'); }
+// Child servers are listed to the administrator and managers who see every
+// machine, as the server decides.
+function canSeeChildren() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' && myAllNodes); }
+// The controller that owns a machine: "" here, or the child path before its
+// last "~". Cross-machine work stays within one controller.
+function nodeOwner(id) { const text = String(id || ''), at = text.lastIndexOf('~'); return at < 0 ? '' : text.slice(0, at); }
+// Deploying a JAR to other machines at once is done by this controller for its
+// own machines only.
+function jarSyncTarget(node, sourceId) { return node.id !== sourceId && node.online && !nodeOwner(sourceId) && !nodeOwner(node.id); }
+// Deleting a service: the developer role edits services but may not delete them.
+function canRemoveService() { return assignedRoleAction('service.edit', canOperate()) && myRole !== 'developer'; }
+// Downloading a service's file, as the server allows it: the 文件与备份 menu
+// together with uploading files or managing backups.
+function canDownloadServiceFiles() { return roleMenuAllowed('files') && canManageFilesAndBackups(); }
 function canOperate() { return svUpgradeRoleReady && (myRole === 'admin' || myRole === 'manager' || myRole === 'operator' || assignedAnyRoleAction(['machine.add','machine.remove',...serviceAddActionIDs,'service.edit','service.control','service.jar','service.file','service.backup'])); }
 
 async function refreshNodeGroups(force = false) {
@@ -206,7 +224,7 @@ function updateNodeGroupOptions(initial) {
 
 function renderNodeGroupControls() {
   const admin = nodeGroupsAdmin();
-  document.getElementById('sidebarTools').hidden = !canAddMachine();
+  document.getElementById('sidebarTools').hidden = !canAddMachine() && !admin;
   document.getElementById('addNodeBtn').hidden = !canAddMachine();
   document.getElementById('newNodeGroupBtn').hidden = !admin;
   document.getElementById('newNodeGroupBtn').disabled = nodeGroupWriteBusy;
@@ -511,7 +529,23 @@ document.getElementById('nodeList').addEventListener('click', event => {
   else if (action.dataset.nodeAction === 'remove') { const node = nodes.find(item => item.id === action.dataset.nodeId); if (node) removeNode(node.id, node.name); }
 }, true);
 
-async function refresh(forceNodeOrder = false) {
+// While text is selected in a region, the periodic refreshes leave that
+// region alone, so that what is being copied is not replaced under the
+// selection; the next tick after it is cleared catches up. Refreshes after an
+// action the user took still run.
+function selectingIn(...elements) {
+  const selection = window.getSelection && window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.rangeCount || !String(selection).trim()) return false;
+  return elements.some(element => {
+    if (!element || !element.isConnected) return false;
+    for (let i = 0; i < selection.rangeCount; i++) {
+      try { if (selection.getRangeAt(i).intersectsNode(element)) return true; } catch (e) { /* detached */ }
+    }
+    return false;
+  });
+}
+
+async function refresh(forceNodeOrder = false, periodic = false) {
   if (nodeOrderSyncing && !forceNodeOrder) return false;
   const ticket = ++nodesReadTicket, epoch = nodesReadEpoch;
   refreshNodeGroups();
@@ -526,7 +560,10 @@ async function refresh(forceNodeOrder = false) {
     nodeOrderNeedsRefresh = false;
     const online = nodes.filter(n => n.online).length;
     document.getElementById('summary').textContent = `节点 ${nodes.length} 台，在线 ${online} 台`;
-    renderNodes();
+    const keepList = periodic && selectingIn(document.getElementById('nodeList'));
+    const keepMain = periodic && selectingIn(document.getElementById('main'));
+    if (!keepList) renderNodes();
+    if (keepMain) return true;
     renderMain();
     if (selId && nodes.some(n => n.id === selId && n.online && n.reboot_control)) loadMachineRebootStatus(selId);
     // 选中节点时顺带刷新反代运行状态（PID/端口）
@@ -560,9 +597,9 @@ function renderNodes() {
     const badList = svcs.filter(s => s.state === 'failed' || s.healthy === false).map(s => s.name);
     const warn = n.online && badList.length
       ? `<span title="异常服务: ${esc(badList.join('、'))}" style="color:var(--bad);margin-left:2px">⚠</span>` : '';
-    const rm = n.online || !canOperate() || (n.child && !n.child.server_online) ? '' :
+    const rm = n.online || !assignedRoleAction('machine.remove', canOperate()) || (n.child && !n.child.server_online) ? '' :
       `<span class="rmnode" title="从列表移除该离线节点" data-node-action="remove" data-node-id="${esc(n.id)}">✕</span>`;
-    const ed = canOperate() ? `<span class="ednode" title="设置中文名/备注" data-node-action="label" data-node-id="${esc(n.id)}">✎</span>` : '';
+    const ed = assignedRoleAction('machine.add', canOperate()) ? `<span class="ednode" title="设置中文名/备注" data-node-action="label" data-node-id="${esc(n.id)}">✎</span>` : '';
     const move = admin && !n.child ? `<button class="node-move-btn" type="button" data-node-action="move" data-node-id="${esc(n.id)}" ${nodeGroupWriteBusy ? 'disabled' : ''}>分组</button>` : '';
     const orderReason = nodeOrderUnavailable(groupId) || (nodeOrderMembers(groupId).length < 2 ? '当前分组至少需要两台机器才能调整顺序。' : '');
     const drag = admin && !n.child ? `<button class="node-drag-handle" type="button" data-node-action="order-handle" data-node-id="${esc(n.id)}" data-group-id="${esc(groupId)}" draggable="${!orderReason}" ${orderReason ? 'disabled' : ''} title="${esc(orderReason || '拖动在本组内排序；Alt+↑/↓调整顺序')}" aria-label="${esc('调整机器 ' + n.name + ' 的顺序')}" ondragstart="startNodeDrag(event)" ondragend="finishNodeDrag()" onkeydown="nodeOrderKey(event)">↕</button>` : '';
@@ -732,7 +769,7 @@ function renderMain() {
     renderDial();
     renderChildServers();
     renderMCP();
-    if (canManage()) loadOperations();
+    if (canReadOperations()) loadOperations();
     return;
   }
   if (builtFor !== selId) {
@@ -756,7 +793,7 @@ function renderMain() {
         </div>
       </div>
       <div class="sibar">
-        <span id="siData" data-role-menu="monitoring" style="display:flex;flex-wrap:wrap;gap:6px 18px">机器信息采集中…</span>
+        <span id="siData" data-role-menu="monitoring" style="display:flex;flex-wrap:wrap;gap:6px 18px" aria-busy="true">${n.online ? infoTilesSkeleton(machineInfoTiles, '机器信息采集中…') : '<span class="lbl">节点离线，无法采集机器信息</span>'}</span>
       </div>
     </div>
     <div id="nodeTabs" class="page-tabs" role="tablist" aria-label="机器管理"></div>
@@ -808,7 +845,7 @@ function renderMain() {
     if (visibleNodeTab() === 'history') loadHistory();
     loadNgRow();
     loadJdks();
-    loadDBs();
+    if (roleMenuAllowed('database')) loadDBs();
   }
   const svcSort = serviceView(n.id);
   document.querySelector('.service-list-island')?.classList.toggle('reordering', !!svcSort.reorderMode);
@@ -845,14 +882,14 @@ function renderMain() {
     <button class="node-head-action node-head-log" data-icon="≡" ${n.online ? '' : 'disabled'} onclick="openLogs('@agent')">Agent 日志</button>
     <details id="nodeActionsMenu" class="node-more" data-node="${esc(n.id)}" ${nodeActionsOpen ? 'open' : ''}><summary class="node-head-action node-head-machine" data-icon="⚙">机器操作</summary><div class="node-more-menu">
       ${canMachineFiles() ? `<button data-role-action="machine.files" ${n.online && n.machine_files ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openMachineFiles()">机器文件</button>` : ''}
-      ${canManage() ? `<button id="terminalBtn" ${n.online && n.terminal_exec ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openTerminal()">终端</button>` : ''}
-      ${canManage() && n.os === 'linux' ? `<button data-role-action="machine.terminal" ${n.online && n.disk_mount ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openDisks()">磁盘与挂载</button>` : ''}
+      ${assignedRoleAction('machine.terminal', canManage()) ? `<button id="terminalBtn" ${n.online && n.terminal_exec ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openTerminal()">终端</button>` : ''}
+      ${assignedRoleAction('machine.terminal', canManage()) && n.os === 'linux' ? `<button data-role-action="machine.terminal" ${n.online && n.disk_mount ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openDisks()">磁盘与挂载</button>` : ''}
       ${canMachineWeb() ? `<button data-role-action="machine.web" onclick="closeNodeActionsMenu();openMachineWebDrawer()">网页代理</button>` : ''}
-      ${canOperate() ? `<button id="machineEnvBtn" ${n.online && n.machine_env ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openMachineEnv()">机器环境变量</button>` : ''}
+      ${assignedRoleAction('machine.env', canOperate()) ? `<button id="machineEnvBtn" ${n.online && n.machine_env ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openMachineEnv()">机器环境变量</button>` : ''}
       <button id="nodeExportConfig" class="node-config-action" type="button" onclick="closeNodeActionsMenu();exportNode()" title="下载该机器全部服务定义（JSON）">导出配置</button>
       ${canOperate() ? '<button id="nodeImportConfig" class="node-config-action" data-role-action="service.edit" type="button" onclick="closeNodeActionsMenu();pickImport()" title="上传导出的 JSON，在本机批量恢复服务定义（同名覆盖）">导入配置</button>' : ''}
-      ${canRebootMachine() ? `<button id="systemTimeBtn" ${n.online && n.system_time ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openSystemTime()">同步时间/时区</button>
-        <button id="machineRebootBtn" class="danger" onclick="closeNodeActionsMenu();rebootMachine()">重启机器</button>
+      ${assignedRoleAction('machine.time', canManage()) ? `<button id="systemTimeBtn" ${n.online && n.system_time ? '' : 'disabled title="请先升级并连接目标 Agent"'} onclick="closeNodeActionsMenu();openSystemTime()">同步时间/时区</button>` : ''}
+      ${canRebootMachine() ? `<button id="machineRebootBtn" class="danger" onclick="closeNodeActionsMenu();rebootMachine()">重启机器</button>
         <button id="machineRebootCancelBtn" onclick="closeNodeActionsMenu();cancelMachineReboot()" hidden>取消重启</button>` : ''}
     </div></details>
     <button class="node-head-action node-head-jdk" data-icon="▣" ${n.online ? '' : 'disabled'} onclick="openJdk()">JDK 管理</button>
@@ -1863,7 +1900,7 @@ function toggleTomcat(open) {
       <div class="chk"><input type="checkbox" id="tc_auto" checked><label for="tc_auto">Agent 启动时自动拉起</label></div>
     </div></section>
     <div class="d-note">以 catalina ${win ? 'run（catalina.bat）' : 'run（catalina.sh）'} 前台方式托管。war 包在该服务“修改 → 前端”里上传到 webapps。</div>
-    <div class="form-actions"><button onclick="addTomcat(false)">只添加</button><button class="primary" onclick="addTomcat(true)">添加并启动</button></div>
+    <div class="form-actions"><button onclick="addTomcat(false)">只添加</button>${assignedRoleAction('service.control', canServiceOperate()) ? '<button class="primary" onclick="addTomcat(true)">添加并启动</button>' : ''}</div>
   </fieldset>`;
   document.getElementById('tomcatFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'tomcat']));
 }
@@ -2039,6 +2076,12 @@ async function addNacos(start) {
   if (!modeFields) return;
   const jars = modeFields.db_type ? nacosDbJars('nacos_') : [];
   if (!jars) return;
+  // Uploading drivers, the start that follows them and the password set-up are
+  // separate requests with their own operations: check before deploying.
+  const missing = jars.length && !assignedRoleAction('service.file', canServiceOperate()) ? '“上传与编辑文件”权限，不能随部署上传数据库驱动和插件 JAR'
+    : jars.length && effectiveStart && !assignedRoleAction('service.control', canServiceOperate()) ? '“启动、停止、重启服务”权限；带数据库驱动部署后需要单独启动，请选“只部署”'
+    : adminPassword && effectiveStart && !assignedRoleAction('service.edit', canServiceOperate()) ? '“修改与删除服务”权限，不能初始化管理员密码；请留空初始管理员密码' : '';
+  if (missing) { toast('当前账号没有' + missing + '。', true); return; }
   const fd = new FormData();
   fd.append('name', name); fd.append('major', v('nacos_major'));
   for (const [field, value] of Object.entries(modeFields)) fd.append(field, value);
@@ -2465,10 +2508,11 @@ function addForm() {
     <div><label for="f_label">中文名称 / 备注</label><input id="f_label" placeholder="订单服务"></div>
   </div></section>
   <section class="form-sec"><h3>程序</h3><div class="form-grid">
-    <div><label>JAR 文件（上传）</label>${fileBox('f_file', '.jar', false, '未选择')}<div class="f-hint">JAR 已在目标机器上时不用上传，直接填右侧路径</div></div>
+    ${assignedRoleAction('service.jar', canServiceOperate()) ? `<div><label>JAR 文件（上传）</label>${fileBox('f_file', '.jar', false, '未选择')}<div class="f-hint">JAR 已在目标机器上时不用上传，直接填右侧路径</div></div>`
+      : '<div><label>JAR 文件</label><div class="f-hint">当前账号没有“更新与回滚 JAR”权限，不能上传 JAR；请填写目标机器上已有 JAR 的路径。</div></div>'}
     <div><label for="f_jar">目标机器上的 JAR 路径</label><input id="f_jar" placeholder="${win ? 'D:\\apps\\order-api\\order-api.jar' : '/opt/apps/order-api/order-api.jar'}"><div class="f-hint">上传时可留空，默认放到 Agent 的 apps/服务名 目录</div></div>
     <div class="f-wide"><label>JDK</label>${jdkSelectHtml('f_java')}</div>
-    <div><label>配置文件（上传，可多选）</label>${fileBox('f_cfgs', '', true, '未选择')}<div class="f-hint">放到 JAR 同目录</div></div>
+    ${assignedRoleAction('service.file', canServiceOperate()) ? `<div><label>配置文件（上传，可多选）</label>${fileBox('f_cfgs', '', true, '未选择')}<div class="f-hint">放到 JAR 同目录</div></div>` : ''}
     <div><label for="f_jvm">JVM 参数</label><input id="f_jvm" value="-Dfile.encoding=UTF-8 -Xms256m -Xmx512m" placeholder="-Dfile.encoding=UTF-8 -Xms256m -Xmx512m"></div>
     <div><label for="f_args">程序参数</label><input id="f_args" placeholder="--spring.profiles.active=prod"></div>
   </div></section>
@@ -2486,7 +2530,7 @@ function addForm() {
     <div><label for="f_deploy_timeout">发布验收超时（秒）</label><input type="number" id="f_deploy_timeout" value="0" min="0" max="600"><div class="f-hint">0 = 自动</div></div>
     <div><label for="f_hfails">健康检查连续失败几次后重启</label><input type="number" id="f_hfails" value="0" min="0"><div class="f-hint">0 = 不自动重启；约 15 秒检查一次</div></div>
   </div></details>
-  <div class="form-actions"><button onclick="addSvc(false)">只添加</button><button class="primary" onclick="addSvc(true)">添加并启动</button></div>`;
+  <div class="form-actions"><button onclick="addSvc(false)">只添加</button>${assignedRoleAction('service.control', canServiceOperate()) ? '<button class="primary" onclick="addSvc(true)">添加并启动</button>' : ''}</div>`;
 }
 
 function v(id) { return document.getElementById(id).value.trim(); }

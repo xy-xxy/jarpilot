@@ -535,7 +535,7 @@ function renderClientSystemTime() {
 }
 async function openSystemTime() {
   const node = nodes.find(item => item.id === selId);
-  if (!canRebootMachine() || !node || !node.online || !node.system_time) return;
+  if (!assignedRoleAction('machine.time', canManage()) || !node || !node.online || !node.system_time) return;
   systemTimeState = { node: node.id, delay: 0, busy: false };
   document.getElementById('systemTimeTitle').textContent = '同步系统时间与时区 · ' + (node.label || node.name);
   renderClientSystemTime();
@@ -580,7 +580,7 @@ async function submitSystemTime() {
 }
 async function openMachineEnv() {
   const node = nodes.find(item => item.id === selId);
-  if (!canOperate() || !node || !node.online || !node.machine_env) { toast('目标 Agent 尚不支持机器环境变量，请先升级并连接。', true); return; }
+  if (!assignedRoleAction('machine.env', canOperate()) || !node || !node.online || !node.machine_env) { toast('目标 Agent 尚不支持机器环境变量，请先升级并连接。', true); return; }
   machineEnvState = { node: node.id, revision: '', busy: false };
   document.getElementById('machineEnvTitle').textContent = '机器环境变量 · ' + (node.label || node.name);
   openDrawer('machineEnvDrawer');

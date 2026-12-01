@@ -426,7 +426,23 @@ func (c *Connector) NginxSet(p NginxConfig) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.NginxGet()
+	created, dirErr := ensureNginxRuntimeDirs(c.nginxCfg().Resolved())
+	out, err := c.NginxGet()
+	if err == nil {
+		addNginxDirsResult(out, created, dirErr)
+	}
+	return out, err
+}
+
+// addNginxDirsResult reports the runtime directories created, or why one
+// could not be, without failing what was asked.
+func addNginxDirsResult(out map[string]any, created []string, err error) {
+	if len(created) > 0 {
+		out["created_dirs"] = created
+	}
+	if err != nil {
+		out["dirs_error"] = "创建 nginx 运行目录失败: " + err.Error()
+	}
 }
 
 func (c *Connector) NginxFiles() (map[string]any, error) {
@@ -533,6 +549,9 @@ func (c *Connector) NginxRead(p proto.FilePathPayload) (map[string]any, error) {
 // NginxPutFile 从 server 拉取上传的文件写入配置目录或程序目录（相对路径，禁止越界）
 // Extract=true 时上传的是 zip：解压到目标目录
 func (c *Connector) NginxPutFile(p proto.PutFilePayload, downloaders ...fileDownloader) (map[string]any, error) {
+	if p.Dest == "install" {
+		return c.nginxInstall(p, downloaders...)
+	}
 	var base string
 	if p.Dest == "bin" {
 		ng := c.nginxCfg().Resolved()
@@ -548,15 +567,23 @@ func (c *Connector) NginxPutFile(p proto.PutFilePayload, downloaders ...fileDown
 		}
 		base = ng.ConfDir
 	}
+	// A program put in place may now be one that can tell where it writes.
+	withDirs := func(out map[string]any, err error) (map[string]any, error) {
+		if err == nil && p.Dest == "bin" {
+			created, dirErr := ensureNginxRuntimeDirs(c.nginxCfg().Resolved())
+			addNginxDirsResult(out, created, dirErr)
+		}
+		return out, err
+	}
 	if p.Extract && p.Path == "" {
-		return c.downloadAndExtract(p, base, p.Dest == "bin", downloaders...)
+		return withDirs(c.downloadAndExtract(p, base, p.Dest == "bin", downloaders...))
 	}
 	target, err := containedPath(base, p.Path)
 	if err != nil {
 		return nil, err
 	}
 	if p.Extract {
-		return c.downloadAndExtract(p, target, p.Dest == "bin", downloaders...)
+		return withDirs(c.downloadAndExtract(p, target, p.Dest == "bin", downloaders...))
 	}
 	tmp, err := containedPath(base, p.Path+".jptmp")
 	if err != nil {
@@ -595,7 +622,19 @@ func (c *Connector) NginxPutFile(p proto.PutFilePayload, downloaders ...fileDown
 			_ = os.Chmod(target, 0o755)
 		}
 	}
-	return map[string]any{"result": "ok", "path": target, "backed_up": backedUp}, nil
+	out := map[string]any{"result": "ok", "path": target, "backed_up": backedUp}
+	if p.Dest == "bin" && sameFilePath(target, c.nginxCfg().Resolved().Bin) {
+		return withDirs(out, nil)
+	}
+	return out, nil
+}
+
+func sameFilePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func (c *Connector) NginxWrite(p proto.WriteFilePayload) (map[string]any, error) {
@@ -632,9 +671,23 @@ func (c *Connector) NginxExec(p proto.NginxExecPayload) (map[string]any, error) 
 	if err := validateNginxBinary(ng.Bin); err != nil {
 		return nil, err
 	}
+	// Missing log and temp directories stop nginx before it reads its config.
+	var created []string
+	var dirErr error
+	if p.Op == "start" || p.Op == "test" || p.Op == "reload" {
+		created, dirErr = ensureNginxRuntimeDirs(ng)
+	}
+	note := nginxCreatedNote(created)
+	if dirErr != nil {
+		note = "创建 nginx 运行目录失败: " + dirErr.Error()
+	}
 	// start：后台拉起反代进程（不占用 agent 生命周期）
 	if p.Op == "start" {
-		return c.nginxStart(ng)
+		out, err := c.nginxStart(ng)
+		if err == nil && note != "" {
+			out["output"] = note + "\n" + out["output"].(string)
+		}
+		return out, err
 	}
 	var args []string
 	var workDir string
@@ -693,6 +746,9 @@ func (c *Connector) NginxExec(p proto.NginxExecPayload) (map[string]any, error) 
 			text = string(b)
 		}
 	}
+	if note != "" {
+		text = note + "\n" + text
+	}
 	res := map[string]any{
 		"ok":      runErr == nil,
 		"command": ng.Bin + " " + strings.Join(args, " "),
@@ -729,20 +785,30 @@ func (c *Connector) nginxStart(ng NginxConfig) (map[string]any, error) {
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
+	var output lockedBuffer
+	cmd.Stdout, cmd.Stderr = &output, &output
 	// 分离进程组，脱离 agent 生命周期
 	applySysProcAttr(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("启动失败: %w", err)
 	}
-	// crest -c 是常驻前台进程，交给它自己跑；nginx 无参会 fork 后自身退出，等一下回收
-	if ng.Type == "crest" {
-		go func() { _ = cmd.Wait() }()
-	} else {
-		_ = cmd.Wait()
+	command := ng.Bin + " " + strings.Join(args, " ")
+	started := "已在后台启动（未纳入 agent 崩溃拉起；如需完整托管请把反代注册为受管服务）"
+	// A program that stops at once failed to start, and says why; one still
+	// running after a moment (nginx on Windows, Crest) has started. nginx on
+	// Linux and macOS hands over to its master and its launcher exits.
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		text := output.text()
+		if err != nil {
+			return map[string]any{"ok": false, "command": command, "output": text, "error": err.Error()}, nil
+		}
+		if text != "" {
+			started = text + "\n" + started
+		}
+	case <-time.After(nginxStartSettle):
 	}
-	return map[string]any{
-		"ok":      true,
-		"command": ng.Bin + " " + strings.Join(args, " "),
-		"output":  "已在后台启动（未纳入 agent 崩溃拉起；如需完整托管请把反代注册为受管服务）",
-	}, nil
+	return map[string]any{"ok": true, "command": command, "output": started}, nil
 }

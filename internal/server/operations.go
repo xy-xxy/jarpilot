@@ -443,8 +443,23 @@ func (a *apiServer) handleOperationCancel(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusAccepted, map[string]string{"message": "已请求终止；文件传输阶段会立即撤销授权，已进入部署验收的步骤会先完成"})
 }
 
+// mayReadOperations: the operation list and record follow the "操作任务与审计"
+// menu, which the route already checked for this request; what each account
+// sees is still limited to its machines. Without accounts, managers only.
+func (a *apiServer) mayReadOperations(r *http.Request) bool {
+	if a.accounts == nil {
+		return canManage(a.roleOf(r))
+	}
+	p := a.principalOf(r)
+	roleID := p.RoleID
+	if roleID == "" {
+		roleID = p.Role
+	}
+	return p.Role == "admin" || a.accounts.menuAllowed(roleID, "operations")
+}
+
 func (a *apiServer) handleOperations(w http.ResponseWriter, r *http.Request) {
-	if !canManage(a.roleOf(r)) {
+	if !a.mayReadOperations(r) {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可查看操作任务"))
 		return
 	}

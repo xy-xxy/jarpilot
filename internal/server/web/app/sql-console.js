@@ -7,7 +7,7 @@ function openDBConsole(name, type) {
   const context = dbContext = { target, session: ++dbSession, listed: !!conn, capable: !!(node && node.db_data && type !== 'dm'), tab: node && node.db_data && type !== 'dm' ? 'data' : 'console', query: '', rawResult: null, rawResults: [], activeReadQueries: 0, rawTicket: 0, readTicket: 0, sql: null, rowEditor: null, sqlDrafts: new Map(), redis: { cursor: '0', history: [], pattern: '*', keys: [] }, redisEditor: null };
   document.getElementById('dbTitle').textContent = `${dbTypeName(type)} · ${target.label}`;
   const ph = type === 'redis' ? 'redis 命令，如：KEYS *  或  GET foo  或  INFO' : type === 'dm' || type === 'oracle' ? 'SQL，如：SELECT * FROM t FETCH FIRST 50 ROWS ONLY' : type === 'sqlserver' ? 'SQL，如：SELECT TOP 100 * FROM t' : 'SQL，如：SELECT * FROM t LIMIT 100';
-  const upgrade = dbAdmin() && node && node.preserve_upgrade ? '<button onclick="upgradeDBAgent()">升级 Agent</button>' : '';
+  const upgrade = assignedRoleAction('agent.upgrade', canManage()) && node && node.preserve_upgrade ? '<button onclick="upgradeDBAgent()">升级 Agent</button>' : '';
   document.getElementById('dbBody').innerHTML = `<div id="dbContextNotice" class="d-note" role="status"></div><div id="dbIdentityInfo"></div>
     ${context.capable ? `<div class="page-tabs" role="tablist" aria-label="数据库"><button id="dbDataTab" type="button" role="tab" aria-selected="true" onclick="dbSelectTab('data')">可视化数据</button>${dbCanRunConsole(type) ? '<button id="dbConsoleTab" type="button" role="tab" aria-selected="false" onclick="dbSelectTab(\'console\')">SQL / 命令控制台</button>' : ''}</div><div id="dbDataPane"></div>` : `<div class="d-note">${type === 'dm' ? '达梦连接使用 SQL 控制台执行查询和写入；可视化表格管理暂不支持。' : `该 Agent 尚不支持可视化数据管理，请升级 Agent。${upgrade}`}${!dbCanRunConsole(type) ? ' 当前账号不能使用命令控制台。' : ''}</div>`}
     ${dbCanRunConsole(type) ? `<div id="dbConsolePane" ${context.tab === 'data' ? 'hidden' : ''}>
@@ -70,7 +70,7 @@ function dbRequireContext(context, write = false) {
   if (write && (!dbCanWriteData() || !dbTargetMatches(context.target))) { toast('当前账号无权修改数据库数据，或目标连接已变化。', true); return false; }
   return true;
 }
-function upgradeDBAgent() { if (dbRequireContext(dbContext, true)) pickAgentUp(); }
+function upgradeDBAgent() { if (dbRequireContext(dbContext)) pickAgentUp(); }
 function dbSelectTab(tab) {
   if (!dbRequireContext(dbContext) || tab === 'console' && !dbCanRunConsole(dbContext.target.type)) return;
   dbContext.tab = tab;
@@ -200,7 +200,9 @@ function dbInvalidateDataReads(context, invalidateTokens = false) {
 
 async function runDBQuery() {
   const context = dbContext;
-  if (!dbRequireContext(context, true) || !dbCanRunConsole(context.target.type) || !document.getElementById('dbQ')) return;
+  // Running a query needs the query operation, not the one that changes data.
+  if (!dbRequireContext(context) || !dbCanRunConsole(context.target.type) || !document.getElementById('dbQ')) return;
+  if (!dbTargetMatches(context.target)) { toast('目标连接已变化，请重新打开后重试。', true); return; }
   const q = document.getElementById('dbQ').value.trim();
   if (!q) return;
   if (context.rowEditor && context.rowEditor.busy || context.redisEditor && context.redisEditor.busy) { toast('请等待当前数据操作完成。', true); return; }

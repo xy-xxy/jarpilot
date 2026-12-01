@@ -71,6 +71,46 @@ func routeSamplePaths() []string {
 	return out
 }
 
+// Deliberate changes since the legacy helpers, so that every button a role is
+// shown works for it:
+//   - signing out and changing one's own password are open to every account,
+//     custom roles included;
+//   - whoever may add machines (developers too) may label them;
+//   - a JAR rollback belongs to "更新与回滚 JAR" as well as to backups;
+//   - the backup taken before a front-end upload belongs to uploading files too;
+//   - the JAR preflight also serves adding and registering JAR services.
+func ownSessionPath(path string) bool { return path == "/api/logout" || path == "/api/users/password" }
+
+func intendedNodeParts(path string) []string {
+	if !strings.HasPrefix(path, "/api/nodes/") {
+		return nil
+	}
+	return strings.Split(strings.Trim(strings.TrimPrefix(path, "/api/nodes/"), "/"), "/")
+}
+
+func intendedRoleActionForRoute(method, path string) string {
+	parts := intendedNodeParts(path)
+	switch {
+	case len(parts) >= 2 && parts[1] == "jar-preflight":
+		return "service.jar|service.add|service.add.existing"
+	case len(parts) >= 4 && parts[1] == "services" && parts[3] == "rollback":
+		return "service.jar|service.backup"
+	case len(parts) == 5 && parts[1] == "services" && parts[2] != "" && parts[3] == "webdir" && parts[4] == "backup":
+		return "service.file|service.backup"
+	}
+	return legacyRoleActionForRoute(method, path)
+}
+
+func intendedRoleMayMutate(role, method, path string) bool {
+	if method == http.MethodPost && ownSessionPath(path) {
+		return role != ""
+	}
+	if parts := intendedNodeParts(path); role == "developer" && method == http.MethodPost && len(parts) == 2 && parts[0] != "" && parts[1] == "label" {
+		return true
+	}
+	return legacyRoleMayMutate(role, method, path)
+}
+
 func TestRouteTableMatchesLegacyPermissions(t *testing.T) {
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete}
 	roles := []string{"", "admin", "manager", "operator", "developer", "viewer", "custom"}
@@ -87,7 +127,7 @@ func TestRouteTableMatchesLegacyPermissions(t *testing.T) {
 			report("menu(%q) = %q, legacy %q", path, got, want)
 		}
 		for _, method := range methods {
-			if got, want := roleActionForRoute(method, path), legacyRoleActionForRoute(method, path); got != want {
+			if got, want := roleActionForRoute(method, path), intendedRoleActionForRoute(method, path); got != want {
 				report("action(%s %q) = %q, legacy %q", method, path, got, want)
 			}
 			r := httptest.NewRequest(method, "http://jarpilot.test/", nil)
@@ -95,11 +135,11 @@ func TestRouteTableMatchesLegacyPermissions(t *testing.T) {
 			if got, want := uploadRequest(r), legacyUploadRequest(r); got != want {
 				report("upload(%s %q) = %v, legacy %v", method, path, got, want)
 			}
-			if got, want := routeOpenToAll(method, path), method == http.MethodPost && path == "/api/operations/mine/cancel"; got != want {
+			if got, want := routeOpenToAll(method, path), method == http.MethodPost && (path == "/api/operations/mine/cancel" || ownSessionPath(path)); got != want {
 				report("openToAll(%s %q) = %v, legacy %v", method, path, got, want)
 			}
 			for _, role := range roles {
-				if got, want := roleMayMutate(role, method, path), legacyRoleMayMutate(role, method, path); got != want {
+				if got, want := roleMayMutate(role, method, path), intendedRoleMayMutate(role, method, path); got != want {
 					report("roleMayMutate(%s, %s %q) = %v, legacy %v", role, method, path, got, want)
 				}
 			}

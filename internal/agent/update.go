@@ -184,7 +184,7 @@ func (c *Connector) downloadAndExtract(p proto.PutFilePayload, targetDir string,
 	if err := c.downloadPayload(p.FileID, arc, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...); err != nil {
 		return nil, err
 	}
-	n, err := extractZip(arc, targetDir, false)
+	n, err := extractZip(arc, targetDir, p.StripTop)
 	if err != nil {
 		return nil, fmt.Errorf("解压失败: %w", err)
 	}

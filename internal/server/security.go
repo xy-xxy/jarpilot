@@ -79,6 +79,29 @@ func originAllowed(raw string, r *http.Request, allowed []string) bool {
 	return false
 }
 
+// crossSiteError explains a refused browser request. Behind a port forward or
+// proxy that rewrites the Host header, or that ends HTTPS, the address in the
+// browser differs from the one the Server sees; the message names both and
+// the allowed_origins entry that lets the browser's address in.
+func crossSiteError(r *http.Request) error {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		if ref, err := url.Parse(r.Header.Get("Referer")); err == nil && ref.Host != "" {
+			origin = ref.Scheme + "://" + ref.Host
+		}
+	}
+	u, ok := parseOrigin(origin)
+	if !ok || len(origin) > 200 {
+		return fmt.Errorf("拒绝跨站请求")
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return fmt.Errorf("拒绝跨站请求：浏览器地址 %s 与控制端收到的地址 %s 不一致。经端口转发或反向代理访问时，在控制端 server.yaml 里写 allowed_origins:，下一行写“  - %s”（列表，每项一行），然后重启控制端",
+		u.Scheme+"://"+u.Host, scheme+"://"+r.Host, u.Scheme+"://"+u.Host)
+}
+
 func requestOriginAllowed(r *http.Request, allowed []string) bool {
 	if origins := r.Header.Values("Origin"); len(origins) != 0 {
 		return len(origins) == 1 && originAllowed(origins[0], r, allowed)

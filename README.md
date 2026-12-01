@@ -2,7 +2,7 @@
 
 **离线局域网中的 Java 服务部署与运维平台**
 
-📌 当前版本 **0.67.0** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
+📌 当前版本 **0.67.1** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
 
 在一台机器部署控制端，每台目标机器运行一个 Agent。通过浏览器即可管理 JAR、查看日志、分发文件、接管已有 Java 进程和升级程序，无需逐台登录操作。
 
@@ -385,9 +385,11 @@ allowed_origins:
   - https://ops.example.com
 ```
 
+`allowed_origins`、`trusted_proxies`、`dial_agents` 都是列表：冒号后换行，每项一行，以 `- ` 开头，缩进用空格。只有一项也要这样写；写在同一行（`allowed_origins: http://10.0.0.5:9040`）控制端会启动失败，0.67.1 起报错会指出第几行。
+
 `public_url` 必须是 Agent 可达的最终地址，不含账号、查询参数或片段。若带 `/jarpilot` 前缀，代理需将文件请求正确转发到控制端 `/api/files/...`。HTTP 文件下载拒绝重定向，不能只依赖 HTTP → HTTPS 跳转。
 
-TLS 在代理上终止时，将外部浏览器来源加入 `allowed_origins`。这不是启用跨域 API 的 CORS 配置；它用于 WebSocket 和变更请求的来源校验。代理还需正确转发 WebSocket、上传请求，并允许足够的上传大小和处理时间。
+TLS 在代理上终止、或端口转发/代理改写了 `Host` 请求头时，将外部浏览器来源（浏览器地址栏里的“协议://主机:端口”）加入 `allowed_origins`，否则登录和修改操作会报“拒绝跨站请求”。这不是启用跨域 API 的 CORS 配置；它用于 WebSocket 和变更请求的来源校验。代理还需正确转发 WebSocket、上传请求，并允许足够的上传大小和处理时间。
 
 <a id="child-servers"></a>
 
@@ -470,7 +472,7 @@ TLS 在代理上终止时，将外部浏览器来源加入 `allowed_origins`。�
 | `tls_cert_file` / `tls_key_file` | 同时配置启用 HTTPS/WSS |
 | `public_url` | 反向文件下载可选基址；正向 TCP 文件传输不使用 |
 | `base_path` | 可选的控制台/API/WebSocket 路径前缀，如 `/jarpilot` |
-| `allowed_origins` | 额外可信浏览器来源，完整来源不带路径/尾部 `/` |
+| `allowed_origins` | 额外可信浏览器来源，完整来源不带路径；列表，每项一行以 `- ` 开头 |
 | `trusted_proxies` | 可提供 `X-Forwarded-For` 的代理 IP/CIDR；代理必须覆盖该请求头 |
 | `dial_agents` | 预置的正向拨号 `host:port` 或 `host:port/路径` 列表 |
 | `dial_tls` | 所有正向拨号统一使用 TLS；默认关闭，可对单条地址使用 `tls://` |
@@ -853,7 +855,14 @@ redis.io 和 GitHub 上的 `redis-x.x.x.tar.gz` 是**源码**，须编译后上�
 
 节点的反向代理管理支持配置路径、配置文件编辑/上传、程序上传、检测、重载、启停和日志。`type: nginx` 使用 `prefix` 和默认 `conf/`；`type: crest` 使用 `conf_file`，配置目录默认取该文件所在目录。
 
+“反向代理 → 设置”顶部先选部署方式：
+
+- **上传安装包部署**（机器上还没有 nginx / Crest 时，未配置的机器默认是这一项）：选类型，填安装目录（如 `D:\nginx`、`/opt/nginx`，不存在会创建），选安装包，点“部署”。nginx 上传官方 Windows 版 zip（nginx.org 下载的 `nginx-版本号.zip`），外层的 `nginx-版本号` 文件夹会自动去掉；Crest 上传 `crest.exe`（或 `crest`）程序文件，或包含它的 zip。页面先显示将设置的程序、前缀和配置路径；Agent 解压后自动保存这些路径，并建好 nginx 运行需要的 `logs`、`temp` 目录。安装目录里已有文件时先询问，确认后才用安装包里的文件覆盖同名文件（包括 `conf` 里的配置文件），不在安装包里的文件保留；包里找不到程序时报错，并删除这次新建的目录。默认勾选“部署后检测配置，通过后启动”，结果显示在管理页的输出框里。Linux 上一般用系统软件包安装 nginx，再选“使用机器上已有的”。需要目标 Agent 为 0.67.1 或更新版本，旧 Agent 的“部署”按钮为灰色。
+- **使用机器上已有的**：查找正在运行的进程，或手工填写路径后保存。“上传程序文件”用于更新已有程序。
+
 “可执行文件”须填写程序文件本身，例如 `/app/nginx/sbin/nginx`，不能填写安装目录 `/app/nginx/`；后者可填在 nginx 的“前缀目录 -p”。0.62.21 起 Agent 会在保存和执行前识别误填目录，并对不可执行文件给出明确错误。
+
+nginx 的错误日志、pid 文件和临时文件常常写在前缀目录下的 `logs`、`temp` 里（Windows 版都是）。复制程序或用浏览器上传文件夹时会丢掉这两个空文件夹，nginx 就会报 `CreateFile() "…\logs/error.log" failed (3: The system cannot find the path specified)` 而起不来。现在 Agent 在保存设置、上传程序以及检测、启动、重载之前，按 `nginx -V` 的编译选项检查这些目录，缺了就建好，并在结果里列出；用系统软件包安装、路径为绝对路径的 nginx 不受影响。启动时最多等 3 秒：程序这期间退出就按退出码报告成功或失败并显示它的输出（如端口被占用）；还在运行就算启动成功（Windows 版 nginx 和 Crest 都在前台运行，原来会一直等到超时）。
 
 Crest 运行后，服务列表的“反向代理”行和管理抽屉提供“页面”。先在“反向代理 → 管理 → 设置”填写 Crest **完整管理页面 URL**（`console_url`），格式如 `http://127.0.0.1:8899/ui?token=<Crest 令牌>`。请从 Crest 启动输出复制此地址，勿填写业务监听端口；JarPilot 不会把 `crest -s status` 的业务 `listening=` 地址当作管理页面地址。URL 仅保存在 Agent 的私有配置文件中，普通反向代理查询不会回显令牌；修改设置时留空会保留旧 URL，也可勾选清除。页面经现有 Agent 控制连接转发，无需控制端或浏览器直连 Crest。需要 Server 与该节点 Agent 均升级到 0.53.2；JarPilot 返回的独立页面端口需能从浏览器访问控制端。此入口对超级管理员、管理员和开发角色开放，Crest 未运行或管理页面 URL 未配置时不可用。
 
@@ -1266,9 +1275,11 @@ curl --user admin --cacert /etc/jarpilot/server-ca.crt \
 |---|---|
 | 节点不上线 | Token、连接方向、地址/端口、防火墙、Agent 日志 |
 | Agent 启动失败 | 查看 Agent 启动输出或 `logs/agent.log`；检查 `agent.yaml` 字段拼写、Token、端口占用与 TLS 文件 |
+| 控制端启动失败 | 查看 `logs/server.log` 末尾“控制端启动失败”一行（0.67.1 起，作为系统服务启动时原因也写在这里）；常见是 `server.yaml` 格式错误，如列表写在了一行（`allowed_origins`、`trusted_proxies`、`dial_agents` 要换行，每项一行以 `- ` 开头）、缩进用了 Tab（只能用空格）、冒号后缺空格 |
 | 正向连接失败 | `control_listen` 是否正确绑定，`control_allow` 是否包含 Server 实际来源 IP |
 | TLS 校验失败 | 证书 SAN、CA 配置、系统时间；确认 TLS 开关和对应端点一致 |
 | 面板 401 / 403 | 密码、只读权限、来源校验；代理外部来源是否加入 `allowed_origins` |
+| 经端口转发或反向代理访问，登录时报“拒绝跨站请求” | 浏览器地址和控制端收到的 `Host` 不一致：转发工具改写了 Host（如 Nginx `proxy_pass` 没有 `proxy_set_header Host $http_host;`），或转发端是 HTTPS、到控制端是 HTTP。0.67.1 起报错会列出两边的地址。在 `server.yaml` 的 `allowed_origins` 列表里加一行 `  - 协议://主机:端口`（浏览器地址栏里的，不带路径），重启控制端 |
 | `http:///api/files/...` | 旧版纯正向下载问题；更新两端，新版正向文件复用 TCP，不靠空 `server_url` 拼地址 |
 | 上传 413 / 失败 | 普通请求 4 MiB、上传总请求 2 GiB 限制，代理限制、磁盘空间和两端错误日志 |
 | 找不到原配置 | 检查实际 `--data-dir`；旧目录不会自动迁移，新默认目录不等于旧服务目录 |
@@ -1307,8 +1318,8 @@ go1.20.14 mod download
 0.63.0 起依赖源码已用 `go mod vendor` 固化在仓库的 `vendor/` 目录，构建时 Go 自动使用它，离线构建机只需 Go 1.20.14 工具链，不再依赖模块缓存或 gitee/GitHub 镜像是否可用。升级依赖后需重新执行 `go1.20.14 mod vendor` 并一并提交 `vendor/`。构建及打包：
 
 ```bash
-GO=go1.20.14 VERSION=0.67.0 ./build.sh
-GO=go1.20.14 VERSION=0.67.0 ./package.sh
+GO=go1.20.14 VERSION=0.67.1 ./build.sh
+GO=go1.20.14 VERSION=0.67.1 ./package.sh
 ```
 
 `package.sh` 自身会调用 `build.sh`，通常只运行打包命令即可。`GO` 可设为工具链绝对路径。产物为：

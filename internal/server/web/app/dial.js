@@ -54,10 +54,10 @@ function drawDial(w) {
     return `<tr><td class="jar">${esc(e)}${encrypted ? ' <span class="tag">TLS</span>' : ''}${dialTLSCertificates[e] ? ' <span class="tag running">CRT 已上传</span>' : ''}${e.startsWith('legacy://') ? ' <span class="tag FAIL">旧协议</span>' : ''}</td>
     <td><div class="dial-row-actions"><button data-icon="↻" type="button" onclick="reconnectDial(${esc(JSON.stringify(e))})">刷新连接</button><select class="dial-more-select" data-endpoint="${esc(e)}" aria-label="${esc(e)} 更多操作" onchange="dialMoreChanged(this)">
       <option value="">更多</option>
-      ${canManage() ? `<option value="reboot">${dialRebootAllowed[e] ? '禁止重启机器' : '允许重启机器'}</option>` : ''}
+      ${canRebootMachine() ? `<option value="reboot">${dialRebootAllowed[e] ? '禁止重启机器' : '允许重启机器'}</option>` : ''}
       ${encrypted ? '<option value="cert">更新证书</option>' : ''}
       ${myRole === 'admin' && !dialHasPath(e) ? `<option value="legacy">${e.startsWith('legacy://') ? '切回 HMAC' : '连接旧 Agent'}</option>` : ''}
-      ${canOperate() ? '<option value="remove">移除拨号</option>' : ''}
+      ${assignedRoleAction('machine.remove', canOperate()) ? '<option value="remove">移除拨号</option>' : ''}
     </select></div></td></tr>`;
   }).join('');
   rowContainer.innerHTML = rows ? `<table style="margin-top:8px"><thead><tr><th>拨号地址</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : '';
@@ -176,7 +176,7 @@ async function toggleLegacyDial(ep) {
 }
 
 async function setDialRebootAllowed(endpoint, allowed) {
-  if (!canManage()) return;
+  if (!canRebootMachine()) return;
   try {
     await api('POST', '/api/dial/reboot', {endpoint, allowed});
     if (allowed) dialRebootAllowed[endpoint] = true;

@@ -32,7 +32,7 @@ func (a *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !requestOriginAllowed(r, a.cfg.AllowedOrigins) {
-		writeErr(w, http.StatusForbidden, fmt.Errorf("拒绝跨站请求"))
+		writeErr(w, http.StatusForbidden, crossSiteError(r))
 		return
 	}
 	ip := clientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"), a.cfg.TrustedProxies)

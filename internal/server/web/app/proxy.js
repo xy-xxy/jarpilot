@@ -1,5 +1,6 @@
 // ---- Nginx 管理抽屉 ----
 let ngInfo = null, ngFiles = [], ngConfDir = '', ngView = 'main', ngEditPath = null, ngOut = '';
+let ngSetupMode = null; // 'install' uploads a package; 'existing' reads or fills in paths
 let ngNodeId = null, ngSession = 0, ngLoadTicket = 0, ngReadTicket = 0, ngViewEpoch = 0, ngEditContext = null, ngSetupTarget = null, ngSetupBusy = false, ngUploadActive = null, ngConfigStale = false;
 const ngFileTrees = new Map(), ngUploadSelections = { files: null, dir: null, binFiles: null, binDir: null };
 
@@ -8,7 +9,7 @@ function nodeBase() { return `/api/nodes/${selId}`; }
 async function openNginx() {
   ngNodeId = selId; ngSession++; ngLoadTicket++; ngReadTicket++; ngViewEpoch++;
   ngInfo = null; ngConfDir = ''; ngFiles = []; ngEditContext = null; ngConfigStale = false;
-  ngView = 'main'; ngEditPath = null; ngOut = '';
+  ngView = 'main'; ngEditPath = null; ngOut = ''; ngSetupMode = null;
   const n = nodes.find(x => x.id === selId) || {};
   document.getElementById('ngTitle').textContent = `反向代理 · ${n.label || n.name || ''}`;
   openDrawer('ngDrawer');
@@ -87,9 +88,11 @@ function ngTreeState(target) {
 function refreshNgUploadControls() {
   if (!ngTargetIsCurrent(ngTarget())) return;
   const blocked = !ngCanWrite(ngTarget()) || !!ngUploadActive || ngSetupBusy;
+  const installable = !!(nodes.find(item => item.id === ngNodeId) || {}).nginx_install;
   if (ngView === 'setup') document.querySelectorAll('#ngBody input,#ngBody select,#ngBody button').forEach(input => {
     const action = input.getAttribute('onclick') || '';
-    if (action !== "ngRender('main')") input.disabled = blocked || (action.startsWith('pickNgBin(') && !ngInfo.configured);
+    if (input.name === 'ng_mode') input.disabled = !!ngUploadActive || ngSetupBusy;
+    else if (action !== "ngRender('main')") input.disabled = blocked || (action.startsWith('pickNgBin(') && !ngInfo.configured) || (input.id === 'ngi_deploy' && !installable);
   });
   else if (ngView === 'main') document.querySelectorAll('#ngBody button').forEach(button => { if ((button.getAttribute('onclick') || '').startsWith('pickNgUp(') || ['upload', 'rename-dir', 'delete-dir', 'rename-file'].includes(button.dataset.ngTreeAction)) button.disabled = blocked; });
 }
@@ -128,7 +131,8 @@ function ngFileTreeHtml(target) {
   const state = ngTreeState(target), writable = ngCanWrite(target);
   const node = nodes.find(item => item.id === target.node), directoryManage = writable && node && node.nginx_dir_manage;
   const fileRename = writable && node && node.nginx_file_rename;
-  const button = (action, path, label, extra = '') => `<button type="button" data-ng-tree-key="${esc(target.key)}" data-ng-tree-path="${esc(path)}" data-ng-tree-action="${action}" onclick="ngTreeAction(this)" ${extra}>${label}</button>`;
+  // Browsing only reads (the proxy menu); every other tree button changes files.
+  const button = (action, path, label, extra = '') => `<button type="button" data-ng-tree-key="${esc(target.key)}" data-ng-tree-path="${esc(path)}" data-ng-tree-action="${action}" data-role-action="${['toggle','more','retry'].includes(action) ? '' : 'proxy.manage'}" onclick="ngTreeAction(this)" ${extra}>${label}</button>`;
   const branch = (path, nested) => {
     const directory = treeDirectory(state, path);
     let rows = directory.entries.map(file => {
@@ -312,13 +316,43 @@ async function ngUploadFiles(files, isDir) {
 document.getElementById('ngUpFiles').addEventListener('change', e => ngUploadFiles(Array.from(e.target.files), false));
 document.getElementById('ngUpDir').addEventListener('change', e => ngUploadFiles(Array.from(e.target.files), true));
 
+function ngSetupModeChanged(mode) {
+  if (ngSetupBusy || ngUploadActive || ngView !== 'setup') return;
+  ngSetupMode = mode;
+  ngRenderSetup();
+}
+
 function ngRenderSetup() {
   ngSetupTarget = ngTarget();
   // 用 raw（未补全默认值的原始存储）回填，避免清空后被默认值重新填上
   const cfg = (ngInfo && (ngInfo.raw || ngInfo.config)) || {};
   const t = cfg.type === 'crest' ? 'crest' : 'nginx';
-  const configured = !!(ngInfo && ngInfo.configured), win = (nodes.find(node => node.id === selId) || {}).os === 'windows';
-  document.getElementById('ngBody').innerHTML = `
+  const node = nodes.find(item => item.id === selId) || {};
+  const configured = !!(ngInfo && ngInfo.configured), win = node.os === 'windows', installable = !!node.nginx_install;
+  if (!ngSetupMode) ngSetupMode = !configured && installable ? 'install' : 'existing';
+  const mode = ngSetupMode;
+  const modes = `<section class="form-sec"><h3>部署方式</h3><div class="ng-modes" role="radiogroup" aria-label="部署方式">
+      <label class="choice"><input type="radio" name="ng_mode" value="install" ${mode === 'install' ? 'checked' : ''} onchange="ngSetupModeChanged('install')"><span><b>上传安装包部署</b><small>机器上还没有 nginx / Crest：选安装目录和安装包，自动解压、填好路径并建好运行目录</small></span></label>
+      <label class="choice"><input type="radio" name="ng_mode" value="existing" ${mode === 'existing' ? 'checked' : ''} onchange="ngSetupModeChanged('existing')"><span><b>使用机器上已有的</b><small>已经装好：查找正在运行的进程，或手工填写路径</small></span></label>
+    </div></section>`;
+  if (mode === 'install') {
+    document.getElementById('ngBody').innerHTML = modes + `
+    <section class="form-sec"><h3>安装包</h3><div class="form-grid">
+      <div><label for="ngi_type">类型</label>
+        <select id="ngi_type" onchange="ngInstallPlan()">
+          <option value="nginx">nginx</option>
+          <option value="crest">Crest（单文件，兼容 nginx 语法）</option>
+        </select></div>
+      <div class="f-wide"><label for="ngi_dir">安装目录 *</label><input id="ngi_dir" placeholder="${win ? 'D:\\nginx' : '/opt/nginx'}" autocomplete="off" oninput="ngInstallPlan()"><div class="f-hint">目标机器上的完整路径，不存在会自动创建</div></div>
+      <div class="f-wide"><label for="ngi_file">安装包 *</label><input id="ngi_file" type="file" onchange="ngInstallPlan()"><div class="f-hint" id="ngi_file_hint"></div></div>
+      <div class="f-wide chk"><input id="ngi_start" type="checkbox" checked><label for="ngi_start">部署后检测配置，通过后启动</label></div>
+      <div class="f-wide d-note" id="ngi_plan" role="status" aria-live="polite"></div>
+    </div></section>
+    ${installable ? '' : '<div class="d-note" style="color:var(--warn);margin:0 0 10px">这台机器的 Agent 版本较旧，不支持上传安装包部署。请先升级 Agent，或选“使用机器上已有的”。</div>'}
+    <div class="form-actions"><span class="d-foot-note">文件传到目标机器后由 Agent 解压安装</span>${configured ? `<button onclick="ngRender('main')">返回</button>` : ''}<button class="primary" id="ngi_deploy" onclick="ngDeployPackage()">部署</button></div>`;
+    ngInstallPlan();
+  } else {
+    document.getElementById('ngBody').innerHTML = modes + `
     <section class="form-sec"><h3>类型与自动读取</h3><div class="form-grid">
       <div><label for="ng_type">类型</label>
         <select id="ng_type" onchange="ngTypeChanged()">
@@ -338,16 +372,104 @@ function ngRenderSetup() {
       <div class="cr-only f-wide"><label for="ng_console_url">Crest 管理页面完整 URL</label><input id="ng_console_url" type="password" autocomplete="off" placeholder="http://127.0.0.1:8899/ui?token=…"><div class="f-hint">含 /ui 和 token，独立于业务端口；已保存的 token 不会回显，留空保持（${ngInfo && ngInfo.console_configured ? '已配置' : '未配置'}）</div></div>
       <div class="cr-only f-wide chk"><input id="ng_clear_console_url" type="checkbox"><label for="ng_clear_console_url">清除已保存的 Crest 管理页面 URL</label></div>
     </div></section>
-    <details class="form-sec" ${configured ? '' : ''}><summary>上传程序<small>机器上还没有 nginx / Crest 时使用</small></summary>
+    <details class="form-sec"><summary>上传程序文件<small>更新已有程序时用；全新部署请选上方“上传安装包部署”</small></summary>
       <div class="d-note">先填好路径并<b>保存</b>，再上传；文件会放到可执行文件所在目录${configured ? '' : '（当前尚未保存配置）'}。程序正在运行时请先停止。</div>
       <div class="responsive-toolbar" style="margin-bottom:10px">
         <button ${configured ? '' : 'disabled'} onclick="pickNgBin(false)">上传程序文件（crest.exe 等单文件）</button>
         <button ${configured ? '' : 'disabled'} onclick="pickNgBin(true)">上传整个程序文件夹（nginx 目录等）</button>
         ${upModeSel()}</div></details>
     <div class="form-actions"><span class="d-foot-note">保存到该机器的 Agent 配置</span>${configured ? `<button onclick="ngRender('main')">返回</button>` : ''}<button class="primary" onclick="ngSaveSetup()">保存</button></div>`;
-  ngTypeChanged();
+    ngTypeChanged();
+  }
   const disabled = !ngCanWrite(ngSetupTarget) || ngSetupBusy || !!ngUploadActive;
-  document.querySelectorAll('#ngBody input,#ngBody select,#ngBody button').forEach(input => { if (input.getAttribute('onclick') !== "ngRender('main')") input.disabled = input.disabled || disabled; });
+  document.querySelectorAll('#ngBody input,#ngBody select,#ngBody button').forEach(input => {
+    if (input.getAttribute('onclick') !== "ngRender('main')" && input.name !== 'ng_mode') input.disabled = input.disabled || disabled;
+  });
+  const deploy = document.getElementById('ngi_deploy');
+  if (deploy && !installable) deploy.disabled = true;
+}
+
+// The install directory as the target machine writes paths, or '' when it is
+// not a full path there.
+function ngInstallDir() {
+  const node = nodes.find(item => item.id === selId) || {}, win = node.os === 'windows';
+  const dir = (document.getElementById('ngi_dir')?.value || '').trim();
+  if (win) {
+    const clean = dir.replace(/\//g, '\\').replace(/\\+$/, '');
+    return /^[A-Za-z]:\\[^\\]/.test(clean) ? clean : '';
+  }
+  const clean = dir.replace(/\/+$/, '');
+  return /^\/[^/]/.test(clean) ? clean : '';
+}
+
+// Shows what the deploy will set, and which package fits.
+function ngInstallPlan() {
+  const plan = document.getElementById('ngi_plan'), hint = document.getElementById('ngi_file_hint');
+  if (!plan || !hint) return;
+  const node = nodes.find(item => item.id === selId) || {}, win = node.os === 'windows', sep = win ? '\\' : '/', exe = win ? '.exe' : '';
+  const type = document.getElementById('ngi_type').value, dir = ngInstallDir();
+  hint.textContent = type === 'crest' ? `crest${exe} 程序文件，或包含它的 zip`
+    : win ? 'nginx 官方 Windows 版 zip，如 nginx-1.26.2.zip（nginx.org 下载）；外层的 nginx-版本号 文件夹会自动去掉'
+    : '包含 nginx 程序的 zip（程序在包的最外层，或在唯一的那个文件夹里）。Linux 上一般用系统软件包安装 nginx，装好后选“使用机器上已有的”。';
+  const raw = (document.getElementById('ngi_dir').value || '').trim();
+  const cfg = (ngInfo && ngInfo.config) || {};
+  const replace = ngInfo && ngInfo.configured ? `<div style="color:var(--warn)">会替换当前的反向代理设置（程序：${esc(cfg.bin || '')}）。</div>` : '';
+  if (!dir) { plan.innerHTML = (raw ? `<span style="color:var(--bad)">请填写完整路径，如 ${win ? 'D:\\nginx' : '/opt/nginx'}，不能是磁盘根目录。</span>` : '') + replace; return; }
+  plan.innerHTML = (type === 'crest'
+    ? `将设置：程序 <code>${esc(dir + sep + 'crest' + exe)}</code> · 配置文件 <code>${esc(dir + sep + 'crest.yml')}</code>`
+    : `将设置：程序 <code>${esc(dir + sep + 'nginx' + exe)}</code> · 前缀 <code>${esc(dir)}</code> · 配置目录 <code>${esc(dir + sep + 'conf')}</code>；缺少的 logs、temp 目录会自动建好`) + replace;
+}
+
+// Uploads the package for the Agent to install, then, if asked, checks the
+// configuration and starts the proxy. A directory that already has files is
+// written into only after the user confirms.
+async function ngDeployPackage(overwrite = false, chosen = null) {
+  const target = ngSetupTarget;
+  if (!ngCanWrite(target, true) || ngView !== 'setup' || ngSetupBusy || ngUploadActive) return;
+  const node = nodes.find(item => item.id === target.node) || {};
+  if (!node.nginx_install) { toast('这台机器的 Agent 版本较旧，请先升级 Agent。', true); return; }
+  const type = document.getElementById('ngi_type').value, dir = ngInstallDir(), file = chosen || document.getElementById('ngi_file').files[0];
+  const start = document.getElementById('ngi_start').checked;
+  if (!dir) { toast('请填写完整的安装目录，如 ' + (node.os === 'windows' ? 'D:\\nginx' : '/opt/nginx'), true); document.getElementById('ngi_dir').focus(); return; }
+  if (!file) { toast('请选择安装包', true); return; }
+  const zip = /\.zip$/i.test(file.name);
+  if (!overwrite && !confirm(`在 ${target.label} 上把 ${file.name} 部署到 ${dir}？${ngInfo && ngInfo.configured ? '\n会替换当前的反向代理设置。' : ''}${start ? '\n部署后检测配置，通过后启动。' : ''}`)) return;
+  ngSetupBusy = true; refreshNgUploadControls();
+  let deployed = null;
+  try {
+    const fd = new FormData();
+    fd.append('dest', 'install'); fd.append('path', dir); fd.append('proxy_type', type);
+    if (zip) fd.append('extract', '1');
+    if (overwrite) fd.append('overwrite', '1');
+    fd.append('file', file);
+    const res = await uploadWithProgress(`${target.base}/upload`, fd, '部署 ' + file.name);
+    if (res && res.result === 'not_empty') {
+      progHide(); ngSetupBusy = false; refreshNgUploadControls();
+      if (confirm(`安装目录 ${res.path} 里已有 ${res.entries} 个文件或文件夹。\n继续会用安装包里的文件覆盖同名文件，包括 conf 里的配置文件；安装包里没有的文件保留。\n程序正在运行时请先停止。确定覆盖？`)) await ngDeployPackage(true, file);
+      return;
+    }
+    if (!res || res.result !== 'installed') throw new Error('Agent 没有完成安装，请升级 Agent 后重试');
+    deployed = res;
+  } catch (e) { toast('部署失败：' + e.message, true); }
+  finally { if (ngSetupBusy) { ngSetupBusy = false; progHide(); refreshNgUploadControls(); } }
+  if (!deployed) return;
+  const created = deployed.created_dirs || [];
+  let out = `已部署到 ${dir}：${deployed.installed}${created.length ? '\n已创建目录：' + created.join('、') : ''}${deployed.dirs_error ? '\n' + deployed.dirs_error : ''}`;
+  if (start) {
+    try {
+      const test = await api('POST', `${target.base}/exec`, { op: 'test' });
+      out += `\n\n$ ${test.command}\n${test.output || ''}\n${test.ok ? '[OK]' : '[失败] ' + (test.error || '')}`;
+      if (test.ok) {
+        const run = await api('POST', `${target.base}/exec`, { op: 'start' });
+        out += `\n\n$ ${run.command}\n${run.output || ''}\n${run.ok ? '[OK]' : '[失败] ' + (run.error || '')}`;
+      } else out += '\n配置检测没有通过，没有启动。请修改配置后再检测、启动。';
+    } catch (e) { out += '\n\n执行失败: ' + e.message; }
+  }
+  toast(`${target.label}：${type === 'crest' ? 'Crest' : 'nginx'} 已部署`);
+  if (selId !== target.node || !document.getElementById('ngDrawer').classList.contains('open')) return;
+  ngOut = out; ngView = 'main'; ngViewEpoch++; ngSetupMode = null;
+  await loadNginx();
+  if (selId === target.node) loadNgRow();
 }
 
 async function ngDiscoverRunning() {

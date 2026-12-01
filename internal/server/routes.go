@@ -98,8 +98,9 @@ func serviceRoutes() []routeRule {
 		opOnly("services/*/file", "service.file", "", true),
 		opOnly("services/*/file/**", "service.file", "", false),
 
-		devPost("services/+/rollback", "service.backup", "", false),
-		opOnly("services/*/rollback/**", "service.backup", "", false),
+		// Rolling a JAR back belongs to "更新与回滚 JAR" as well as to managing backups.
+		devPost("services/+/rollback", "service.jar|service.backup", "", false),
+		opOnly("services/*/rollback/**", "service.jar|service.backup", "", false),
 
 		devPost("services/+/backups/note", "service.backup", "files", false),
 		devPost("services/+/backups/delete", "service.backup", "files", false),
@@ -111,7 +112,8 @@ func serviceRoutes() []routeRule {
 		devPost("services/+/console", "service.console", "", false),
 		opOnly("services/*/console/**", "service.console", "", false),
 
-		devPost("services/+/webdir/backup", "service.backup", "files", false),
+		// The page backs a front-end directory up before uploading into it.
+		devPost("services/+/webdir/backup", "service.file|service.backup", "files", false),
 		devPost("services/+/webdir/rollback", "service.backup", "files", false),
 		devPost("services/+/webdir/rename", "service.file", "files", false),
 		devPost("services/+/webdir/backups/note", "service.backup", "files", false),
@@ -144,8 +146,10 @@ func serviceRoutes() []routeRule {
 func buildRouteTable() []routeRule {
 	rules := []routeRule{
 		{path: "/api/db-proxy", action: "database.proxy", menu: "database"},
-		{path: "/api/logout", mutators: allow(post(roleViewer, roleOperator, roleDeveloper))},
-		{path: "/api/users/password", menu: "accounts", mutators: allow(post(roleViewer, roleOperator, roleDeveloper))},
+		// Signing out and changing one's own password act on the caller only:
+		// every signed-in account may, custom roles included.
+		{path: "/api/logout", openToAll: true, mutators: allow(post(roleViewer, roleOperator, roleDeveloper))},
+		{path: "/api/users/password", menu: "accounts", openToAll: true, mutators: allow(post(roleViewer, roleOperator, roleDeveloper))},
 		{path: "/api/operations/mine/cancel", menu: "operations", openToAll: true},
 		{prefix: "/api/users", action: "accounts.manage", menu: "accounts"},
 		{path: "/api/operations/mine", action: "operations.cancel"},
@@ -189,7 +193,8 @@ func buildRouteTable() []routeRule {
 		{node: "agent", action: "agent.upgrade", upload: true},
 		{node: "agent/**", action: "agent.upgrade"},
 		{node: "group/**", action: "machine.group"},
-		{node: "label", action: "machine.add", mutators: allow(post(roleOperator))},
+		// Naming a machine belongs to adding it: whoever may add machines may label them.
+		{node: "label", action: "machine.add", mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "label/**", action: "machine.add"},
 		{node: "nginx/upload", action: "proxy.manage", menu: "proxy", upload: true, mutators: allow(writes(roleDeveloper))},
 		{node: "nginx/**", action: "proxy.manage", menu: "proxy", mutators: allow(writes(roleDeveloper))},
@@ -202,8 +207,9 @@ func buildRouteTable() []routeRule {
 		{node: "jdks", action: "jdk.manage", menu: "jdk", upload: true},
 		{node: "jdks/**", action: "jdk.manage", menu: "jdk"},
 		{node: "agentlog/**", action: "service.logs", menu: "logs"},
-		{node: "jar-preflight", action: "service.jar", mutators: allow(post(roleOperator, roleDeveloper))},
-		{node: "jar-preflight/**", action: "service.jar"},
+		// The preflight only inspects a JAR; adding or registering a JAR service runs it too.
+		{node: "jar-preflight", action: "service.jar|service.add|service.add.existing", mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "jar-preflight/**", action: "service.jar|service.add|service.add.existing"},
 		{node: "tomcat", action: "service.add.tomcat", mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "tomcat/**", action: "service.add.tomcat"},
 		{node: "nacos", action: "service.add.nacos", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},

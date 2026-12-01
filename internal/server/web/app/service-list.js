@@ -93,7 +93,7 @@ function serviceActionsCell(node, s) {
   }
   if (operate) {
     parts.push(`<button class="svc-action-edit" onclick="openUpdate(${name})">修改</button>`);
-    if (canOperate()) parts.push(`<button class="svc-action-delete danger" onclick="removeSvc(${name})">删除</button>`);
+    if (canRemoveService()) parts.push(`<button class="svc-action-delete danger" onclick="removeSvc(${name})">删除</button>`);
   }
   return `<div class="svc-action-row">${parts.join('')}</div>`;
 }

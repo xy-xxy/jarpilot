@@ -115,6 +115,19 @@ const run = `<script>
   const tiles = box => Object.fromEntries([...document.querySelectorAll('#' + box + ' .sit')].map(tile => [tile.querySelector('.sit-l').textContent.replace(' ›', ''), tile.querySelector('.sit-v').innerText]));
   const clipped = box => [...document.querySelectorAll('#' + box + ' .sit-v')].filter(value => value.scrollHeight > value.clientHeight + 1 || value.scrollWidth > value.clientWidth + 1).map(value => value.parentElement.querySelector('.sit-l').textContent);
   const server = tiles('svData');
+  // Before the first reading the tiles are drawn empty at full size, so the page below does not jump.
+  const serverHeight = el('svData').offsetHeight, metaHeight = el('svMeta').offsetHeight;
+  el('svData').innerHTML = infoTilesSkeleton(serverInfoTiles, '控制端信息采集中…'); el('svMeta').innerHTML = '<div class="sv-meta-skeleton"><span class="skel"></span></div>';
+  assert(el('svData').querySelectorAll('.sit-skeleton').length === 7 && el('svData').offsetHeight === serverHeight && Math.abs(el('svMeta').offsetHeight - metaHeight) <= 1, 'server skeleton is not the size of the tiles: ' + el('svData').offsetHeight + '/' + serverHeight + ' ' + el('svMeta').offsetHeight + '/' + metaHeight);
+  await loadServerInfo(); assert(!el('svData').querySelector('.sit-skeleton') && el('svData').querySelectorAll('.sit').length === 7, 'server skeleton not replaced');
+  // Text selected for copying is not replaced by the periodic refreshes; a refresh the user asks for still runs.
+  const select = node => { const range = document.createRange(); range.selectNodeContents(node); getSelection().removeAllRanges(); getSelection().addRange(range); };
+  const selectedTile = document.querySelector('#svData .sit-v'); select(selectedTile);
+  assert(selectingIn(el('svData')) && !selectingIn(el('batchUpWrap')), 'the selection is not placed');
+  const shownNodes = nodes; await loadServerInfo(true); await refresh(false, true); await tick(); nodes = shownNodes;
+  assert(selectedTile.isConnected && String(getSelection()).trim(), 'a periodic refresh replaced the selected text');
+  await loadServerInfo(); assert(!selectedTile.isConnected, 'a refresh the user asked for was held back');
+  getSelection().removeAllRanges(); assert(!selectingIn(el('svData')), 'a cleared selection still holds refreshes back');
   assert(Object.keys(server).join() === 'CPU,内存,物理磁盘,磁盘 I/O,网络,机器连接,系统信息', 'controller cards are wrong: ' + Object.keys(server));
   assert(server['机器连接'].includes('2 / 3') && server['机器连接'].includes('1 离线') && server['机器连接'].includes('平均延迟 22 ms') && server['机器连接'].includes('最慢 old-02 41 ms') && server['机器连接'].includes('1 台版本不一致'), 'connection card is wrong: ' + server['机器连接']);
   assert(server['CPU'].includes('负载 18.4 · 12.1 · 9.80') && server['内存'].includes('可用 23.0 GB') && server['内存'].includes('交换：5.2 GB') && server['物理磁盘'].includes('94%') && server['磁盘 I/O'].includes('1342 次/秒') && server['网络'].includes('连接 1.3 万 · TW 3521') && !server['系统信息'].includes('比控制端'), 'controller values are missing: ' + JSON.stringify(server));
@@ -132,6 +145,17 @@ const run = `<script>
   mp.sysinfo = { ...mp.sysinfo, load:[0.5, 1, 1], swap_total:8589934592, swap_used:0, mounts:[{ path:'/data/a/very/long/mount/point', used:9, available:1, total:10, inode_percent:97.2 }], tcp:{ established:3, time_wait:-1 }, disk_io:{ device:'vda1', read_bps:1, write_bps:1, latency_ms:12.4, operations_ps:1342, pressure_some:10.2, sampled:true } };
   siBusyNode = ''; await pollSysInfo(); siBusyNode = ''; await pollSysInfo();
   const machine = tiles('siData');
+  const machineHeight = el('siData').offsetHeight;
+  el('siData').innerHTML = infoTilesSkeleton(machineInfoTiles, '机器信息采集中…');
+  assert(el('siData').querySelectorAll('.sit-skeleton').length === 7 && el('siData').offsetHeight === machineHeight, 'machine skeleton is not the size of the tiles: ' + el('siData').offsetHeight + '/' + machineHeight);
+  await pollSysInfo(); assert(!el('siData').querySelector('.sit-skeleton') && el('siData').querySelectorAll('.sit').length >= 7, 'machine skeleton not replaced');
+  const machineTile = document.querySelector('#siData .sit-v'); select(machineTile);
+  const machineNodes = nodes; await pollSysInfo(true); await refresh(false, true); await tick(); nodes = machineNodes;
+  assert(machineTile.isConnected && String(getSelection()).trim(), 'a periodic refresh replaced the selected machine reading');
+  getSelection().removeAllRanges(); await pollSysInfo(true); assert(!machineTile.isConnected, 'machine readings stay frozen after the selection is cleared');
+  const shownMachine = selId; selNode('n3'); await tick();
+  assert(!el('siData').querySelector('.sit-skeleton') && el('siData').textContent.includes('节点离线'), 'an offline machine shows a skeleton: ' + el('siData').textContent);
+  selNode(shownMachine); await tick(); await pollSysInfo();
   assert(Object.keys(machine).join() === 'CPU,内存,物理磁盘,磁盘 I/O,网络,受管服务,系统信息', 'machine cards changed: ' + Object.keys(machine));
   assert(machine['CPU'].includes('负载 0.50') && machine['内存'].includes('交换：0') && machine['物理磁盘'].includes('文件数 98%') && machine['磁盘 I/O'].includes('1342 次/秒') && machine['网络'].includes('连接 3') && !machine['网络'].includes('TW') && machine['系统信息'].includes('比控制端慢 3 分 12 秒'), 'machine values are missing: ' + JSON.stringify(machine));
   assert(machine['受管服务'].includes('2 个运行中') && machine['受管服务'].includes('3 异常') && machine['受管服务'].includes('重启 13 次'), 'service card is wrong: ' + machine['受管服务']);

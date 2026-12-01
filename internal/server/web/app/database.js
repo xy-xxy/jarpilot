@@ -16,7 +16,10 @@ function dbCanCheckConnection() { return roleMenuAllowed('database'); }
 function dbCanAddConnection() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
 function dbCanEditConnection() { return dbCanAddConnection(); }
 function dbCanWriteData() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
-function dbCanRunConsole(type) { return assignedRoleAction('database.query', dbAdmin() || myRole === 'developer' && dbIsSQL(type)); }
+// As the server allows: the developer role runs SQL only, never Redis commands.
+function dbCanRunConsole(type) { return assignedRoleAction('database.query', dbAdmin() || myRole === 'developer') && (myRole !== 'developer' || dbIsSQL(type)); }
+// Removing a connection: the developer role adds and edits connections but may not remove them.
+function dbCanRemoveConnection() { return assignedRoleAction('database.manage', dbAdmin()) && myRole !== 'developer'; }
 function dbCanProxy() { return roleMenuAllowed('database') && assignedRoleAction('database.proxy', myRole === 'admin') && !nodes.find(item => item.id === selId)?.child; }
 function dbIdentity(conn) { return JSON.stringify([conn.name, conn.type, conn.host || '', conn.port || 0, conn.user || '', conn.db_name || '', conn.revision || '']); }
 function dbTarget(nodeId, conn) {
@@ -33,7 +36,7 @@ function dbTargetMatches(target) {
 }
 function dbWriteAllowed(target, notify = true) {
   const node = target && nodes.find(item => item.id === target.node);
-  const error = !dbAdmin() ? '仅管理账号可修改数据库或执行命令。' : !target || target.node !== selId ? '目标机器已变化，请重新打开连接。'
+  const error = !dbCanRemoveConnection() ? '当前账号无权删除数据库连接。' : !target || target.node !== selId ? '目标机器已变化，请重新打开连接。'
     : !node || !node.online ? '目标节点已离线。' : dbWriteBusy.has(target.key) ? '该连接已有操作正在执行，请稍候。' : '';
   if (error && notify) toast(error, true);
   return !error;
@@ -93,7 +96,7 @@ function renderDBs() {
         <button data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="open" onclick="dbConnectionAction(this)">查询</button>
         ${dbCanCheckConnection() ? `<button data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="ping" onclick="dbConnectionAction(this)">测试</button>` : ''}
         ${dbCanEditConnection() ? `<button data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="edit" onclick="dbConnectionAction(this)">编辑</button>` : ''}
-        ${dbAdmin() ? `<button class="danger" data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="remove" onclick="dbConnectionAction(this)">删除</button>` : ''}
+        ${dbCanRemoveConnection() ? `<button class="danger" data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="remove" onclick="dbConnectionAction(this)">删除</button>` : ''}
       </td></tr>`;
   }).join('');
   document.getElementById('dbConnectionRows').innerHTML = rows ? `<div class="table-scroll"><table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : dbAddOpen ? '' : '<div class="empty-guide"><p>这台机器还没有数据库连接。连接由该机器的 Agent 发起，可访问只允许本机连接的 Redis、MySQL、PostgreSQL、Oracle、SQL Server 和达梦。</p></div>';
@@ -137,12 +140,12 @@ function renderDBProxyRows() {
   }).join('')}</tbody></table></div>` : '<div class="d-note">当前机器没有运行中的代理</div>';
 }
 
-async function loadDBProxies() {
+async function loadDBProxies(periodic = false) {
   if (!dbCanProxy() || !dbProxyPanelOpen) return;
-  try { const result = await api('GET','/api/db-proxy'); dbProxyList = result.proxies || []; renderDBProxyRows(); }
+  try { const result = await api('GET','/api/db-proxy'); dbProxyList = result.proxies || []; if (!(periodic && selectingIn(document.getElementById('dbProxyPanel')))) renderDBProxyRows(); }
   catch (e) { toast('读取代理状态失败：' + e.message,true); }
 }
-setInterval(() => { if (dbProxyPanelOpen && selId && dbCanProxy()) loadDBProxies(); }, 10000);
+setInterval(() => { if (dbProxyPanelOpen && selId && dbCanProxy() && !selectingIn(document.getElementById('dbProxyPanel'))) loadDBProxies(true); }, 10000);
 
 async function startDBProxy() {
   if (!dbCanProxy() || !dbProxyPanelOpen || !selId) return;

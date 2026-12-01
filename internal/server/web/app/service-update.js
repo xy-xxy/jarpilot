@@ -46,7 +46,7 @@ async function openUpdate(name) {
   if (updTimer) clearInterval(updTimer);
   updTimer = setInterval(() => {
     if (updSvc && editPath === null && !editingSpec &&
-        document.getElementById('updDrawer').classList.contains('open')) {
+        document.getElementById('updDrawer').classList.contains('open') && !selectingIn(document.getElementById('updBody'))) {
       loadUpdData();
     }
   }, 10000);
@@ -118,7 +118,7 @@ function jarBatchMappingHtml() {
   const services = jarBatchServices(updNodeId);
   return `<div class="jar-batch-map"><table><thead><tr><th>已选 JAR</th><th>对应服务</th></tr></thead><tbody>${files.map((file, index) => {
     const mapping = jarBatchMappings[index] || { service: '' };
-    const others = nodes.filter(node => node.id !== updNodeId && node.online &&
+    const others = nodes.filter(node => jarSyncTarget(node, updNodeId) &&
       (node.services || []).some(service => service.name === mapping.service));
     return `<tr><td><strong>${esc(file.name)}</strong><div class="d-note" style="padding:0;border:0">${fmtSize(file.size)}${mapping.auto ? ' · 已自动匹配' : ''}</div></td>
       <td><select class="jar-map-select" aria-label="${esc(file.name)} 对应服务" onchange="setJarBatchMapping(${index}, this.value)" ${jarUploadBusy ? 'disabled' : ''}>
@@ -176,7 +176,9 @@ async function loadUpdData() {
   const entries = webEntries();
   if (updWebIdx < 0 || updWebIdx >= entries.length) updWebIdx = 0;
   const index = updWebIdx, target = currentWebTarget();
-  const read = url => api('GET', url).then(data => ({ data: data || {}, error: null })).catch(e => ({ data: {}, error: e.message }));
+  // Backups and files belong to the "文件与备份" menu; without it nothing is read.
+  const files = roleMenuAllowed('files');
+  const read = url => !files ? Promise.resolve({ data: {}, error: null }) : api('GET', url).then(data => ({ data: data || {}, error: null })).catch(e => ({ data: {}, error: e.message }));
   const [b, f, w, wb] = await Promise.all([
     read(`${base}/backups`),
     read(`${base}/files?tree=1`),
@@ -248,9 +250,10 @@ function serviceFileTreeHtml(target) {
   const state = serviceFileTreeState(target), directory = treeDirectory(state, '');
   const node = nodes.find(item => item.id === target.node), service = (node?.services || []).find(item => item.name === target.service) || {};
   const jarName = String(service.jar || '').split(/[\\/]/).pop().toLowerCase();
-  const manage = canServiceOperate(), admin = canManage();
+  const manage = assignedRoleAction('service.file', canServiceOperate()), admin = canManage(), download = canDownloadServiceFiles(), viewLogs = roleMenuAllowed('logs');
   const fileManage = !!(nodes.find(node => node.id === target.node) || {}).file_manage;
-  const button = (action, path, text, extra = '') => `<button type="button" data-cfg-tree-key="${esc(target.key)}" data-cfg-tree-path="${esc(path)}" data-cfg-tree-action="${action}" onclick="serviceFileTreeAction(this)" ${extra}>${text}</button>`;
+  // Browsing, viewing and downloading only read; the rest changes files.
+  const button = (action, path, text, extra = '') => `<button type="button" data-cfg-tree-key="${esc(target.key)}" data-cfg-tree-path="${esc(path)}" data-cfg-tree-action="${action}" data-role-action="${['toggle','more','retry','view','download'].includes(action) ? '' : 'service.file'}" onclick="serviceFileTreeAction(this)" ${extra}>${text}</button>`;
   const branch = (path, nested) => {
     const current = treeDirectory(state, path);
     let rows = current.entries.map(file => {
@@ -264,8 +267,8 @@ function serviceFileTreeHtml(target) {
         <span style="min-width:0;overflow-wrap:anywhere">${file.is_link ? '🔗' : '📄'} ${label}</span>
         <span style="font-size:11px;color:var(--muted)">${file.is_link ? '符号链接（不操作）' : fmtSize(Number(file.size) || 0)} ${esc(file.mod_time || '')}</span>
         ${canEdit ? `<button type="button" data-cfg-tree-key="${esc(target.key)}" data-cfg-tree-path="${esc(file.name)}" data-cfg-tree-action="edit" onclick="serviceFileTreeEdit(this)">编辑</button>` : ''}
-        ${button('view', file.name, '查看')}
-        ${manage && node?.file_download && file.is_regular && !file.is_link ? button('download', file.name, '下载') : ''}
+        ${viewLogs ? button('view', file.name, '查看') : ''}
+        ${download && node?.file_download && file.is_regular && !file.is_link ? button('download', file.name, '下载') : ''}
         ${manage && !file.is_link && !file.is_dir && !isJar ? button('rename', file.name, '重命名') + (fileManage ? button('move', file.name, '移动') : '') + button('delete', file.name, '删除', 'class="danger"') : ''}
       </li>`;
     }).join('');
@@ -288,7 +291,7 @@ function serviceFileTreeHtml(target) {
   </div>` : '';
   return (state.legacy ? `<div class="d-note" style="color:var(--warn)">旧 Agent 只返回已知的根目录文件，完整子目录浏览需要升级 Agent。${upgrade}</div>` : '') +
     (!fileManage && manage ? '<div class="d-note" style="color:var(--warn)">新建文件夹和移动文件需要升级 Agent。</div>' : '') +
-    (manage && node && !node.file_download ? '<div class="d-note" style="color:var(--warn)">文件下载需要更新该节点 Agent。</div>' : '') +
+    (download && node && !node.file_download ? '<div class="d-note" style="color:var(--warn)">文件下载需要更新该节点 Agent。</div>' : '') +
     (state.error ? `<div class="d-note" style="color:var(--bad)">读取文件列表失败：${esc(state.error)} ${button('retry', '', '重试')}</div>` : '') +
     movePicker + branch('', false);
 }
@@ -320,7 +323,7 @@ async function serviceFileTreeAction(button) {
   } else if (action === 'view') openLogs(target.service, path);
   else if (action === 'download') {
     const file = [...state.dirs.values()].flatMap(directory => directory.entries).find(item => item.name === path);
-    if (!canServiceOperate() || !nodes.find(item => item.id === target.node)?.file_download || !file?.is_regular || file.is_link) return;
+    if (!canDownloadServiceFiles() || !nodes.find(item => item.id === target.node)?.file_download || !file?.is_regular || file.is_link) return;
     downloadTreeFile(`${target.base}/files/download?${new URLSearchParams({ path })}`, path);
   }
   else if (action === 'rename') await renameCfg(path, target);
@@ -600,11 +603,11 @@ function renderUpd() {
       <label class="check-line" style="margin:10px 0 2px"><input id="jarVerifyHealth" type="checkbox" style="width:auto" onchange="jarVerifyHealth=this.checked" ${jarVerifyHealth ? 'checked' : ''}>等待健康验收，失败自动回滚</label>
       <div class="d-note">不勾选时，重启指令下发后即完成，健康状态稍后在服务列表查看。旧 Agent 仍按原方式验收。</div>
       <div style="margin:8px 0 10px"><button class="primary" onclick="deployJar()" ${jarUploadBusy ? 'disabled' : ''}>${document.getElementById('u_jar').files.length > 1 ? '按对应关系批量更新' : '上传并重启'}</button></div></section>
-    <section class="form-sec"><h3>历史版本</h3>
+    ${roleMenuAllowed('files') ? `<section class="form-sec"><h3>历史版本</h3>
       ${backupDeleteSupportHtml()}
       ${updBakErr ? agentTooOld(updBakErr) : (bakRows
         ? `<div class="table-scroll"><table id="jarBackupTable"><thead><tr><th>备份时间</th><th>大小</th><th>备注</th><th>操作</th></tr></thead><tbody>${bakRows}</tbody></table></div>`
-        : '<div class="d-note">暂无备份，通过这里更新 JAR 后自动产生。</div>')}</section>`;
+        : '<div class="d-note">暂无备份，通过这里更新 JAR 后自动产生。</div>')}</section>` : ''}`;
   const filesPanel = `<div class="responsive-toolbar" style="margin-bottom:8px"><button onclick="pickFiles()">上传文件</button>
       ${canServiceOperate() && selectedNode.file_manage ? `<button type="button" onclick="createServiceFolder('', currentServiceFileTarget())">新建文件夹</button>` : ''}
       <span class="d-note" style="display:inline;margin:0">同名旧文件自动存 .bak；修改后通常需要重启生效</span></div>
@@ -641,7 +644,7 @@ function serviceStripHtml(svc) {
   const failing = (svc.state === 'failed' || svc.state === 'backoff') && svc.last_error;
   return `<div class="svc-strip"><div class="svc-strip-facts"><span class="tag ${esc(svc.state)}">${esc(serviceStateName(svc.state))}</span>${health}${facts.map(text => `<span>${esc(text)}</span>`).join('')}</div>
     <div class="svc-strip-actions">${canServiceOperate() ? `${serviceActive(svc) ? `<button onclick="act(${jsArg(svc.name)},'stop')">停止</button>` : `<button onclick="act(${jsArg(svc.name)},'start')">启动</button>`}` : ''}
-      <button onclick="openLogs(updSvc)">日志</button>${svc.kind === 'redis' ? '' : '<button onclick="editSpec()">编辑配置</button>'}${canOperate() ? `<button class="danger" onclick="removeSvc(updSvc)">删除</button>` : ''}</div>
+      <button onclick="openLogs(updSvc)">日志</button>${svc.kind === 'redis' ? '' : '<button onclick="editSpec()">编辑配置</button>'}${canRemoveService() ? `<button class="danger" onclick="removeSvc(updSvc)">删除</button>` : ''}</div>
     ${failing ? `<div class="svc-strip-error">${esc(svc.last_error)}</div>` : ''}</div>`;
 }
 
@@ -655,7 +658,8 @@ function updTabList(svc) {
   if (!svc.frontend_only) list.push(['files', ['nacos', 'minio', 'rustfs', 'redis', 'tomcat', 'container'].includes(svc.kind) ? '文件' : '配置文件']);
   if (serviceDeploysJar(svc) || ['minio', 'rustfs'].includes(svc.kind) && (svc.web_dirs || []).length) list.push(web);
   if (!['redis', 'nacos', 'minio', 'rustfs'].includes(svc.kind) && ngRowData && !ngRowData.error && (ngRowData.configured || ngRowData.conf_ok)) list.push(['proxy', '反向代理']);
-  return list;
+  // Files and front-end directories are read through the "文件与备份" menu.
+  return roleMenuAllowed('files') ? list : list.filter(([key]) => key !== 'files' && key !== 'web');
 }
 
 function updTabsHtml(svc, node, panels) {
@@ -680,7 +684,7 @@ function binaryOverviewHtml(svc) {
 // 其它在线机器上有同名服务的，可勾选一起部署
 function jarTargetsHtml() {
   if (document.getElementById('u_jar').files.length > 1) return '';
-  const others = nodes.filter(n => n.id !== selId && n.online &&
+  const others = nodes.filter(n => jarSyncTarget(n, selId) &&
     (n.services || []).some(s => s.name === updSvc));
   if (!others.length) return '';
   return `<div style="margin-top:8px">
@@ -804,7 +808,7 @@ function refreshExpandedWebTree(target, path = '') { return refreshExpandedTree(
 function webFileTreeHtml(target) {
   const state = webTreeState(target);
   const node = nodes.find(item => item.id === target.node);
-  const button = (action, path, text, extra = '') => `<button type="button" data-tree-key="${esc(target.key)}" data-tree-path="${esc(path)}" data-tree-action="${action}" onclick="webTreeAction(this)" ${extra}>${text}</button>`;
+  const button = (action, path, text, extra = '') => `<button type="button" data-tree-key="${esc(target.key)}" data-tree-path="${esc(path)}" data-tree-action="${action}" data-role-action="${['edit','delete'].includes(action) ? 'service.file' : ''}" onclick="webTreeAction(this)" ${extra}>${text}</button>`;
   const branch = (path, nested) => {
     const directory = treeDirectory(state, path);
     let rows = directory.entries.map(file => {
@@ -815,9 +819,9 @@ function webFileTreeHtml(target) {
       return `<li role="treeitem" data-file-path="${esc(file.name)}" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:5px 0;list-style:none">
         <span style="min-width:0;overflow-wrap:anywhere">${file.is_link ? '🔗' : '📄'} ${label}</span>
         <span style="font-size:11px;color:var(--muted)">${file.is_link ? '符号链接（不展开）' : fmtSize(Number(file.size) || 0)} ${esc(file.mod_time || '')}</span>
-        ${!file.is_link && file.editable ? button('edit', file.name, '编辑') : ''}
-        ${!file.is_link && file.is_regular && node?.file_download && canServiceOperate() ? button('download', file.name, '下载') : ''}
-        ${!file.is_link && canManageFilesAndBackups() ? button('delete', file.name, '删除', 'class="danger"') : ''}</li>`;
+        ${!file.is_link && file.editable && assignedRoleAction('service.file', canServiceOperate()) ? button('edit', file.name, '编辑') : ''}
+        ${!file.is_link && file.is_regular && node?.file_download && canDownloadServiceFiles() ? button('download', file.name, '下载') : ''}
+        ${!file.is_link && assignedRoleAction('service.file', canServiceOperate()) ? button('delete', file.name, '删除', 'class="danger"') : ''}</li>`;
     }).join('');
     if (directory.busy) rows += '<li role="none" style="list-style:none;color:var(--muted);margin:6px 0">正在读取目录…</li>';
     else if (!directory.loaded && !directory.error) rows += '<li role="none" style="list-style:none;color:var(--muted)">等待展开目录…</li>';
@@ -864,7 +868,7 @@ async function webTreeAction(button) {
   else if (action === 'edit') await editCfg(path, target.scope, target);
   else if (action === 'download') {
     const file = [...state.dirs.values()].flatMap(directory => directory.entries).find(item => item.name === path);
-    if (!canServiceOperate() || !nodes.find(item => item.id === target.node)?.file_download || !file?.is_regular || file.is_link) return;
+    if (!canDownloadServiceFiles() || !nodes.find(item => item.id === target.node)?.file_download || !file?.is_regular || file.is_link) return;
     downloadTreeFile(`${target.base}/files/download?${new URLSearchParams({ scope: target.scope, path })}`, path);
   }
   else if (action === 'delete') await delCfg(path, target.scope, target);
@@ -891,8 +895,9 @@ function toggleRemoteWebEditor() {
 
 function remoteWebEditorHtml() {
   if (!remoteWebEditorOpen || !canManageFilesAndBackups()) return '';
-  const available = nodes.filter(node => node.id !== updNodeId && node.online);
-  if (!available.length) return '<div class="d-note" style="color:var(--warn)">没有其他在线机器；先连接目标 Agent。</div>';
+  // Links stay within one controller: local with local, a child's with that child's.
+  const available = nodes.filter(node => node.id !== updNodeId && node.online && nodeOwner(node.id) === nodeOwner(updNodeId));
+  if (!available.length) return '<div class="d-note" style="color:var(--warn)">同一控制端下没有其他在线机器；先连接目标 Agent。</div>';
   if (!available.some(node => node.id === remoteWebDraft.node)) remoteWebDraft.node = available[0].id;
   const targetNode = available.find(node => node.id === remoteWebDraft.node);
   const services = (targetNode.services || []).filter(service => (service.web_dirs || []).length);
@@ -955,13 +960,13 @@ function webSectionHtml(svc) {
     <section class="form-sec"><h3>前端目录</h3>
     <div class="responsive-toolbar" style="margin-bottom:8px">
       <select id="webDirSelect" onchange="updWebIdx=parseInt(this.value,10);loadUpdData()">${sel}</select>
-      <button type="button" id="webDirNoteBtn" onclick="editWebDirNote()" ${canManageFilesAndBackups() && targetNode && targetNode.web_dir_notes ? '' : 'disabled'} title="${canManageFilesAndBackups() && targetNode && targetNode.web_dir_notes ? '给所选前端目录设置显示备注，不改变实际路径' : '请先升级目标 Agent，再设置前端目录备注'}">设置备注</button>
+      <button type="button" id="webDirNoteBtn" onclick="editWebDirNote()" ${assignedRoleAction('service.edit', canServiceOperate()) && targetNode && targetNode.web_dir_notes ? '' : 'disabled'} title="${assignedRoleAction('service.edit', canServiceOperate()) && targetNode && targetNode.web_dir_notes ? '给所选前端目录设置显示备注，不改变实际路径' : '请先升级目标 Agent，再设置前端目录备注'}">设置备注</button>
       <button id="webUploadDirBtn" class="primary" onclick="pickWebUp(true)" ${folderDisabled}>上传文件夹（完整替换）</button>
       <button id="webUploadFilesBtn" onclick="pickWebUp(false)" ${disabled}>上传文件</button>
       <button onclick="renameWebDir()">重命名目录</button>
       <button onclick="addWebDir()">＋ 添加目录</button>
       <button onclick="toggleRemoteWebEditor()">关联其他机器目录</button>
-      <button class="danger" onclick="removeWebDir()">移除目录</button>
+      <button class="danger" data-role-action="${target?.remote ? 'service.file' : 'service.edit'}" onclick="removeWebDir()">移除目录</button>
     </div>
     <div class="d-note">${target?.remote ? '远程机器 ' + esc(target.label) + ' · ' : ''}${esc(cur)}　更新前先备份旧目录；上传文件夹会完整替换并清理旧资源，上传文件只覆盖所选文件。空目录首次发布跳过备份。</div>
     ${targetNode && !targetNode.web_backups ? `<div class="d-note" style="color:var(--bad)">目标 Agent 尚不支持前端自动备份，请先升级目标 Agent 后再上传更新。
@@ -1007,7 +1012,7 @@ function pruneWebDirNotes(spec) {
 
 async function editWebDirNote() {
   const target = currentWebTarget(), node = target && nodes.find(n => n.id === target.node);
-  if (!canManageFilesAndBackups() || !target || !node || !node.web_dir_notes || !webTargetIsCurrent(target)) { toast('目标已变化或 Agent 尚不支持前端目录备注。', true); return; }
+  if (!assignedRoleAction('service.edit', canServiceOperate()) || !target || !node || !node.web_dir_notes || !webTargetIsCurrent(target)) { toast('目标已变化或 Agent 尚不支持前端目录备注。', true); return; }
   const service = (node.services || []).find(item => item.name === target.service);
   const oldNote = (service?.web_dir_notes || {})[target.path] || '';
   const answer = prompt(`设置前端目录显示备注（可留空清除）：\n${target.path}\n下拉框会显示“备注（${baseName(target.path)}）”，实际路径不变。`, oldNote);

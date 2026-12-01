@@ -1,4 +1,4 @@
-// ---- 操作任务与操作记录（仅管理员可见）----
+// ---- 操作任务与操作记录 ----
 let operationState = { active: [], recent: [], upgrade: { state: 'idle' } };
 let operationReadBusy = false, operationReadAt = 0;
 
@@ -9,7 +9,7 @@ function activeOperationCount() {
 
 function renderOperationTasks() {
   const wrap = document.getElementById('operationWrap'), count = document.getElementById('operationCount');
-  if (!wrap || !count || !canManage()) return;
+  if (!wrap || !count || !canReadOperations()) return;
   const active = operationState.active || [], upgrade = operationState.upgrade || {};
   count.textContent = `进行中 ${activeOperationCount()} 项`;
   const rows = active.map(task => {
@@ -52,13 +52,13 @@ async function cancelOperation(id) {
   } catch (e) { toast(e.message, true); await loadOperations(true); }
 }
 
-async function loadOperations(force = false) {
-  if (!canManage() || !document.getElementById('operationWrap') || operationReadBusy || (!force && Date.now() - operationReadAt < 2500)) return operationState;
+async function loadOperations(force = false, periodic = false) {
+  if (!canReadOperations() || !document.getElementById('operationWrap') || operationReadBusy || (!force && Date.now() - operationReadAt < 2500)) return operationState;
   operationReadBusy = true;
   try {
     operationState = await api('GET', '/api/operations');
     operationReadAt = Date.now();
-    renderOperationTasks();
+    if (!(periodic && selectingIn(document.getElementById('operationWrap')))) renderOperationTasks();
   } catch (e) {
     const wrap = document.getElementById('operationWrap');
     if (wrap) wrap.innerHTML = '<div class="d-note" style="color:var(--bad)">读取操作任务失败：' + esc(e.message) + '</div>';
@@ -66,7 +66,7 @@ async function loadOperations(force = false) {
   return operationState;
 }
 
-setInterval(() => { if (!selId && canManage()) loadOperations(true); }, 3000);
+setInterval(() => { if (!selId && canReadOperations() && !selectingIn(document.getElementById('operationWrap'))) loadOperations(true, true); }, 3000);
 
 // ---- 操作记录（审计，管理身份可见）----
 let auditOpen = false;

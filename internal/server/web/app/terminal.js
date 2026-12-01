@@ -46,7 +46,7 @@ function newTerminalRun(node, id) { return { node, id, offset: 0, text: '', tail
 
 function openTerminal() {
   const node = nodes.find(item => item.id === selId);
-  if (!canManage() || !node || !node.online || !node.terminal_exec) return;
+  if (!assignedRoleAction('machine.terminal', canManage()) || !node || !node.online || !node.terminal_exec) return;
   const state = terminalState = { node: node.id, stream: !!node.terminal_stream, busy: false, run: null };
   document.getElementById('terminalTitle').textContent = '远程终端命令 · ' + (node.label || node.name);
   document.getElementById('terminalCommand').value = '';

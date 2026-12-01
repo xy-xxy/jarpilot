@@ -11,7 +11,7 @@ function pageRefreshMs() {
 
 function applyPageRefresh(ms) {
   if (pageTimer) { clearInterval(pageTimer); pageTimer = null; }
-  if (ms > 0) pageTimer = setInterval(refresh, ms);
+  if (ms > 0) pageTimer = setInterval(() => refresh(false, true), ms);
 }
 
 function pageRefreshChanged() {
@@ -53,8 +53,10 @@ let accountRoles = [], roleMenuCatalog = [], roleActionCatalog = [];
 function roleLabel(role) { return accountRoles.find(item => item.id === role)?.name || ({admin:'超级管理员 admin',manager:'管理员',operator:'运维',developer:'开发',viewer:'只读'})[role] || role; }
 function roleMenuAllowed(id) { return myRoleMenus === null || myRoleMenus.has(id); }
 function roleActionAllowed(id) { return myRoleActions === null || myRoleActions.has(id); }
+// A button's data-role-action names the operation it needs, "" for none (it
+// only reads); "a|b" means either. Without it, the onclick decides.
 function roleControlAction(button) {
-  if (button.dataset.roleAction) return button.dataset.roleAction;
+  if (button.hasAttribute('data-role-action')) return button.dataset.roleAction;
   const action = button.getAttribute('onclick') || '';
   for (const [pattern, permission] of [
     [/openAddNode|addDial|reconnectDial|setDialCertificate/, 'machine.add'],
@@ -74,19 +76,21 @@ function roleControlAction(button) {
     [/toggleContainer|addContainer|importDockerRun/, 'service.add.container'],
     [/toggleTomcat|addTomcat/, 'service.add.tomcat'],
     [/toggleExistingService|saveExistingService/, 'service.add.existing'],
-    [/batchAct|act\(['"](?:start|stop|restart)|restartFromDrawer/, 'service.control'],
-    [/deployJar|pickUpdateJar|doRollback|updateContainerImage|rollbackContainerImage/, 'service.jar'],
-    [/editSpec|saveSpec|removeSvc|submitRemoveSvc|switchNacosMode|openNacosManager|nacosSaveNamespace|nacosEdit|nacosDelete|nacosPublishConfig|nacosInitializeAdmin/, 'service.edit'],
+    [/batchAct|\bact\([^)]*['"](?:start|stop|restart)['"]|restartFromDrawer/, 'service.control'],
+    [/doRollback/, 'service.jar|service.backup'],
+    [/deployJar|pickUpdateJar|updateContainerImage|rollbackContainerImage/, 'service.jar'],
+    [/editSpec|saveSpec|removeSvc|submitRemoveSvc|openNacosManager|nacosSaveNamespace|nacosEdit|nacosDelete|nacosPublishConfig|nacosInitializeAdmin|addWebDir|editWebDirNote/, 'service.edit'],
+    [/switchNacosMode/, 'service.file'],
     [/openNacosDatabase|saveNacosDatabase|testNacosDatabase|initNacosDatabase|uploadNacosJars/, 'service.file'],
-    [/pickFiles|pickWebUp|pushFile|uploadWeb|webUpload|serviceFileTree|createServiceFolder|confirmServiceFileMove|saveRemoteWebLink|removeWebDir|renameWebDir|editWebDirNote|saveCfg/, 'service.file'],
+    [/pickFiles|pickWebUp|pushFile|uploadWeb|webUpload|serviceFileTree|createServiceFolder|confirmServiceFileMove|saveRemoteWebLink|removeWebDir|renameWebDir|saveCfg|editCfg|compareFile/, 'service.file'],
     [/deleteBackup|editBackupNote|rollbackWebBackup/, 'service.backup'],
     [/rollbackRelease/, 'release.rollback'],
     [/ackEvents/, 'monitoring.ack'],
     [/clearLog|clearCurrentLog/, 'service.logs'],
     [/openServiceConsole/, 'service.console'],
-    [/toggleDBAdd|saveDB|dbConnectionAction|dbSave|dbDelete|dbExpire|dbNewRedisKey/, 'database.manage'],
+    [/toggleDBAdd|saveDB|dbSave|dbDelete|dbExpire|dbNewRedisKey/, 'database.manage'],
     [/runDBQuery|executeDBQuery|dbQuery/, 'database.query'],
-    [/ngUpload|ngSave|ngDelete|ngReload|ngQuickOp|ngQuickReload|ngExec|ngTreeAction|ngEditExec|ngUseDiscovered|editProxyCfg|saveProxyCfg|openCrestConsole/, 'proxy.manage'],
+    [/ngUpload|ngSave|ngDelete|ngReload|ngQuick|ngExec|ngTreeAction|ngEditExec|ngUseDiscovered|ngDeployPackage|editProxyCfg|saveProxyCfg|openCrestConsole/, 'proxy.manage'],
     [/pickJdk|delJdk|registerExistingJdk|unregisterJdk|uploadJdkCert|chooseJdkCert/, 'jdk.manage'],
     [/createAccount|saveAccountRole|resetAccountPassword|deleteAccount|saveAccountNodeAccess/, 'accounts.manage'],
     [/cancelOperation/, 'operations.cancel']
@@ -121,7 +125,7 @@ function applyRoleControlVisibility(root = document) {
   roleControlElements(root, 'button[onclick], button[data-role-action]').forEach(button => {
     const permission = roleControlAction(button);
     const menu = roleControlMenu(button);
-    if ((!permission || roleActionAllowed(permission)) && (!menu || roleMenuAllowed(menu))) delete button.dataset.roleHidden;
+    if ((!permission || permission.split('|').some(roleActionAllowed)) && (!menu || roleMenuAllowed(menu))) delete button.dataset.roleHidden;
     else button.dataset.roleHidden = '1';
   });
 }
@@ -145,7 +149,10 @@ api('GET', '/api/me').then(d => {
     const badge = document.getElementById('roleBadge');
     badge.textContent = (d.role_name || roleLabel(myRoleID)) + '模式';
     badge.style.display = '';
-    if (selId === null) { builtFor = null; renderMain(); }
+    // The home page uses every script; /api/me can answer before the last ones load.
+    const rerender = () => { if (selId === null) { builtFor = null; renderMain(); } };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', rerender, { once: true });
+    else rerender();
   }
   restoreServerUpgradeWatch();
   renderServerUpgrade();

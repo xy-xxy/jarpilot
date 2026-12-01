@@ -333,42 +333,45 @@ type NodeInfo struct {
 	DBData                 bool   `json:"db_data,omitempty"`
 	// DBTypes lists the database types connections may use; Agents that do not
 	// send it know redis, mysql, oracle and dm.
-	DBTypes              []string `json:"db_types,omitempty"`
-	SQLBatch             bool     `json:"sql_batch,omitempty"`
-	MachineReboot        bool     `json:"machine_reboot,omitempty"`
-	RebootControl        bool     `json:"reboot_control,omitempty"`
-	FileManage           bool     `json:"file_manage,omitempty"`
-	FileDownload         bool     `json:"file_download,omitempty"`
-	FrontendOnly         bool     `json:"frontend_only,omitempty"`
-	NginxDirManage       bool     `json:"nginx_dir_manage,omitempty"`
-	NginxFileRename      bool     `json:"nginx_file_rename,omitempty"`
-	CrestDiscovery       bool     `json:"crest_discovery,omitempty"`
-	LatencyProbe         bool     `json:"latency_probe,omitempty"`
-	JarPreflight         bool     `json:"jar_preflight,omitempty"`
-	SafeDeploy           bool     `json:"safe_deploy,omitempty"`
-	NacosInstall         bool     `json:"nacos_install,omitempty"`
-	NacosManage          bool     `json:"nacos_manage,omitempty"`
-	BinaryServiceInstall bool     `json:"binary_service_install,omitempty"`
-	BinaryPackages       bool     `json:"binary_packages,omitempty"`
-	NacosMode            bool     `json:"nacos_mode,omitempty"`
-	NacosDatabase        bool     `json:"nacos_database,omitempty"`
-	RemoveFiles          bool     `json:"remove_files,omitempty"`
-	DiskMount            bool     `json:"disk_mount,omitempty"`
-	ServiceConsole       bool     `json:"service_console,omitempty"`
-	CrestConsole         bool     `json:"crest_console,omitempty"`
-	JdkCertImport        bool     `json:"jdk_cert_import,omitempty"`
-	JdkRegister          bool     `json:"jdk_register,omitempty"`
-	MachineEnv           bool     `json:"machine_env,omitempty"`
-	SystemTime           bool     `json:"system_time,omitempty"`
-	TerminalExec         bool     `json:"terminal_exec,omitempty"`
-	TerminalStream       bool     `json:"terminal_stream,omitempty"`
-	Containers           bool     `json:"containers,omitempty"`
-	MachineFiles         bool     `json:"machine_files,omitempty"`
-	MachineFileAdvanced  bool     `json:"machine_file_advanced,omitempty"`
-	MachineFileMkdir     bool     `json:"machine_file_mkdir,omitempty"`
-	MachineWebProxy      bool     `json:"machine_web_proxy,omitempty"`
-	RelayPipeline        bool     `json:"relay_pipeline,omitempty"`
-	EncryptedControl     bool     `json:"encrypted_control,omitempty"`
+	DBTypes         []string `json:"db_types,omitempty"`
+	SQLBatch        bool     `json:"sql_batch,omitempty"`
+	MachineReboot   bool     `json:"machine_reboot,omitempty"`
+	RebootControl   bool     `json:"reboot_control,omitempty"`
+	FileManage      bool     `json:"file_manage,omitempty"`
+	FileDownload    bool     `json:"file_download,omitempty"`
+	FrontendOnly    bool     `json:"frontend_only,omitempty"`
+	NginxDirManage  bool     `json:"nginx_dir_manage,omitempty"`
+	NginxFileRename bool     `json:"nginx_file_rename,omitempty"`
+	// NginxInstall: the Agent installs nginx or Crest from a package into a
+	// directory (PutFilePayload.Dest "install") and sets the paths itself.
+	NginxInstall         bool `json:"nginx_install,omitempty"`
+	CrestDiscovery       bool `json:"crest_discovery,omitempty"`
+	LatencyProbe         bool `json:"latency_probe,omitempty"`
+	JarPreflight         bool `json:"jar_preflight,omitempty"`
+	SafeDeploy           bool `json:"safe_deploy,omitempty"`
+	NacosInstall         bool `json:"nacos_install,omitempty"`
+	NacosManage          bool `json:"nacos_manage,omitempty"`
+	BinaryServiceInstall bool `json:"binary_service_install,omitempty"`
+	BinaryPackages       bool `json:"binary_packages,omitempty"`
+	NacosMode            bool `json:"nacos_mode,omitempty"`
+	NacosDatabase        bool `json:"nacos_database,omitempty"`
+	RemoveFiles          bool `json:"remove_files,omitempty"`
+	DiskMount            bool `json:"disk_mount,omitempty"`
+	ServiceConsole       bool `json:"service_console,omitempty"`
+	CrestConsole         bool `json:"crest_console,omitempty"`
+	JdkCertImport        bool `json:"jdk_cert_import,omitempty"`
+	JdkRegister          bool `json:"jdk_register,omitempty"`
+	MachineEnv           bool `json:"machine_env,omitempty"`
+	SystemTime           bool `json:"system_time,omitempty"`
+	TerminalExec         bool `json:"terminal_exec,omitempty"`
+	TerminalStream       bool `json:"terminal_stream,omitempty"`
+	Containers           bool `json:"containers,omitempty"`
+	MachineFiles         bool `json:"machine_files,omitempty"`
+	MachineFileAdvanced  bool `json:"machine_file_advanced,omitempty"`
+	MachineFileMkdir     bool `json:"machine_file_mkdir,omitempty"`
+	MachineWebProxy      bool `json:"machine_web_proxy,omitempty"`
+	RelayPipeline        bool `json:"relay_pipeline,omitempty"`
+	EncryptedControl     bool `json:"encrypted_control,omitempty"`
 }
 
 type Message struct {
@@ -433,6 +436,14 @@ type PutFilePayload struct {
 	Note        string `json:"note,omitempty"`
 	// Extract 上传的是 zip 包：解压到目标目录（Path 为子目录，可为空）
 	Extract bool `json:"extract,omitempty"`
+	// StripTop drops the one folder every entry of the zip sits in, as the
+	// official nginx zip has (nginx-1.26.2/…).
+	StripTop bool `json:"strip_top,omitempty"`
+	// ProxyType and Overwrite are for Dest "install": Path is then the
+	// absolute install directory, and a directory that already has files is
+	// written into only with Overwrite.
+	ProxyType string `json:"proxy_type,omitempty"`
+	Overwrite bool   `json:"overwrite,omitempty"`
 	// SyncDirectory replaces one backed-up web root with the uploaded ZIP tree.
 	SyncDirectory   bool   `json:"sync_directory,omitempty"`
 	DownloadBaseURL string `json:"download_base_url,omitempty"`

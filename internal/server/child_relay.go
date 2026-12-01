@@ -85,9 +85,9 @@ func (relay *childRelay) allowed(p principal) bool {
 	case "web":
 		return relay.api.machineWebAllowedPrincipal(p)
 	case "crest":
-		return canManageProxy(p.Role)
+		return relay.api.consoleRoleAllowed(p, "/api/nodes/n/nginx/console", canManageProxy)
 	default:
-		return canAddService(p.Role)
+		return relay.api.consoleRoleAllowed(p, "/api/nodes/n/services/s/console", canAddService)
 	}
 }
 

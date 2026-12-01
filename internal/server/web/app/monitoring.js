@@ -11,15 +11,15 @@ function fmtDateTime(value) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { hour12: false });
 }
 
-function canAckEvents() { return svUpgradeRoleReady && myRole !== 'viewer' && roleActionAllowed('monitoring.ack'); }
+function canAckEvents() { return assignedRoleAction('monitoring.ack', myRole !== 'viewer'); }
 
-async function loadEvents() {
+async function loadEvents(periodic = false) {
   if (!svUpgradeRoleReady || !roleMenuAllowed('monitoring')) return;
   try {
     const data = await api('GET', '/api/events?n=300');
     eventState = { events: Array.isArray(data?.events) ? data.events : [], pending: Number(data?.pending) || 0, loaded: true, error: '' };
   } catch (e) { eventState.error = e.message; }
-  renderEvents();
+  if (!(periodic && selectingIn(document.getElementById('eventsWrap')))) renderEvents();
   renderAlertBadge();
 }
 
@@ -79,7 +79,7 @@ async function ackEvents(ids, all) {
   } catch (e) { toast('确认告警失败：' + e.message, true); }
 }
 
-setInterval(loadEvents, 15000);
+setInterval(() => { if (!selectingIn(document.getElementById('eventsWrap'))) loadEvents(true); }, 15000);
 
 // ---- 资源历史曲线 ----
 let historyRange = (() => { try { return localStorage.getItem('jp_hist_range') || '24h'; } catch (_) { return '24h'; } })();
@@ -228,7 +228,7 @@ let releaseService = '';
 let releaseItems = [];
 let releaseBusy = false;
 
-function canRollbackReleases() { return svUpgradeRoleReady && myRole !== 'viewer' && roleMenuAllowed('releases') && roleActionAllowed('release.rollback'); }
+function canRollbackReleases() { return roleMenuAllowed('releases') && assignedRoleAction('release.rollback', myRole !== 'viewer'); }
 
 async function openReleases(service = '') {
   releaseService = service || '';
@@ -261,6 +261,7 @@ function renderReleases() {
     const targets = r.targets || [], ok = targets.filter(t => t.ok).length;
     const detail = targets.map(t => `${t.node_name || t.node}：${t.ok ? '成功' : t.skipped ? '跳过' : '失败'}${t.error ? '（' + t.error + '）' : ''}`).join('\n');
     const rollback = r.rollback ? `<span title="${esc((r.rollback.results || []).map(t => `${t.node_name || t.node}：${t.ok ? '已回退' : t.skipped ? '跳过' : '失败'}${t.error ? '（' + t.error + '）' : ''}`).join('\n'))}">${esc(fmtDateTime(r.rollback.time))} 由 ${esc(r.rollback.user || '')} 回退</span>`
+      : releaseRollbackable(r) && canRollbackReleases() && r.partial ? '<span class="d-note" title="这次发布还涉及当前账号看不到的机器，只能由能看到全部这些机器的账号整批回退。">含无权机器</span>'
       : releaseRollbackable(r) && canRollbackReleases() ? `<button type="button" class="danger" data-role-action="release.rollback" ${releaseBusy ? 'disabled' : ''} onclick="rollbackRelease(${jsArg(r.id)})">整批回退</button>` : '<span class="d-note">-</span>';
     return `<tr><td>${esc(fmtDateTime(r.time))}</td><td>${esc(r.service)}</td><td title="SHA256 ${esc(r.sha256)}">${esc(r.file || '-')}<br><span class="d-note">${esc(fmtSize(r.size))}${r.note ? ' · ' + esc(r.note) : ''}</span></td>
       <td>${esc(r.user || '-')}</td><td title="${esc(detail)}"><span class="tag ${ok === targets.length ? 'ok' : ok ? 'backoff' : 'failed'}">${ok}/${targets.length} 台成功</span></td><td>${rollback}</td></tr>`;

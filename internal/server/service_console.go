@@ -254,9 +254,24 @@ func (p *consolePortals) consoleAllowed(principal principal, service string) boo
 		return p.api.machineWebAllowedPrincipal(principal)
 	}
 	if service == "@crest" {
-		return canManageProxy(principal.Role)
+		return p.api.consoleRoleAllowed(principal, "/api/nodes/n/nginx/console", canManageProxy)
 	}
-	return canAddService(principal.Role)
+	return p.api.consoleRoleAllowed(principal, "/api/nodes/n/services/s/console", canAddService)
+}
+
+// consoleRoleAllowed judges a console page and each request through it the
+// way the request that opened it was judged: by the role's effective role
+// for that request and the operation it needs, so that a role granted the
+// operation beyond its base is not turned away once the page opens.
+func (a *apiServer) consoleRoleAllowed(p principal, path string, allowed func(role string) bool) bool {
+	if a.accounts == nil {
+		return allowed(p.Role)
+	}
+	roleID := p.RoleID
+	if roleID == "" {
+		roleID = p.Role
+	}
+	return allowed(a.accounts.effectiveRole(roleID, p.Role, http.MethodPost, path)) && a.accounts.actionAllowed(roleID, http.MethodPost, path)
 }
 
 func (a *apiServer) handleServiceConsole(w http.ResponseWriter, r *http.Request, nodeID, service string) {

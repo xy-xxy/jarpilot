@@ -33,15 +33,34 @@ type Config struct {
 	// ViewerPassword 只读密码：仅可查看节点/服务状态与日志，不能执行任何变更操作
 	ViewerPassword string `yaml:"viewer_password,omitempty"`
 	// DialAgents 正向连接：控制端主动拨号连这些 agent（IP:端口）
-	DialAgents  []string `yaml:"dial_agents,omitempty"`
-	TLSCertFile string   `yaml:"tls_cert_file,omitempty"`
-	TLSKeyFile  string   `yaml:"tls_key_file,omitempty"`
+	DialAgents  stringList `yaml:"dial_agents,omitempty"`
+	TLSCertFile string     `yaml:"tls_cert_file,omitempty"`
+	TLSKeyFile  string     `yaml:"tls_key_file,omitempty"`
 	// AllowedOrigins limits browser WebSocket and mutating API request origins.
-	AllowedOrigins []string `yaml:"allowed_origins,omitempty"`
+	AllowedOrigins stringList `yaml:"allowed_origins,omitempty"`
 	// TrustedProxies are proxy peer IPs/CIDRs allowed to supply X-Forwarded-For.
-	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
-	DialTLS        bool     `yaml:"dial_tls,omitempty"`
-	DialTLSCAFile  string   `yaml:"dial_tls_ca_file,omitempty"`
+	TrustedProxies stringList `yaml:"trusted_proxies,omitempty"`
+	DialTLS        bool       `yaml:"dial_tls,omitempty"`
+	DialTLSCAFile  string     `yaml:"dial_tls_ca_file,omitempty"`
+}
+
+// stringList is a list setting, written one item per line after "- ".
+// Written on the same line as its name, it is refused with the line and the
+// form to use, instead of yaml's "cannot unmarshal !!str into []string".
+type stringList []string
+
+func (l *stringList) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode && node.Value != "" {
+		return fmt.Errorf("第 %d 行的 %s 要写成列表：冒号后换行，下一行写“  - %s”，每项一行", node.Line, node.Value, node.Value)
+	}
+	var items []string
+	if node.Kind != yaml.ScalarNode {
+		if err := node.Decode(&items); err != nil {
+			return err
+		}
+	}
+	*l = items
+	return nil
 }
 
 func DefaultDataDir() string {
@@ -117,6 +136,11 @@ func LoadOrInitConfig(path string) (*Config, error) {
 		}
 		cfg.PublicURL = base
 	}
+	// An origin copied from the address bar often ends in "/"; the browser
+	// sends it without one.
+	for i, origin := range cfg.AllowedOrigins {
+		cfg.AllowedOrigins[i] = strings.TrimRight(strings.TrimSpace(origin), "/")
+	}
 	if cfg.BasePath != "" {
 		cfg.BasePath = strings.TrimSuffix(cfg.BasePath, "/")
 		if !validBasePath(cfg.BasePath) {
@@ -175,4 +199,14 @@ func isExternallyBound(addr string) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip == nil || !ip.IsLoopback()
+}
+
+// usableOrigin reports whether an allowed_origins entry can match a browser:
+// "scheme://host:port", or the older "host:port" form.
+func usableOrigin(origin string) bool {
+	if strings.Contains(origin, "://") {
+		_, ok := parseOrigin(origin)
+		return ok
+	}
+	return origin != ""
 }

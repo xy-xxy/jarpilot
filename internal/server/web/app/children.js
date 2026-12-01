@@ -79,7 +79,7 @@ function syncChildCAInput() {
 
 async function renderChildServers() {
   const w = document.getElementById('childrenWrap');
-  if (!w || !canManage()) { if (w) w.innerHTML = ''; return; }
+  if (!w || !canSeeChildren()) { if (w) w.innerHTML = ''; return; }
   drawChildServers(w);
   const request = ++childServersRequest;
   try {

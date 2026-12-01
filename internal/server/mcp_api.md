@@ -531,7 +531,7 @@ OperationView: `{id:"<n>", client_id?, username, role, ip, method, path, started
 - Body `{operation_id, client_id}` (both required). Only operations on upload routes qualify.
 - Response **202** `{message}`. 404 if not found; 409 if not cancellable or already requested. Any signed-in account.
 
-`GET /api/operations`: everything in flight. `mgr`, menu operations.
+`GET /api/operations`: everything in flight. Menu operations (machines the account cannot see are left out).
 - Response `{active:[OperationView], recent:[AuditEntry ×20], upgrade:{id, state, message, username, updated_at}}`.
 
 `POST /api/operations/{id}/cancel`: cancel any visible operation. `mgr`, act operations.cancel.
@@ -546,7 +546,7 @@ It cannot be cancelled once a single step has been sent to the Agent, nor at all
 
 ## Audit
 
-`GET /api/audit?n=` (default 200, at most 1000): change history, newest first. Only non-GET requests are recorded. `mgr`, menu operations.
+`GET /api/audit?n=` (default 200, at most 1000): change history, newest first. Only non-GET requests are recorded. Menu operations.
 - Response `{entries:[{time, role, username?, ip, method, path, status, duration_ms?, via?, tool?, command?, result?, command_id?, query?, request?, exit?}]}`. `via` = `"MCP · <token name>"` for MCP calls.
 - `command` (full terminal command, or the SQL / Redis command of `db/{name}/query` up to 64 KiB), `result` (for a database query: `返回 N 行`, `影响 N 行`, `批量 …` or `失败：<error>`; never the data), `query` and `request` (the JSON body, secrets shown as `（已隐藏）`, file contents as their size) are returned to the super admin only.
 - When a streamed terminal command ends, an entry with `method:"END"`, `path:"/api/nodes/{id}/terminal/{cmdId}"`, the `command` again and `exit:{code, timed_out?, stopped?, unknown?}` is written; it and the start entry carry the same `command_id`. A command run to the end in one request (`POST …/terminal`) is one entry with `exit`. Output is never recorded.

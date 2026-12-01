@@ -196,7 +196,7 @@ function applySvTimer() {
   const ms = svMs();
   if (ms > 0) {
     svTimer = setInterval(() => {
-      if (selId === null && document.getElementById('svData')) loadServerInfo();
+      if (selId === null && document.getElementById('svData') && !selectingIn(document.getElementById('svData'), document.getElementById('svMeta'))) loadServerInfo(true);
     }, ms);
   }
 }
@@ -248,12 +248,13 @@ function machineLinkTile() {
   return siTile('机器连接', `<span class="cpu-summary"><b>${online.length} / ${nodes.length}</b><span class="lbl">在线${offline ? ` · <span class="err-text">${offline} 离线</span>` : ''}</span></span><span class="sit-lines">${lines.join('')}</span>`, null);
 }
 
-async function loadServerInfo() {
+async function loadServerInfo(periodic = false) {
   const box = document.getElementById('svData');
   if (!box || svBusy) return;
   svBusy = true;
   try {
     const d = await api('GET', '/api/server/info');
+    if (periodic && selectingIn(box, document.getElementById('svMeta'))) return; // selected while the reading was on its way
     const versionChanged = svVersion !== (d.version || '');
     svVersion = d.version || '';
     if (versionChanged) renderBatchUp();
@@ -263,6 +264,7 @@ async function loadServerInfo() {
     renderServerUpgrade();
     if (svUpgradeRoleReady && myRole === 'admin' && svUpgradeInfo.busy && !svUpgrade.busy && svUpgrade.phase === 'idle') startServerUpgradeWatch('');
     rememberMachineMetrics(serverMetricsKey, s);
+    box.removeAttribute('aria-busy');
     box.innerHTML =
       cpuTile(s) +
       siTile('内存', memoryMiniView(s), null) +
@@ -277,6 +279,9 @@ async function loadServerInfo() {
         · 启动于 ${esc(d.started_at)}${serverMetaFacts(d)}</div>`;
     }
   } catch (e) {
+    box.removeAttribute('aria-busy');
     box.innerHTML = '<span class="lbl">读取失败: ' + esc(e.message) + '</span>';
+    const meta = document.getElementById('svMeta');
+    if (meta && meta.querySelector('.sv-meta-skeleton')) meta.innerHTML = '';
   } finally { svBusy = false; }
 }

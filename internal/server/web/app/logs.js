@@ -94,7 +94,7 @@ function logLiveChanged() {
   stopLogTimer();
   const ms = parseInt(document.getElementById('logLiveSel').value, 10);
   if (ms > 0) {
-    logTimer = setInterval(() => { if (logSvc) refreshLogs(true); }, ms);
+    logTimer = setInterval(() => { if (logSvc && !selectingIn(document.getElementById('logBody'))) refreshLogs(true); }, ms);
   }
 }
 
@@ -163,6 +163,7 @@ async function refreshLogs(auto) {
     if (ticket !== logReadTicket || key !== JSON.stringify(selectedLog())) return;
     const ls = d.lines || [];
     const txt = ls.join('\n');
+    if (auto && selectingIn(body)) return; // selected while the lines were on their way
     if (txt !== lastLogTxt) {
       lastLogTxt = txt;
       lastLogLines = ls;

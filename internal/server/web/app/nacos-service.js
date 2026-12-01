@@ -93,7 +93,8 @@ async function switchNacosMode(mode) {
     const current = updService(), running = serviceActive(current);
     forgetNacosPage();
     if (updSvc === service) renderUpd();
-    if (confirm(`已切换为${mode === 'standalone' ? '单机' : '集群'}模式。现在${running ? '重启' : '启动'} ${service}？`)) act(service, running ? 'restart' : 'start');
+    if (!assignedRoleAction('service.control', canServiceOperate())) toast(`已切换为${mode === 'standalone' ? '单机' : '集群'}模式，${running ? '重启' : '启动'}后生效；当前账号没有启停服务的权限。`);
+    else if (confirm(`已切换为${mode === 'standalone' ? '单机' : '集群'}模式。现在${running ? '重启' : '启动'} ${service}？`)) act(service, running ? 'restart' : 'start');
   } catch (e) { page.busy = false; toast('切换失败：' + e.message, true); if (nacosOverview === page) renderUpd(); }
 }
 
@@ -220,7 +221,7 @@ function renderNacosDatabase() {
     <div id="nsvc_db_result" class="db-test-result" role="status">${(info.missing || []).length ? `<div class="warn-text">缺少${esc(info.missing.join('、'))}。</div>` : ''}</div>
     <div class="d-note">保存后写入 conf/application.properties，旧文件存为 .bak，重启后生效。<b>已有的命名空间、配置和用户不会迁移到新数据库</b>，切换前请先在 Nacos 控制台导出。${info.mode === 'cluster' ? '集群的每个节点都要改成同一个数据库。' : ''}</div>
     <div id="nacosDatabaseMessage" class="err-text" role="alert"></div>
-    <div class="dialog-actions"><button type="button" onclick="closeNacosDatabase()">取消</button><button type="button" onclick="saveNacosDatabase(false)">保存</button><button type="button" class="primary" onclick="saveNacosDatabase(true)">保存并重启</button></div>`;
+    <div class="dialog-actions"><button type="button" onclick="closeNacosDatabase()">取消</button><button type="button" onclick="saveNacosDatabase(false)">保存</button>${assignedRoleAction('service.control', canServiceOperate()) ? '<button type="button" class="primary" onclick="saveNacosDatabase(true)">保存并重启</button>' : ''}</div>`;
   nacosDbTypeChanged('nsvc_', true);
 }
 
