@@ -1,12 +1,5 @@
 // ---- MCP 接入：局域网里的 AI 助手用令牌连接本控制端，以令牌绑定的账号身份操作 ----
 let mcpState = null, mcpError = '', mcpLoadedAt = 0, mcpRequest = 0, mcpBusy = false, mcpIssued = null;
-let mcpOpen = (() => { try { return localStorage.getItem('jp_mcp_open') === '1'; } catch (_) { return false; } })();
-
-function toggleMCP() {
-  mcpOpen = !mcpOpen;
-  try { localStorage.setItem('jp_mcp_open', mcpOpen ? '1' : '0'); } catch (_) {}
-  renderMCP(true);
-}
 
 function mcpEndpoint() {
   return location.origin + ((mcpState && mcpState.path) || '/mcp');
@@ -19,11 +12,11 @@ function mcpLocalHost() {
 // 卡片骨架只建一次；首页定时刷新时只更新内容，不打断正在填写的表单。
 function drawMCP(w) {
   if (!w.querySelector('#mcpCard')) {
-    w.innerHTML = `<div class="card home-section-card" id="mcpCard">
-      <h2 style="cursor:pointer" onclick="toggleMCP()">MCP 接入（AI 助手） <span id="mcpArrow"></span>
+    w.innerHTML = `<div class="card home-section-card list-fill" id="mcpCard">
+      <h2><span class="card-title-text">MCP 接入（AI 助手）</span>
         <span id="mcpCount" style="font-weight:400;color:var(--muted);font-size:12px"></span>
-        <button type="button" id="mcpGuideBtn" data-icon="?" onclick="event.stopPropagation();openMCPGuide()" title="每个工具的参数和返回、可调用的接口、curl 示例、报错和限制；不需要令牌">调用说明</button></h2>
-      <div id="mcpBody">
+        <button type="button" id="mcpGuideBtn" data-icon="?" onclick="openMCPGuide()" title="每个工具的参数和返回、可调用的接口、curl 示例、报错和限制；不需要令牌">调用说明</button></h2>
+      <div id="mcpBody" class="list-fill">
         <div class="d-note">局域网里支持 MCP 的 AI 助手（Claude Code、Cursor、Cherry Studio、VS Code 等）可以用令牌连接本控制端，查看和操作机器、服务、文件、数据库等全部功能。每个令牌绑定一个账号，权限、可见机器和网页上登录该账号完全相同；操作记录里会标注“MCP · 令牌名”。只读令牌只能查看。</div>
         <div class="responsive-toolbar" style="margin-top:8px;flex-wrap:wrap;gap:8px 18px">
           <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="mcpEnabled" onchange="saveMCPSettings()"> 开启 MCP 接入</label>
@@ -39,12 +32,10 @@ function drawMCP(w) {
           <div class="responsive-toolbar" style="grid-column:1/-1"><button id="mcpCreate" class="primary" data-icon="＋" type="button" onclick="createMCPToken()">生成令牌</button><span id="mcpFormNote" class="d-note"></span></div>
         </div>
         <div id="mcpIssued"></div>
-        <div id="mcpRows"></div>
+        <div id="mcpRows" class="drawer-list"></div>
       </div>
     </div>`;
   }
-  w.querySelector('#mcpArrow').textContent = mcpOpen ? '▾' : '▸';
-  w.querySelector('#mcpBody').hidden = !mcpOpen;
   const count = w.querySelector('#mcpCount');
   if (!mcpState) count.textContent = mcpError ? '读取失败' : '读取中…';
   else count.textContent = (mcpState.enabled ? '已开启' : '未开启') + ` · ${mcpState.tokens.length} 个令牌`;
@@ -139,6 +130,7 @@ async function renderMCP(redraw) {
   mcpLoadedAt = Date.now();
   const current = document.getElementById('mcpWrap');
   if (current) drawMCP(current);
+  refreshHomeTiles();
 }
 
 function reloadMCP() { mcpLoadedAt = 0; return renderMCP(); }

@@ -369,8 +369,18 @@ const run = `<script>
   batchUpOpen = true; renderBatchUp();
   assert([...document.querySelectorAll('.batch-platform-head strong')].map(item => item.textContent).join(',') === 'linux/amd64,linux/arm64,windows/amd64', 'batch upgrade platform cards are not left/middle/right');
   if (!dialOpen) toggleDial(); await sleep(0);
-  document.querySelector('[onclick*="auditOpen=!auditOpen"]').click(); await sleep(0);
+  el('svAuditTile').click(); await sleep(0);
+  assert(el('auditDrawer').classList.contains('open'), 'the operation record tile did not open its drawer');
   assert(el('dialEp') && el('auditTbody') && el('auditTbody').children.length, 'home dial/audit fixtures did not render');
+  // In the drawer only the list scrolls: the buttons and filter stay at the top, the note at the bottom, the header held.
+  el('auditTbody').innerHTML = el('auditTbody').innerHTML.repeat(80);
+  const auditList = document.querySelector('#auditWrap .audit-list'), auditBody = el('auditDrawer').querySelector('.d-body');
+  auditList.scrollTop = auditList.scrollHeight;
+  const drawerBox = el('auditDrawer').getBoundingClientRect(), inDrawer = node => { const box = node.getBoundingClientRect(); return box.height > 0 && box.top >= drawerBox.top && box.bottom <= drawerBox.bottom + 1; };
+  assert(auditList.scrollHeight > auditList.clientHeight && auditList.scrollTop > 0 && auditBody.scrollTop === 0, 'the list does not scroll on its own');
+  assert(inDrawer(document.querySelector('#auditWrap .audit-toolbar')) && inDrawer(document.querySelector('#auditWrap .audit-foot')) && !auditList.contains(document.querySelector('#auditWrap .audit-foot')), 'toolbar or note scrolled away');
+  assert(getComputedStyle(auditList.querySelector('thead th')).position === 'sticky' && inDrawer(auditList.querySelector('thead th')), 'list header not held');
+  closeDrawers();
   for (const width of [1920, 1366, 1024, 768, 683, 390]) {
     await resize(width); noOverflow('home page');
     if (width === 1920) {

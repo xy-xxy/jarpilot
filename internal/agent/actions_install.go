@@ -81,6 +81,18 @@ func handleNacosInstall(c *Connector, msg *proto.Message, downloaders []fileDown
 	return json.Marshal(out)
 }
 
+func handleTomcatInstall(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
+	var p proto.TomcatInstallPayload
+	if err := json.Unmarshal(msg.Payload, &p); err != nil {
+		return nil, err
+	}
+	out, err := c.TomcatInstall(p, downloaders...)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
 func handleNacosManage(c *Connector, msg *proto.Message, downloaders []fileDownloader) (json.RawMessage, error) {
 	var p proto.NacosManagePayload
 	if err := json.Unmarshal(msg.Payload, &p); err != nil {

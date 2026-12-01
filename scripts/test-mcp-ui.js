@@ -114,13 +114,18 @@ const run = `<script>
     return;
   }
   await until(() => el('mcpCard') && el('mcpCount').textContent.includes('1 个令牌'), 'MCP card never loaded');
-  assert(el('mcpBody').hidden && el('mcpCount').textContent.includes('未开启'), 'card not collapsed or state wrong: ' + el('mcpCount').textContent);
-  // The guide opens from the card title, collapsed, with MCP off and no token issued; it carries
+  assert(el('mcpCount').textContent.includes('未开启'), 'state wrong: ' + el('mcpCount').textContent);
+  // MCP is a tile of the Server card on the home page; the tile opens it in a drawer.
+  await until(() => el('svMcpTile') && el('svMcpTile').textContent.includes('未开启') && el('svMcpTile').textContent.includes('1 个令牌'), 'MCP tile missing or wrong: ' + (el('svMcpTile') && el('svMcpTile').textContent));
+  assert(!el('main').contains(el('mcpCard')), 'MCP card still on the home page');
+  el('svMcpTile').click(); await sleep(0);
+  assert(el('mcpDrawer').classList.contains('open') && el('mcpDrawer').contains(el('mcpCard')) && !el('mcpBody').hidden, 'tile did not open the MCP drawer');
+  // The guide opens from the card title, with MCP off and no token issued; it carries
   // this server's address into the examples and keeps markup as text.
   el('mcpGuideBtn').click();
   await until(() => el('mcpGuideBody').querySelector('.md-doc'), 'guide never rendered');
   const guide = el('mcpGuideBody');
-  assert(el('mcpGuideDialog').open && mcpTest.guideReads === 1 && el('mcpBody').hidden, 'guide dialog not open, not read, or the card toggled');
+  assert(el('mcpGuideDialog').open && mcpTest.guideReads === 1 && !el('mcpBody').hidden, 'guide dialog not open, not read, or the card toggled');
   assert(guide.querySelector('h2[id="mcpg-1-连接方式"]') && guide.querySelector('a[data-anchor="1-连接方式"]'), 'heading anchor or table of contents link missing: ' + guide.innerHTML.slice(0, 400));
   assert(!window.mcpInjected && !guide.querySelector('img') && guide.textContent.includes('<img src=x'), 'guide text became markup');
   assert([...guide.querySelectorAll('b')].map(b => b.textContent).join() === '粗体', 'bold wrong or cell markup rendered');
@@ -136,8 +141,6 @@ const run = `<script>
   await openMCPGuide(); closeMCPGuide();
   assert(mcpTest.guideReads === 1, 'guide read again on every open');
 
-  toggleMCP(); await sleep(0);
-  assert(!el('mcpBody').hidden, 'card does not open');
   assert(!window.mcpInjected && !el('mcpRows').querySelector('img') && el('mcpRows').textContent.includes('旧令牌 <img'), 'token name became markup');
   assert(el('mcpRows').textContent.includes('10.0.0.7') && el('mcpRows').textContent.includes('…ab12'), 'last use or hint missing');
   assert(el('mcpURL').textContent.endsWith('/mcp'), 'endpoint missing: ' + el('mcpURL').textContent);
@@ -278,6 +281,6 @@ async function runBrowser(page, scenario) {
       const result = await runBrowser(page, scenario);
       if (!result.stdout.includes('data-mcp-test="PASS"')) { const failure = result.stdout.match(/<pre id="mcp-test-error">([\s\S]*?)<\/pre>/); throw new Error(scenario + ': ' + (failure ? failure[1] : result.stderr || 'Tests did not finish')); }
     }
-    console.log('PASS: MCP card only for the super administrator; collapsed by default; enabling and leaving the LAN limit ask first and can be cancelled; token form needs a name and sends account, scope and expiry; the issued token and its Claude Code/JSON/curl configurations show once and close; the guide opens from the card title without a token and renders with this server address in the examples, working anchors, tables and lists, and markup kept as text; revoking asks and deletes; token names stay literal; commands with their end and SQL with its result as one row, the detail view for the super administrator only, and copying over plain HTTP; MCP tasks, reads and records carry an MCP tag and can be filtered; managers neither see the card nor read MCP settings.');
+    console.log('PASS: MCP card only for the super administrator, as a tile of the Server card that opens a drawer; enabling and leaving the LAN limit ask first and can be cancelled; token form needs a name and sends account, scope and expiry; the issued token and its Claude Code/JSON/curl configurations show once and close; the guide opens from the card title without a token and renders with this server address in the examples, working anchors, tables and lists, and markup kept as text; revoking asks and deletes; token names stay literal; commands with their end and SQL with its result as one row, the detail view for the super administrator only, and copying over plain HTTP; MCP tasks, reads and records carry an MCP tag and can be filtered; managers neither see the card nor read MCP settings.');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

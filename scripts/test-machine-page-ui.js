@@ -93,20 +93,28 @@ const run = `<script>
   await refresh(); await tick(); await loadEvents();
 
   // ---- home ----
-  const order = ['svData', 'batchUpWrap', 'eventsCard', 'dialWrap', 'operationWrap'];
+  const order = ['svData', 'batchUpWrap', 'dialWrap', 'operationWrap'];
+  assert(!el('main').querySelector('#eventsWrap, #homeProblems'), 'alerts are still on the home page');
   assert(order.every(visible) && !el('homeTabs') && order.every((id, i) => !i || el(order[i - 1]).getBoundingClientRect().bottom <= el(id).getBoundingClientRect().top), 'home page is not one page in order: ' + order.map(id => id + '=' + visible(id)));
   assert(!document.querySelector('.batch-platform-grid') && el('dialBody').hidden && el('batchUpWrap').offsetHeight <= 70, 'upgrade and dial cards are not compact by default');
   document.querySelector('#batchUpWrap h2').click(); assert(document.querySelector('.batch-platform-grid') && localStorage.getItem('jp_batch_open') === '1', 'opening the upgrade card is not remembered');
   document.querySelector('#batchUpWrap h2').click(); assert(localStorage.getItem('jp_batch_open') === '0', 'closing the upgrade card is not remembered');
+  // The current problems head the alert drawer, opened from the header.
+  openEventsDrawer(); await tick();
   const problems = el('homeProblems').textContent, chips = [...document.querySelectorAll('.home-problem')];
   assert(problems.includes('当前异常 4 项') && chips.length === 4 && problems.includes('off-03') && problems.includes('不健康') && !problems.includes('idle'), 'problem line is wrong: ' + problems);
   assert(chips.some(chip => chip.title.includes('exit status 1')) && !el('homeProblems').querySelector('img') && !window.injected, 'problem reason is missing or executed markup');
   renderMain(); assert(document.querySelector('.home-problem') === chips[0], 'refresh replaced unchanged problem buttons');
   const healthy = nodes; nodes = nodes.map(n => ({ ...n, online: true, services: [] })); renderHomeProblems(); assert(el('homeProblems').hidden, 'problem line stays without problems');
   nodes = []; renderHomeProblems(); assert(visible('homeEmpty'), 'no hint without machines'); nodes = healthy; renderHomeProblems(); assert(!visible('homeEmpty') && visible('homeProblems'), 'hint stays with machines');
-  const events = eventState; eventState = { events: Array.from({ length: 40 }, (_, i) => ({ id: 'x' + i, level: 'warning', time: '2026-11-24T10:00:00Z', node: 'n1', message: 'm' + i })), pending: 40, loaded: true, error: '' }; renderEvents();
-  assert(document.querySelector('#eventsWrap .event-list').offsetHeight <= 292 && document.querySelector('#eventsWrap .event-list').scrollHeight > 1000, 'many alerts push the rest of the home page away');
-  eventState = events; renderEvents();
+  // On a machine page the drawer still follows the current problems.
+  selNode('n2'); await tick(); nodes = nodes.map(n => ({ ...n, online: true, services: [] })); renderMain(); assert(el('homeProblems').hidden, 'drawer kept stale problems on a machine page'); nodes = healthy; renderMain(); goHome(); await tick();
+  closeDrawers();
+  // Many dial addresses scroll inside the card at a fixed height.
+  const savedDial = dialEndpoints; dialEndpoints = Array.from({ length: 40 }, (_, i) => '10.0.0.' + (i + 1) + ':7701'); renderDial(); toggleDial();
+  const dialRows = el('dialRows');
+  assert(dialRows.offsetHeight <= 302 && dialRows.scrollHeight > 1000 && getComputedStyle(dialRows.querySelector('thead th')).position === 'sticky', 'many dial addresses push the home page: ' + dialRows.offsetHeight);
+  toggleDial(); dialEndpoints = savedDial; renderDial();
   openAddNode(); await tick(); assert(!el('dialBody').hidden && document.activeElement === el('dialEp'), 'adding a machine does not open the dial card'); toggleDial();
   assert(el('operationWrap').textContent.includes('当前没有进行中的用户操作'), 'operations were not read');
   selNode('n2'); goHome(); assert(!el('operationWrap').textContent.includes('正在读取'), 'returning home hides the operations already read');
@@ -117,9 +125,9 @@ const run = `<script>
   const server = tiles('svData');
   // Before the first reading the tiles are drawn empty at full size, so the page below does not jump.
   const serverHeight = el('svData').offsetHeight, metaHeight = el('svMeta').offsetHeight;
-  el('svData').innerHTML = infoTilesSkeleton(serverInfoTiles, '控制端信息采集中…'); el('svMeta').innerHTML = '<div class="sv-meta-skeleton"><span class="skel"></span></div>';
-  assert(el('svData').querySelectorAll('.sit-skeleton').length === 7 && el('svData').offsetHeight === serverHeight && Math.abs(el('svMeta').offsetHeight - metaHeight) <= 1, 'server skeleton is not the size of the tiles: ' + el('svData').offsetHeight + '/' + serverHeight + ' ' + el('svMeta').offsetHeight + '/' + metaHeight);
-  await loadServerInfo(); assert(!el('svData').querySelector('.sit-skeleton') && el('svData').querySelectorAll('.sit').length === 7, 'server skeleton not replaced');
+  el('svData').innerHTML = infoTilesSkeleton(serverInfoTiles.concat(homeTileLabels()), '控制端信息采集中…'); el('svMeta').innerHTML = '<div class="sv-meta-skeleton"><span class="skel"></span></div>';
+  assert(el('svData').querySelectorAll('.sit-skeleton').length === 11 && el('svData').offsetHeight === serverHeight && Math.abs(el('svMeta').offsetHeight - metaHeight) <= 1, 'server skeleton is not the size of the tiles: ' + el('svData').offsetHeight + '/' + serverHeight + ' ' + el('svMeta').offsetHeight + '/' + metaHeight);
+  await loadServerInfo(); assert(!el('svData').querySelector('.sit-skeleton') && el('svData').querySelectorAll('.sit').length === 11, 'server skeleton not replaced');
   // Text selected for copying is not replaced by the periodic refreshes; a refresh the user asks for still runs.
   const select = node => { const range = document.createRange(); range.selectNodeContents(node); getSelection().removeAllRanges(); getSelection().addRange(range); };
   const selectedTile = document.querySelector('#svData .sit-v'); select(selectedTile);
@@ -128,7 +136,29 @@ const run = `<script>
   assert(selectedTile.isConnected && String(getSelection()).trim(), 'a periodic refresh replaced the selected text');
   await loadServerInfo(); assert(!selectedTile.isConnected, 'a refresh the user asked for was held back');
   getSelection().removeAllRanges(); assert(!selectingIn(el('svData')), 'a cleared selection still holds refreshes back');
-  assert(Object.keys(server).join() === 'CPU,内存,物理磁盘,磁盘 I/O,网络,机器连接,系统信息', 'controller cards are wrong: ' + Object.keys(server));
+  assert(Object.keys(server).join() === 'CPU,内存,物理磁盘,磁盘 I/O,网络,机器连接,系统信息,告警事件,操作记录,MCP 接入,下级控制端', 'controller cards are wrong: ' + Object.keys(server));
+  // Alerts, MCP and child Servers are tiles of the Server card; each opens its drawer, and none is a card of its own on the home page.
+  assert(server['告警事件'].includes('当前异常 4 项') && !el('main').querySelector('#eventsWrap, #mcpWrap, #childrenWrap'), 'alert tile or home cards wrong: ' + server['告警事件']);
+  for (const [tile, drawer, inside] of [['svAlertTile', 'eventsDrawer', 'eventsWrap'], ['svAuditTile', 'auditDrawer', 'auditWrap'], ['svMcpTile', 'mcpDrawer', 'mcpWrap'], ['svChildTile', 'childrenDrawer', 'childrenWrap']]) {
+    el(tile).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick();
+    assert(el(drawer).classList.contains('open') && el(drawer).contains(el(inside)), tile + ' did not open ' + drawer);
+    // Only the list scrolls; what is around it stays in view.
+    for (let i = 0; i < 20 && !el(drawer).querySelector('.drawer-list'); i++) await tick();
+    const list = el(drawer).querySelector('.drawer-list'), body = el(drawer).querySelector('.d-body');
+    // The operation record has no rows here; test-service-layout-ui checks it with rows.
+    assert(list || drawer === 'auditDrawer', drawer + ' has no list of its own');
+    if (list) {
+      const filler = document.createElement('div'); filler.style.height = '3000px'; list.appendChild(filler); list.scrollTop = 4000;
+      const frame = el(drawer).getBoundingClientRect(), first = [...body.querySelectorAll('*')].find(node => !list.contains(node) && !node.contains(list) && node.getClientRects().length);
+      const box = first && first.getBoundingClientRect();
+      assert(list.scrollTop > 0 && body.scrollTop === 0 && list.getBoundingClientRect().bottom <= frame.bottom + 1, drawer + ': the list does not scroll on its own');
+      assert(!first || box.top >= frame.top && box.bottom <= frame.bottom, drawer + ': what is around the list scrolled away');
+      filler.remove(); list.scrollTop = 0;
+    }
+    closeDrawers();
+  }
+  assert(el('svData').querySelectorAll('.sit-open[role="button"][tabindex="0"]').length === 4, 'the drawer tiles are not keyboard buttons');
+  assert(!el('main').querySelector('#auditWrap'), 'the operation record is still a card of the home page');
   assert(server['机器连接'].includes('2 / 3') && server['机器连接'].includes('1 离线') && server['机器连接'].includes('平均延迟 22 ms') && server['机器连接'].includes('最慢 old-02 41 ms') && server['机器连接'].includes('1 台版本不一致'), 'connection card is wrong: ' + server['机器连接']);
   assert(server['CPU'].includes('负载 18.4 · 12.1 · 9.80') && server['内存'].includes('可用 23.0 GB') && server['内存'].includes('交换：5.2 GB') && server['物理磁盘'].includes('94%') && server['磁盘 I/O'].includes('1342 次/秒') && server['网络'].includes('连接 1.3 万 · TW 3521') && !server['系统信息'].includes('比控制端'), 'controller values are missing: ' + JSON.stringify(server));
   const meta = el('svMeta').innerText;

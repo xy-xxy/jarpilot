@@ -39,7 +39,7 @@ function renderOperationTasks() {
   wrap.innerHTML = `<div style="font-weight:600;margin:5px 0">进行中</div>` +
     (rows.length ? `<div class="table-scroll"><table><thead><tr><th>账号</th><th>操作</th><th>进度</th><th>当前并发</th><th>已运行</th><th>管理</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>` : '<div class="d-note">当前没有进行中的用户操作</div>') +
     `<div style="font-weight:600;margin:12px 0 5px">最近完成</div>` +
-    (recent || completedUpgrade ? `<div class="table-scroll operation-recent-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>操作</th><th>结果</th></tr></thead><tbody>${completedUpgrade}${recent}</tbody></table></div><div class="d-note">更早记录可展开下方“操作记录”查看。</div>` : '<div class="d-note">暂无已完成操作</div>');
+    (recent || completedUpgrade ? `<div class="table-scroll operation-recent-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>操作</th><th>结果</th></tr></thead><tbody>${completedUpgrade}${recent}</tbody></table></div><div class="d-note">更早的记录点上方“控制端信息”里的“操作记录”卡片查看。</div>` : '<div class="d-note">暂无已完成操作</div>');
   renderServerUpgrade();
 }
 
@@ -59,6 +59,7 @@ async function loadOperations(force = false, periodic = false) {
     operationState = await api('GET', '/api/operations');
     operationReadAt = Date.now();
     if (!(periodic && selectingIn(document.getElementById('operationWrap')))) renderOperationTasks();
+    refreshHomeTiles();
   } catch (e) {
     const wrap = document.getElementById('operationWrap');
     if (wrap) wrap.innerHTML = '<div class="d-note" style="color:var(--bad)">读取操作任务失败：' + esc(e.message) + '</div>';
@@ -68,7 +69,8 @@ async function loadOperations(force = false, periodic = false) {
 
 setInterval(() => { if (!selId && canReadOperations() && !selectingIn(document.getElementById('operationWrap'))) loadOperations(true, true); }, 3000);
 
-// ---- 操作记录（审计，管理身份可见）----
+// ---- 操作记录（审计，管理身份可见），在“操作记录”抽屉里 ----
+// Set once the drawer has been opened: the home page then rereads it on refresh.
 let auditOpen = false;
 
 function nodeNameOf(id) {
@@ -152,6 +154,7 @@ function auditLabel(e) {
     [/^\/api\/nodes\/([^/]+)\/web-proxy$/, () => '开启机器网页代理'],
     [/^\/api\/nodes\/([^/]+)\/web-proxy\/close$/, () => '关闭机器网页代理'],
     [/^\/api\/nodes\/([^/]+)\/tomcat$/, () => '添加 Tomcat'],
+    [/^\/api\/nodes\/([^/]+)\/tomcat\/install$/, () => '部署 Tomcat'],
     [/^\/api\/nodes\/([^/]+)\/agent$/, () => '升级 Agent'],
     [/^\/api\/nodes\/([^/]+)\/group$/, () => '移动机器分组'],
     [/^\/api\/nodes\/([^/]+)\/existing-service(\/.*)?$/, () => '接管已有服务'],
@@ -333,23 +336,21 @@ async function clearAuditLog() {
 
 async function renderAudit() {
   const ticket = ++auditReadSeq;
-  const arrow = document.getElementById('auditArrow');
   const wrap = document.getElementById('auditWrap');
-  if (!wrap) return;
-  arrow.textContent = auditOpen ? '▾' : '▸';
-  if (!auditOpen) { wrap.innerHTML = ''; return; }
+  if (!wrap || !auditOpen) return;
   wrap.innerHTML = '<div class="empty">加载中…</div>';
   try {
     const d = await api('GET', '/api/audit?n=100');
     if (ticket !== auditReadSeq || wrap !== document.getElementById('auditWrap') || !auditOpen) return;
     auditEntries = auditMerge(d.entries || []);
-    const controls = svUpgradeRoleReady && myRole === 'admin' ? `<button id="clearAuditBtn" class="danger" onclick="clearAuditLog()" ${auditClearBusy ? 'disabled' : ''} style="margin:0 8px 8px 0">清空审计记录</button>` : '';
-    wrap.innerHTML = controls + (auditEntries.length
-      ? `<input id="auditFilter" placeholder="${auditDetailShown() ? '过滤（机器/操作/IP/MCP/命令…）' : '过滤（机器/操作/IP/MCP…）'}" oninput="auditFilterChanged()"
-           style="width:240px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px">
-         <div class="table-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>来源 IP</th><th>操作</th><th>结果</th>${auditDetailShown() ? '<th>详情</th>' : ''}</tr></thead>
+    const controls = svUpgradeRoleReady && myRole === 'admin' ? `<button id="clearAuditBtn" class="danger" onclick="clearAuditLog()" ${auditClearBusy ? 'disabled' : ''}>清空审计记录</button>` : '';
+    const filter = auditEntries.length ? `<input id="auditFilter" placeholder="${auditDetailShown() ? '过滤（机器/操作/IP/MCP/命令…）' : '过滤（机器/操作/IP/MCP…）'}" oninput="auditFilterChanged()"
+           style="width:240px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px">` : '';
+    // Toolbar and note stay put in the drawer; only the list scrolls.
+    wrap.innerHTML = (controls || filter ? `<div class="audit-toolbar">${controls}${filter}</div>` : '') + (auditEntries.length
+      ? `<div class="audit-list drawer-list table-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>来源 IP</th><th>操作</th><th>结果</th>${auditDetailShown() ? '<th>详情</th>' : ''}</tr></thead>
          <tbody id="auditTbody">${auditRowsHtml('')}</tbody></table></div>
-         <div class="d-note" style="margin-top:6px">最近 100 条；完整记录保存在控制端数据目录的 audit 文件夹：最近 30 天每天一个文件（如 audit-2026-11-27.log），更早的按月打包成 audit-2026-10.zip 归档保存</div>`
+         <div class="d-note audit-foot">最近 100 条；完整记录保存在控制端数据目录的 audit 文件夹：最近 30 天每天一个文件（如 audit-2026-11-27.log），更早的按月打包成 audit-2026-10.zip 归档保存</div>`
       : '<div class="d-note">暂无记录</div>');
   } catch (e) {
     if (ticket !== auditReadSeq || wrap !== document.getElementById('auditWrap') || !auditOpen) return;

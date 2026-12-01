@@ -78,6 +78,24 @@
     }).catch(error => { keyRequests.delete(base); throw error; }));
     return keyRequests.get(base);
   }
+  // A reply without the encryption header either is one of the Server's plain
+  // JSON errors, or came from a port forwarder or proxy in between that
+  // answered by itself (an HTML page). The second names the cause and the fix.
+  async function plainReplyError(response) {
+    const status = response.status;
+    let message = '';
+    try { const data = JSON.parse(await response.text()); if (data && typeof data.error === 'string') message = data.error; } catch (_) {}
+    const fromProxy = !message && (status < 200 || status >= 300);
+    if (!message) message = !fromProxy ? '控制端未返回加密响应，请检查控制端版本或加密配置'
+      : status === 413 ? '请求被转发工具或代理拒绝：单个请求太大（HTTP 413）。请调大它允许的请求大小（如 nginx 的 client_max_body_size 4m）'
+      : status === 504 ? '转发工具或代理等待控制端响应超时（HTTP 504）。请调大它等待响应的时间（如 nginx 的 proxy_read_timeout 600s）'
+      : status === 502 || status === 503 ? `转发工具或代理连不上控制端（HTTP ${status}）。请检查控制端是否在运行、转发的目标地址和端口是否正确`
+      : `请求没有到达控制端：转发工具或代理返回 HTTP ${status}`;
+    const error = new Error(message);
+    error.status = status;
+    error.fromProxy = fromProxy;
+    return error;
+  }
   function getSession() { try { return sessionStorage.getItem(sessionKey) || ''; } catch (_) { return ''; } }
   function setSession(value) { try { if (value) sessionStorage.setItem(sessionKey, value); else sessionStorage.removeItem(sessionKey); } catch (_) {} }
   async function request(method, path, options = {}) {
@@ -121,7 +139,7 @@
       }
     }
     const response = await fetch(url, fetchOptions);
-    if (response.headers.get('X-JarPilot-Encrypted') !== 'v1') throw new Error('控制端未返回加密响应，请检查控制端版本或加密配置');
+    if (response.headers.get('X-JarPilot-Encrypted') !== 'v1') throw await plainReplyError(response);
     const responseNonce = unb64url(response.headers.get('X-JarPilot-Response-Nonce') || '');
     if (responseNonce.length !== 16) throw new Error('加密响应缺少随机数');
     const plainLength = Number(response.headers.get('X-JarPilot-Download-Length')) || 0;

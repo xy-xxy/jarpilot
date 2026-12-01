@@ -62,6 +62,15 @@ func (m *Manager) LoadAll() error {
 				log.Printf("Nacos 服务 %s 移除旧 standalone 参数后保存失败: %v", spec.Name, err)
 			}
 		}
+		if changed, inUse := removeRustFSConsoleValue(spec); changed {
+			if err := SaveServiceSpec(filepath.Join(m.paths.ServicesDir(), e.Name()), spec); err != nil {
+				log.Printf("RustFS 服务 %s 去掉 --console-enable 后多余的 true 后保存失败: %v", spec.Name, err)
+			} else {
+				log.Printf("RustFS 服务 %s 的启动参数已去掉 --console-enable 后多余的 true（它曾被 RustFS 当作第二个数据目录）", spec.Name)
+			}
+		} else if inUse != "" {
+			log.Printf("RustFS 服务 %s 的启动参数“--console-enable true”里的 true 被 RustFS 当作第二个数据目录 %s，里面已有数据，未自动修改。RustFS 1.0 起会因两个数据目录在同一块磁盘上拒绝启动，换 RustFS 版本前须先迁移数据", spec.Name, inUse)
+		}
 		m.sups[spec.Name] = NewSupervisor(spec, m.cfg, m.paths)
 	}
 	return nil

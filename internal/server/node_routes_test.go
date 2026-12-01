@@ -28,12 +28,13 @@ func TestNodeRouteTableMatchesLegacyDispatch(t *testing.T) {
 		"download-folder", "upload", "system-time", "machine-env", "remote-web", "nacos", "console", "group", "label", "reboot",
 		"cancel", "sysinfo", "nginx", "existing-service", "db", "tomcat", "binary-service", "jdks", "agent", "jar-preflight",
 		"agentlog", "export", "clear", "logs", "start", "stop", "restart", "jar", "file", "files", "backups", "delete", "note",
-		"webdir", "rollback", "backup", "rename", "read", "mkdir", "move", "write", "remove-plan", "disks", "dirs", "mount", "database", "output", "containers", "container"}
+		"webdir", "rollback", "backup", "rename", "read", "mkdir", "move", "write", "remove-plan", "disks", "dirs", "mount", "database", "output", "containers", "container", "install"}
 	// Endpoints added since: the former chain answered 404.
 	added := map[string]bool{"services/*/remove-plan|GET": true, "disks|GET": true, "disks/dirs|POST": true, "disks/mount|POST": true,
 		"services/+/nacos/database|": true, "nacos/database|": true,
 		"terminal/start|POST": true, "terminal/output/+|GET": true, "terminal/stop/+|POST": true,
-		"containers|GET": true, "containers|POST": true, "services/+/container|POST": true}
+		"containers|GET": true, "containers|POST": true, "services/+/container|POST": true,
+		"tomcat/install|POST": true}
 	rng := rand.New(rand.NewSource(63))
 	for i := 0; i < 300000; i++ {
 		segments := make([]string, 1+rng.Intn(7))

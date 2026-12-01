@@ -23,30 +23,28 @@ async function loadEvents(periodic = false) {
   renderAlertBadge();
 }
 
+// The header's "告警" button shows, from any page, while alerts wait to be
+// acknowledged; it and the home page's alert tile open the alert drawer.
 function renderAlertBadge() {
-  const badge = document.getElementById('alertBadge');
-  if (!badge) return;
-  badge.hidden = !eventState.pending;
-  badge.textContent = `告警 ${eventState.pending}`;
-  badge.title = `${eventState.pending} 条告警待确认，点击查看`;
+  refreshHomeTiles();
+  const button = document.getElementById('alertButton'), badge = document.getElementById('alertBadge');
+  if (!button || !badge) return;
+  button.hidden = badge.hidden = !eventState.pending;
+  badge.textContent = String(eventState.pending);
+  button.classList.toggle('has-alerts', !!eventState.pending);
+  button.title = eventState.pending ? `${eventState.pending} 条告警待确认，点击查看` : '告警事件';
 }
 
-function showEvents() {
-  goHome();
-  setTimeout(() => document.getElementById('eventsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+function openEventsDrawer() {
+  if (!roleMenuAllowed('monitoring')) return;
+  openDrawer('eventsDrawer');
+  document.getElementById('eventsShowAcked').checked = eventsShowAcked;
+  renderHomeProblems();
+  renderEvents();
+  loadEvents();
 }
 
-function eventsCardHtml() {
-  return `<div class="card home-section-card" id="eventsCard" data-role-menu="monitoring">
-    <h2>告警事件 <span id="eventsCount" class="card-count"></span>
-      <button data-icon="↻" type="button" onclick="loadEvents()">刷新</button>
-      <button data-icon="✓" type="button" id="eventsAckAll" data-role-action="monitoring.ack" onclick="ackEvents([], true)">全部确认</button>
-      <label class="card-option"><input type="checkbox" ${eventsShowAcked ? 'checked' : ''} onchange="eventsShowAcked=this.checked;renderEvents()"> 显示已确认与恢复记录</label>
-    </h2>
-    <div id="homeProblems" class="home-problems" hidden></div>
-    <div id="eventsWrap" class="d-note">正在读取告警…</div>
-  </div>`;
-}
+function eventsDrawerOpen() { return !!document.getElementById('eventsDrawer')?.classList.contains('open'); }
 
 function renderEvents() {
   const wrap = document.getElementById('eventsWrap');

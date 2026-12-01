@@ -408,8 +408,9 @@ func (c *Connector) serviceConsoleAddress(name string) (string, error) {
 		for i := 0; i < len(spec.Exec); i++ {
 			option := spec.Exec[i]
 			if spec.Kind == "rustfs" {
-				if option == "--console-enable" && i+1 < len(spec.Exec) {
-					enabled = spec.Exec[i+1]
+				// A flag without a value: whatever follows does not turn it off.
+				if option == "--console-enable" {
+					enabled = "true"
 				} else if strings.HasPrefix(option, "--console-enable=") {
 					enabled = strings.TrimPrefix(option, "--console-enable=")
 				}

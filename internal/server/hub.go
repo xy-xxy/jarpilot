@@ -104,6 +104,7 @@ type NodeView struct {
 	JarPreflight           bool            `json:"jar_preflight,omitempty"`
 	SafeDeploy             bool            `json:"safe_deploy,omitempty"`
 	NacosInstall           bool            `json:"nacos_install,omitempty"`
+	TomcatInstall          bool            `json:"tomcat_install,omitempty"`
 	NacosManage            bool            `json:"nacos_manage,omitempty"`
 	BinaryServiceInstall   bool            `json:"binary_service_install,omitempty"`
 	BinaryPackages         bool            `json:"binary_packages,omitempty"`
@@ -448,6 +449,28 @@ func (h *Hub) measureLatency(nodeID string, conn *agentConn) {
 
 // dispatchLoop 读消息并处理 status/resp，直到读出错
 func (h *Hub) dispatchLoop(nodeID string, conn *agentConn, readMsg func() (*proto.Message, error)) {
+	// File chunks are written by their own goroutine. Written here, a chunk
+	// waiting for room on a slow link would stop this loop from reading the
+	// Agent's replies to everything else the page asked meanwhile.
+	fileRequests := make(chan *proto.Message, 64)
+	fileWriterDone := make(chan struct{})
+	go func() {
+		defer close(fileWriterDone)
+		for msg := range fileRequests {
+			if err := conn.send(conn.fileResponse(msg)); err != nil {
+				if conn.closeFn != nil {
+					conn.closeFn()
+				}
+				for range fileRequests {
+				}
+				return
+			}
+		}
+	}()
+	defer func() {
+		close(fileRequests)
+		<-fileWriterDone
+	}()
 	for {
 		msg, err := readMsg()
 		if err != nil {
@@ -455,9 +478,7 @@ func (h *Hub) dispatchLoop(nodeID string, conn *agentConn, readMsg func() (*prot
 		}
 		switch msg.Type {
 		case proto.TypeFileRequest:
-			if err := conn.send(conn.fileResponse(msg)); err != nil {
-				return
-			}
+			fileRequests <- msg
 		case proto.TypeStatus:
 			h.mu.Lock()
 			if e, ok := h.nodes[nodeID]; ok {
@@ -543,7 +564,7 @@ func (h *Hub) Nodes() []NodeView {
 			Version: e.info.Version, DataDir: e.info.DataDir, IP: nodeIP(e),
 			Online: e.conn != nil, LastSeen: e.lastSeen, Services: e.services,
 			PreserveUpgrade: e.info.PreserveUpgrade, AgentCompressedUpgrade: e.info.AgentCompressedUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirectorySync: e.info.WebDirectorySync, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, SQLBatch: e.info.SQLBatch, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename, NginxInstall: e.info.NginxInstall,
-			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, BinaryPackages: e.info.BinaryPackages, NacosMode: e.info.NacosMode, NacosDatabase: e.info.NacosDatabase, DBTypes: e.info.DBTypes, RemoveFiles: e.info.RemoveFiles, DiskMount: e.info.DiskMount, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, CrestDiscovery: e.info.CrestDiscovery, JdkCertImport: e.info.JdkCertImport, JdkRegister: e.info.JdkRegister, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec, TerminalStream: e.info.TerminalStream, Containers: e.info.Containers, MachineFiles: e.info.MachineFiles, MachineFileAdvanced: e.info.MachineFileAdvanced, MachineFileMkdir: e.info.MachineFileMkdir, MachineWebProxy: e.info.MachineWebProxy, AgentUpgrading: h.upgradingNodes[e.info.ID] != nil, EncryptedControl: e.info.EncryptedControl,
+			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, TomcatInstall: e.info.TomcatInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, BinaryPackages: e.info.BinaryPackages, NacosMode: e.info.NacosMode, NacosDatabase: e.info.NacosDatabase, DBTypes: e.info.DBTypes, RemoveFiles: e.info.RemoveFiles, DiskMount: e.info.DiskMount, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, CrestDiscovery: e.info.CrestDiscovery, JdkCertImport: e.info.JdkCertImport, JdkRegister: e.info.JdkRegister, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec, TerminalStream: e.info.TerminalStream, Containers: e.info.Containers, MachineFiles: e.info.MachineFiles, MachineFileAdvanced: e.info.MachineFileAdvanced, MachineFileMkdir: e.info.MachineFileMkdir, MachineWebProxy: e.info.MachineWebProxy, AgentUpgrading: h.upgradingNodes[e.info.ID] != nil, EncryptedControl: e.info.EncryptedControl,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -677,8 +677,108 @@ function setUpdTab(key) {
 }
 
 function binaryOverviewHtml(svc) {
+  const reset = svc.kind === 'rustfs' && assignedRoleAction('service.edit', canServiceOperate())
+    ? `<section class="form-sec"><h3>管理员密码</h3><div id="rfsAdmin">${rustfsPasswordIntro()}</div></section>` : '';
   return `<section class="form-sec"><h3>${svc.kind === 'minio' ? 'MinIO' : 'RustFS'}</h3>
-    <div class="d-note">由 Agent 直接监管前台进程，数据存放在独立目录。配置文件在“文件”里查看；更新程序请部署新的独立实例并迁移数据。</div></section>`;
+    <div class="d-note">由 Agent 直接监管前台进程，数据存放在独立目录。配置文件在“文件”里查看；更新程序请部署新的独立实例并迁移数据。</div></section>` + reset;
+}
+
+// ---- RustFS 管理员密码 ----
+// RustFS reads its administrator from --access-key / --secret-key, or from
+// RUSTFS_ACCESS_KEY / RUSTFS_SECRET_KEY; the option wins over the variable.
+// Its stored data is not tied to the password (IAM data is protected by the
+// separate RUSTFS_IAM_MASTER_KEY), so a new password takes effect on restart.
+function rustfsPasswordIntro() {
+  return `<button type="button" onclick="rustfsPasswordForm()">重置管理员密码</button>
+    <div class="f-hint">忘记密码或需要更换时使用：改的是这个服务启动时的 RUSTFS_SECRET_KEY，重启 RustFS 后生效，数据不受影响。</div>`;
+}
+
+function rustfsOption(exec, name) {
+  for (let i = 0; i < exec.length; i++) {
+    if (exec[i] === name && i + 1 < exec.length) return { index: i, count: 2, value: exec[i + 1] };
+    if (exec[i].startsWith(name + '=')) return { index: i, count: 1, value: exec[i].slice(name.length + 1) };
+  }
+  return null;
+}
+
+// rustfsWithPassword returns the service definition starting RustFS with
+// the new password. A password given on the command line is moved into the
+// environment, where the operation record hides it.
+function rustfsWithPassword(spec, password) {
+  const next = JSON.parse(JSON.stringify(spec));
+  next.exec = [...(next.exec || [])];
+  next.env = { ...(next.env || {}) };
+  const file = rustfsOption(next.exec, '--secret-key-file');
+  if (file || next.env.RUSTFS_SECRET_KEY_FILE) throw new Error(`这个 RustFS 的密码读自文件 ${file ? file.value : next.env.RUSTFS_SECRET_KEY_FILE}，请在机器上修改那个文件后重启 RustFS`);
+  const option = rustfsOption(next.exec, '--secret-key');
+  if (option) next.exec.splice(option.index, option.count);
+  next.env.RUSTFS_SECRET_KEY = password;
+  return next;
+}
+
+function rustfsGeneratePassword() {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const input = document.getElementById('rfs_pw');
+  if (input) { input.value = [...bytes].map(b => letters[b % letters.length]).join(''); input.type = 'text'; }
+}
+
+let rustfsTarget = null;
+async function rustfsPasswordForm() {
+  const box = document.getElementById('rfsAdmin');
+  if (!box || !updNodeId || !updSvc) return;
+  const target = rustfsTarget = { node: updNodeId, service: updSvc };
+  box.textContent = '读取当前配置…';
+  let spec;
+  try { spec = (await api('GET', `/api/nodes/${encodeURIComponent(target.node)}/services/${encodeURIComponent(target.service)}`)).spec; }
+  catch (e) { if (rustfsTarget === target) box.innerHTML = rustfsPasswordIntro(); toast('读取 RustFS 配置失败：' + e.message, true); return; }
+  if (rustfsTarget !== target || document.getElementById('rfsAdmin') !== box) return;
+  const option = rustfsOption(spec.exec || [], '--access-key'), user = option ? option.value : (spec.env || {}).RUSTFS_ACCESS_KEY;
+  const svc = ((nodes.find(n => n.id === target.node) || {}).services || []).find(item => item.name === target.service) || {};
+  const running = svc.state === 'running', control = assignedRoleAction('service.control', canServiceOperate());
+  box.innerHTML = `<div class="form-grid">
+      <div class="f-wide"><label>管理员账号</label><div>${user ? `<code>${esc(user)}</code>（不变）` : '服务配置里没有设置，使用机器环境变量里的 RUSTFS_ACCESS_KEY 或 RustFS 的默认账号（不变）'}</div></div>
+      <div class="f-wide"><label for="rfs_pw">新密码 *</label><div class="f-inline"><input id="rfs_pw" type="password" autocomplete="new-password" style="flex:1"><button type="button" onclick="rustfsGeneratePassword()">随机生成</button></div><div class="f-hint">12–128 位，不能含换行（与部署时的要求相同）</div></div>
+      <div class="chk f-wide"><input type="checkbox" id="rfs_restart" ${running && control ? 'checked' : ''} ${control ? '' : 'disabled'}><label for="rfs_restart">保存后立即重启 RustFS，让新密码生效${control ? '' : '（当前账号没有“启动、停止、重启服务”权限，请让有权限的人重启）'}</label></div>
+    </div>
+    <div class="d-note">用旧密码连接的程序（应用、mc 等客户端）要改成新密码；已签发的临时凭证会失效。</div>
+    <div class="form-actions"><button type="button" onclick="rustfsPasswordCancel()">取消</button><button type="button" class="primary" onclick="saveRustfsPassword()">保存新密码</button></div>`;
+}
+
+function rustfsPasswordCancel() {
+  rustfsTarget = null;
+  const box = document.getElementById('rfsAdmin');
+  if (box) box.innerHTML = rustfsPasswordIntro();
+}
+
+async function saveRustfsPassword() {
+  const box = document.getElementById('rfsAdmin'), target = rustfsTarget;
+  if (!box || !target) return;
+  const password = document.getElementById('rfs_pw').value, restart = document.getElementById('rfs_restart').checked;
+  // The rule the Agent applies when deploying RustFS.
+  if (password.length < 12 || password.length > 128 || /[\r\n\0]/.test(password)) { toast('密码须为 12–128 位，不能含换行。', true); return; }
+  const base = `/api/nodes/${encodeURIComponent(target.node)}/services/${encodeURIComponent(target.service)}`;
+  box.querySelectorAll('button, input').forEach(element => { element.disabled = true; });
+  let restarted = false, restartError = '';
+  try {
+    const spec = (await api('GET', base)).spec;
+    await api('PUT', base, rustfsWithPassword(spec, password));
+    if (restart) {
+      try { await api('POST', base + '/restart'); restarted = true; } catch (e) { restartError = e.message; }
+    }
+  } catch (e) {
+    toast('重置密码失败：' + e.message, true);
+    if (rustfsTarget === target && document.getElementById('rfsAdmin') === box) box.querySelectorAll('button, input').forEach(element => { element.disabled = false; });
+    return;
+  }
+  rustfsTarget = null;
+  refresh();
+  const state = restarted ? 'RustFS 已重启，新密码已生效。' : restartError ? `但重启失败：${restartError}。重启 RustFS 后新密码才生效。` : '重启 RustFS 后生效。';
+  toast('新密码已保存，' + state, !!restartError);
+  if (document.getElementById('rfsAdmin') !== box) return;
+  box.innerHTML = `<div class="d-note">新密码已保存，${esc(state)}这里只显示这一次，请记下：</div>
+    <div class="f-inline"><code id="rfs_new_pw">${esc(password)}</code><button type="button" onclick="copyText(document.getElementById('rfs_new_pw').textContent).then(ok => toast(ok ? '已复制' : '复制失败，请手动选中复制', !ok))">复制</button></div>
+    <div class="form-actions"><button type="button" onclick="rustfsPasswordCancel()">完成</button></div>`;
 }
 
 // 其它在线机器上有同名服务的，可勾选一起部署

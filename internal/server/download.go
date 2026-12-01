@@ -53,6 +53,8 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		fileID, size = p.FileID, p.Size
 	case proto.NacosInstallPayload:
 		fileID, size = p.FileID, p.Size
+	case proto.TomcatInstallPayload:
+		fileID, size = p.FileID, p.Size
 	case proto.BinaryServiceInstallPayload:
 		fileID, size = p.FileID, p.Size
 	case proto.ContainerDeployPayload:
@@ -121,6 +123,10 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		p.TransferID = transferID
 		payload = p
 	case proto.NacosInstallPayload:
+		p.DownloadBaseURL = base
+		p.TransferID = transferID
+		payload = p
+	case proto.TomcatInstallPayload:
 		p.DownloadBaseURL = base
 		p.TransferID = transferID
 		payload = p

@@ -270,7 +270,7 @@ async function loadServerInfo(periodic = false) {
       siTile('内存', memoryMiniView(s), null) +
       siTile('物理磁盘', fullestMountLine(s) + physicalDisksInline(s), null) +
       machineIOTiles(s, serverMetricsKey) + machineLinkTile() +
-      siTile('系统信息', systemInfoTile(s), null);
+      siTile('系统信息', systemInfoTile(s), null) + homeTilesHtml();
     const meta = document.getElementById('svMeta');
     if (meta) {
       meta.innerHTML = `<div class="d-note" style="margin:2px 0 0 2px">

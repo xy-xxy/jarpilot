@@ -179,7 +179,9 @@ func binaryServiceSpec(p proto.BinaryServiceInstallPayload, appDir, dataDir, use
 		spec.Exec = []string{bin, "server", "--address", addr, "--console-address", net.JoinHostPort(p.Bind, strconv.Itoa(p.ConsolePort)), dataDir}
 		spec.Env = map[string]string{"MINIO_ROOT_USER": username, "MINIO_ROOT_PASSWORD": password}
 	case "rustfs":
-		spec.Exec = []string{bin, "server", "--address", addr, "--console-enable", "true", "--console-address", net.JoinHostPort(p.Bind, strconv.Itoa(p.ConsolePort)), dataDir}
+		// --console-enable is a flag without a value: a "true" after it is
+		// taken as a second data directory (see removeRustFSConsoleValue).
+		spec.Exec = []string{bin, "server", "--address", addr, "--console-enable", "--console-address", net.JoinHostPort(p.Bind, strconv.Itoa(p.ConsolePort)), dataDir}
 		spec.Env = map[string]string{"RUSTFS_ACCESS_KEY": username, "RUSTFS_SECRET_KEY": password}
 	}
 	return spec
@@ -224,4 +226,30 @@ func binaryServiceCredentials(p proto.BinaryServiceInstallPayload) (string, stri
 		}
 	}
 	return username, password, nil
+}
+
+// removeRustFSConsoleValue repairs RustFS services deployed by releases up to
+// 0.67.1, which started RustFS with "--console-enable true". RustFS takes
+// --console-enable as a flag without a value, so "true" became a second data
+// directory beside the program (WorkDir/true); RustFS 1.0 and later refuse
+// two data directories on one disk and do not start. The "true" is dropped
+// when that directory holds nothing. When an older RustFS has stored data
+// there, it is kept and the directory returned: dropping it would leave
+// RustFS without half of its disks.
+func removeRustFSConsoleValue(spec *ServiceSpec) (changed bool, inUse string) {
+	if spec == nil || spec.Kind != "rustfs" || spec.WorkDir == "" {
+		return false, ""
+	}
+	for i := 0; i+1 < len(spec.Exec); i++ {
+		if spec.Exec[i] != "--console-enable" || !strings.EqualFold(spec.Exec[i+1], "true") {
+			continue
+		}
+		dir := filepath.Join(spec.WorkDir, spec.Exec[i+1])
+		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 || err != nil && !os.IsNotExist(err) {
+			return false, dir
+		}
+		spec.Exec = append(spec.Exec[:i+1:i+1], spec.Exec[i+2:]...)
+		return true, ""
+	}
+	return false, ""
 }

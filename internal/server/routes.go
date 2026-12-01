@@ -211,6 +211,7 @@ func buildRouteTable() []routeRule {
 		{node: "jar-preflight", action: "service.jar|service.add|service.add.existing", mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "jar-preflight/**", action: "service.jar|service.add|service.add.existing"},
 		{node: "tomcat", action: "service.add.tomcat", mutators: allow(post(roleOperator, roleDeveloper))},
+		{node: "tomcat/install", action: "service.add.tomcat", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "tomcat/**", action: "service.add.tomcat"},
 		{node: "nacos", action: "service.add.nacos", upload: true, mutators: allow(post(roleOperator, roleDeveloper))},
 		{node: "nacos/database", action: "service.add.nacos", mutators: allow(post(roleOperator, roleDeveloper))},

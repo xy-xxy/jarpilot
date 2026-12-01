@@ -55,8 +55,11 @@ func TestServiceConsoleAddressUsesConsolePort(t *testing.T) {
 	mgr.sups["rustfs-conflict"] = NewSupervisor(&ServiceSpec{Name: "rustfs-conflict", Kind: "rustfs", Exec: []string{"rustfs", "server", "--address", ":9001"}, HealthCheck: &HealthCheck{Type: "tcp", Target: "9001"}}, cfg, paths)
 	mgr.sups["rustfs-env"] = NewSupervisor(&ServiceSpec{Name: "rustfs-env", Kind: "rustfs", Exec: []string{"rustfs", "server"}, Env: map[string]string{"RUSTFS_CONSOLE_ADDRESS": ":9011"}}, cfg, paths)
 	mgr.sups["rustfs-flag"] = NewSupervisor(&ServiceSpec{Name: "rustfs-flag", Kind: "rustfs", Exec: []string{"rustfs", "server", "--console-address=:9013", "--console-enable", "true"}, Env: map[string]string{"RUSTFS_CONSOLE_ADDRESS": ":9011", "RUSTFS_CONSOLE_ENABLE": "false"}}, cfg, paths)
+	// --console-enable takes no value: the "false" after it is a data
+	// directory to RustFS, and the console stays on.
+	mgr.sups["rustfs-flag-word"] = NewSupervisor(&ServiceSpec{Name: "rustfs-flag-word", Kind: "rustfs", Exec: []string{"rustfs", "server", "--console-enable", "false", "--console-address", ":9014"}}, cfg, paths)
 	mgr.sups["redis"] = NewSupervisor(&ServiceSpec{Name: "redis", Kind: "redis"}, cfg, paths)
-	for _, tc := range []struct{ name, want string }{{"n3", "127.0.0.1:18080"}, {"n2", "127.0.0.1:8849"}, {"files", "127.0.0.1:9001"}, {"rustfs", "127.0.0.1:9001"}, {"rustfs-health", "127.0.0.1:19001"}, {"rustfs-api-health", "127.0.0.1:9001"}, {"rustfs-custom-api", "127.0.0.1:9001"}, {"rustfs-env", "127.0.0.1:9011"}, {"rustfs-flag", "127.0.0.1:9013"}} {
+	for _, tc := range []struct{ name, want string }{{"n3", "127.0.0.1:18080"}, {"n2", "127.0.0.1:8849"}, {"files", "127.0.0.1:9001"}, {"rustfs", "127.0.0.1:9001"}, {"rustfs-health", "127.0.0.1:19001"}, {"rustfs-api-health", "127.0.0.1:9001"}, {"rustfs-custom-api", "127.0.0.1:9001"}, {"rustfs-env", "127.0.0.1:9011"}, {"rustfs-flag", "127.0.0.1:9013"}, {"rustfs-flag-word", "127.0.0.1:9014"}} {
 		got, err := c.serviceConsoleAddress(tc.name)
 		if err != nil || got != tc.want {
 			t.Fatalf("%s: %q, %v; want %s", tc.name, got, err, tc.want)

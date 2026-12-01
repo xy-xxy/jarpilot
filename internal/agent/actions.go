@@ -104,6 +104,7 @@ func init() {
 		proto.ActionJdkInstall:           handleJdkInstall,
 		proto.ActionJdkCertImport:        handleJdkCertImport,
 		proto.ActionNacosInstall:         handleNacosInstall,
+		proto.ActionTomcatInstall:        handleTomcatInstall,
 		proto.ActionNacosManage:          handleNacosManage,
 		proto.ActionNacosDatabase:        handleNacosDatabase,
 		proto.ActionBinaryServiceInstall: handleBinaryServiceInstall,

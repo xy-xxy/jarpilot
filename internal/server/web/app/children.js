@@ -1,24 +1,17 @@
 // ---- 下级控制端：把另一套控制端的机器并入左侧列表，经本控制端转发操作 ----
 let childServers = [], childServersLoaded = false, childServersError = '', childServersRequest = 0;
-let childServersOpen = (() => { try { return localStorage.getItem('jp_children_open') === '1'; } catch (_) { return false; } })();
 let childEditID = '', childSaving = false;
 // 一次只升级一个下级控制端；run 用来作废过期的读取和轮询。
 let childUpgrade = { id: '', info: null, loading: false, busy: false, phase: '', message: '', upgradeID: '', run: 0 };
-
-function toggleChildServers() {
-  childServersOpen = !childServersOpen;
-  try { localStorage.setItem('jp_children_open', childServersOpen ? '1' : '0'); } catch (_) {}
-  renderChildServers();
-}
 
 // 表单只在卡片首次挂载时创建；定时刷新只更新列表，不打断输入。
 function drawChildServers(w) {
   const admin = myRole === 'admin';
   if (!w.querySelector('#childCard')) {
-    w.innerHTML = `<div class="card home-section-card" id="childCard">
-      <h2 style="cursor:pointer" onclick="toggleChildServers()">下级控制端 <span id="childArrow"></span>
+    w.innerHTML = `<div class="card home-section-card list-fill" id="childCard">
+      <h2><span class="card-title-text">下级控制端</span>
         <span id="childCount" style="font-weight:400;color:var(--muted);font-size:12px"></span></h2>
-      <div id="childBody">
+      <div id="childBody" class="list-fill">
         <div class="d-note">接入另一套 JarPilot 控制端后，它的全部机器会出现在左侧“⇲ 下级”分组中，可在这里直接操作；请求由本控制端用下面保存的下级账号转发。下级账号的权限是上限，本控制端账号的角色和机器授权同时生效。建议在下级控制端建一个专用账号；要在这里升级下级控制端，该账号须是下级的超级管理员。首次连接会记录下级的加密公钥指纹，之后指纹变化会拒绝连接。</div>
         ${admin ? `<div id="childForm" class="form-grid" style="margin-top:8px">
           <div><label for="childName">名称</label><input id="childName" maxlength="40" placeholder="如 生产二区"></div>
@@ -28,16 +21,14 @@ function drawChildServers(w) {
           <div id="childCAWrap" style="grid-column:1/-1" hidden><label for="childCA">下级 HTTPS 的 CA 证书（PEM，可选；系统已信任时留空）</label><textarea id="childCA" rows="3" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea></div>
           <div class="responsive-toolbar" style="grid-column:1/-1"><button id="childSave" class="primary" data-icon="＋" type="button" onclick="saveChildServer()">添加下级控制端</button><button id="childCancel" type="button" onclick="cancelChildServerEdit()" hidden>取消修改</button><span id="childFormNote" class="d-note"></span></div>
         </div>` : ''}
-        <div id="childRows"></div>
+        <div id="childRows" class="drawer-list"></div>
       </div>
     </div>`;
   }
-  w.querySelector('#childArrow').textContent = childServersOpen ? '▾' : '▸';
   const online = childServers.filter(item => item.online).length;
   w.querySelector('#childCount').textContent = childServersLoaded
     ? (childServers.length ? `${childServers.length} 个 · 已连接 ${online} 个` : '把另一套控制端的机器并入本列表')
     : '读取中…';
-  w.querySelector('#childBody').hidden = !childServersOpen;
   const save = w.querySelector('#childSave');
   if (save) {
     save.disabled = childSaving;
@@ -94,6 +85,7 @@ async function renderChildServers() {
     childServersError = e.message;
   }
   drawChildServers(w);
+  refreshHomeTiles();
 }
 
 function editChildServer(id) {
@@ -141,7 +133,6 @@ async function saveChildServer() {
     const saved = await api('POST', '/api/children', body);
     toast(`${childEditID ? '已保存' : '已接入'}下级控制端「${saved.name}」，机器稍后出现在左侧`);
     cancelChildServerEdit();
-    childServersOpen = true;
     refresh();
   } catch (e) {
     document.getElementById('childFormNote').textContent = e.message;

@@ -432,6 +432,23 @@
   .drawer .d-body > .responsive-toolbar { padding: 7px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--filebox); }
   .drawer .d-body button:not(.primary):not(.danger):not(.svc-drag-handle) { border-radius: 9px; }
   #machineFilesDrawer .d-body { display: flex; flex-direction: column; overflow: hidden; }
+  /* List drawers (alerts, operation record, MCP, child Servers): buttons,
+     forms and notes stay in view; only the list (.drawer-list) scrolls, with
+     its header held. .list-fill passes the height down through wrappers. */
+  .list-drawer .d-body { display: flex; flex-direction: column; overflow: hidden; }
+  .list-drawer .d-body > *, .list-drawer .list-fill > * { flex: none; }
+  .list-drawer .d-body > .list-fill, .list-drawer .list-fill > .list-fill { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .list-drawer .d-body > .drawer-list, .list-drawer .list-fill > .drawer-list { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .list-drawer .drawer-list .table-scroll { overflow: visible; }
+  .list-drawer .drawer-list thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+  /* Too short a window for a fixed frame: the whole drawer scrolls again. */
+  @media (max-height: 560px) {
+    .list-drawer .d-body { display: block; overflow: auto; }
+    .list-drawer .list-fill { display: block; }
+    .list-drawer .drawer-list { overflow: visible; }
+  }
+  #auditWrap .audit-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+  #auditWrap .audit-foot { margin-top: 6px; }
   #machineFilesDrawer .d-body > :not(#machineFilesTree) { flex: 0 0 auto; }
   #machineFilesEditor { max-height: 45%; overflow: auto; }
   #machineFilesTree { flex: 1 1 auto; min-height: 0; width: 100%; overflow: auto; }
@@ -611,8 +628,18 @@
   /* Chart series colors: reference categorical slots 1-4, validated for both themes. */
   :root { --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; }
   :root[data-theme="dark"] { --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; }
-  .alert-badge { background: var(--tag-bad-bg); color: var(--bad); border: 1px solid var(--bad); border-radius: 12px; padding: 2px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
-  .alert-badge[hidden] { display: none; }
+  .alert-btn.has-alerts { background: var(--tag-bad-bg); color: var(--bad); border-color: var(--bad); font-weight: 600; }
+  .alert-count { display: inline-block; min-width: 18px; margin-left: 5px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+  .alert-count[hidden], .alert-btn[hidden] { display: none; }
+  /* Tiles of the Server card that open a drawer. */
+  .sit-open { cursor: pointer; text-align: left; }
+  .sit-open:hover, .sit-open:focus-visible { border-color: var(--accent); background: var(--hover); outline: none; }
+  .sit-open .sit-l::after { content: " ›"; }
+  .sit-open .sit-lines > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* A card moved into a drawer: the drawer heads it, so its own title goes. */
+  .drawer .home-section-card { border: 0; box-shadow: none; padding: 0; margin: 0; background: transparent; }
+  .drawer .home-section-card .card-title-text { display: none; }
+  #eventsDrawer .events-options { display: block; margin: 0 0 8px; font-size: 13px; }
   .card-count { font-size: 12px; font-weight: 400; color: var(--muted); }
   .card-option { font-size: 12px; font-weight: 400; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
   .card-option input { width: auto; }
@@ -857,7 +884,9 @@
   .home-problem { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 0; padding: 3px 4px 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--filebox); font-size: 12px; font-weight: 500; }
   .home-problem-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .home-problem .tag { margin: 0; font-size: 11px; }
-  #eventsWrap .event-list { max-height: 290px; overflow-y: auto; }
+  /* Many dial addresses scroll inside the card instead of pushing the rest of the home page down. */
+  #dialRows { max-height: 300px; overflow-y: auto; }
+  #dialRows thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
   .home-section-card > h2:not([onclick]) { margin-bottom: 8px; }
   .home-section-card > h2:hover { color: inherit; }
   .home-section-card > h2[onclick]:hover { color: var(--accent); }
@@ -1027,7 +1056,7 @@
   <h1 style="cursor:pointer" title="返回主页" onclick="goHome()"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzI1NjNlYiIvPjxwYXRoIGQ9Ik0zLjQgMjAgTDIxIDEyIEwzLjQgNCBWMTAgTDE0LjUgMTIgTDMuNCAxNCBaIiBmaWxsPSIjZmZmIi8+PC9zdmc+" width="22" height="22" style="vertical-align:-5px;margin-right:6px;border-radius:5px">JarPilot 控制台</h1>
   <span class="sub" id="summary">加载中…</span>
   <span class="header-actions">
-    <button id="alertBadge" class="alert-badge" type="button" hidden onclick="showEvents()" data-role-menu="monitoring"></button>
+    <button id="alertButton" class="alert-btn" type="button" hidden onclick="openEventsDrawer()" data-role-menu="monitoring" title="告警事件" aria-haspopup="dialog">告警<span id="alertBadge" class="alert-count" hidden></span></button>
     <span id="roleBadge" style="display:none;background:var(--tag-warn-bg);color:var(--warn);padding:2px 10px;border-radius:10px;font-size:12px"></span>
     <span class="header-control-group"><span class="sub">状态刷新</span>
     <select id="pageRefreshSel" onchange="pageRefreshChanged()" title="机器/服务状态的自动刷新频率">
@@ -1085,7 +1114,7 @@
       <button id="serviceTabCache" type="button" onclick="toggleBinaryService('cache', true)"><b>缓存服务</b><small>Redis / 达梦 CDM</small></button>
       <button id="serviceTabStorage" type="button" onclick="toggleBinaryService('storage', true)"><b>文件服务</b><small>MinIO / RustFS</small></button>
       <button id="serviceTabContainer" type="button" onclick="toggleContainer(true)"><b>容器</b><small>Docker 镜像</small></button>
-      <button id="serviceTabTomcat" type="button" onclick="toggleTomcat(true)"><b>Tomcat</b><small>机器上已有安装</small></button>
+      <button id="serviceTabTomcat" type="button" onclick="toggleTomcat(true)"><b>Tomcat</b><small>官方安装包或已有安装</small></button>
       <span class="kind-group">登记或接管已有</span>
       <button id="serviceTabExisting" type="button" onclick="toggleExistingService(true)"><b>JAR 或进程</b><small>登记文件、接管 PID</small></button>
       <button id="serviceTabMiddleware" type="button" onclick="toggleExistingService(true, true)"><b>中间件</b><small>接管 Nacos、Redis 等</small></button>
@@ -1159,6 +1188,42 @@
     <span><button onclick="closeDrawers()">关闭</button></span>
   </div>
   <div class="d-body" id="compareBody"></div>
+</div>
+
+<div class="drawer list-drawer" id="eventsDrawer" data-role-menu="monitoring" role="dialog" aria-modal="true" aria-labelledby="eventsTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'eventsDrawer')"></div>
+  <div class="d-head"><strong id="eventsTitle">告警事件 <span id="eventsCount" class="card-count"></span></strong>
+    <span><button data-icon="↻" type="button" onclick="loadEvents()">刷新</button><button data-icon="✓" type="button" id="eventsAckAll" data-role-action="monitoring.ack" onclick="ackEvents([], true)">全部确认</button><button type="button" onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body">
+    <div id="homeProblems" class="home-problems" hidden></div>
+    <label class="events-options"><input type="checkbox" id="eventsShowAcked" onchange="eventsShowAcked=this.checked;renderEvents()"> 显示已确认与恢复记录</label>
+    <div id="eventsWrap" class="d-note drawer-list">正在读取告警…</div>
+  </div>
+</div>
+
+<div class="drawer list-drawer" id="auditDrawer" data-role-menu="operations" role="dialog" aria-modal="true" aria-labelledby="auditDrawerTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'auditDrawer')"></div>
+  <div class="d-head"><strong id="auditDrawerTitle">操作记录</strong>
+    <span><button data-icon="↻" type="button" onclick="renderAudit()">刷新</button><button type="button" onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body"><div id="auditWrap" class="list-fill"></div></div>
+</div>
+
+<div class="drawer list-drawer" id="mcpDrawer" role="dialog" aria-modal="true" aria-labelledby="mcpDrawerTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'mcpDrawer')"></div>
+  <div class="d-head"><strong id="mcpDrawerTitle">MCP 接入（AI 助手）</strong>
+    <span><button type="button" onclick="reloadMCP()">刷新</button><button type="button" onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body"><div id="mcpWrap" class="list-fill"></div></div>
+</div>
+
+<div class="drawer list-drawer" id="childrenDrawer" data-role-menu="machines" role="dialog" aria-modal="true" aria-labelledby="childrenDrawerTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'childrenDrawer')"></div>
+  <div class="d-head"><strong id="childrenDrawerTitle">下级控制端</strong>
+    <span><button type="button" onclick="renderChildServers()">刷新</button><button type="button" onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body"><div id="childrenWrap" class="list-fill"></div></div>
 </div>
 
 <div class="drawer" id="releaseDrawer" data-role-menu="releases">

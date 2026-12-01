@@ -105,6 +105,7 @@ const (
 	ActionJdkDelete            = "jdk_delete"
 	ActionJdkCertImport        = "jdk_cert_import"
 	ActionNacosInstall         = "nacos_install"
+	ActionTomcatInstall        = "tomcat_install"
 	ActionNacosManage          = "nacos_manage"
 	ActionNacosDatabase        = "nacos_database"
 	ActionBinaryServiceInstall = "binary_service_install"
@@ -344,12 +345,14 @@ type NodeInfo struct {
 	NginxFileRename bool     `json:"nginx_file_rename,omitempty"`
 	// NginxInstall: the Agent installs nginx or Crest from a package into a
 	// directory (PutFilePayload.Dest "install") and sets the paths itself.
-	NginxInstall         bool `json:"nginx_install,omitempty"`
-	CrestDiscovery       bool `json:"crest_discovery,omitempty"`
-	LatencyProbe         bool `json:"latency_probe,omitempty"`
-	JarPreflight         bool `json:"jar_preflight,omitempty"`
-	SafeDeploy           bool `json:"safe_deploy,omitempty"`
-	NacosInstall         bool `json:"nacos_install,omitempty"`
+	NginxInstall   bool `json:"nginx_install,omitempty"`
+	CrestDiscovery bool `json:"crest_discovery,omitempty"`
+	LatencyProbe   bool `json:"latency_probe,omitempty"`
+	JarPreflight   bool `json:"jar_preflight,omitempty"`
+	SafeDeploy     bool `json:"safe_deploy,omitempty"`
+	NacosInstall   bool `json:"nacos_install,omitempty"`
+	// TomcatInstall: the Agent deploys an official Tomcat package (zip or tar.gz).
+	TomcatInstall        bool `json:"tomcat_install,omitempty"`
 	NacosManage          bool `json:"nacos_manage,omitempty"`
 	BinaryServiceInstall bool `json:"binary_service_install,omitempty"`
 	BinaryPackages       bool `json:"binary_packages,omitempty"`
@@ -592,6 +595,27 @@ type NacosInstallPayload struct {
 	Members         []string `json:"members,omitempty"`
 	DownloadBaseURL string   `json:"download_base_url,omitempty"`
 	TransferID      string   `json:"transfer_id,omitempty"`
+}
+
+// TomcatInstallPayload deploys an official Apache Tomcat package into
+// apps/<name>/tomcat and registers "catalina run" as a supervised service.
+type TomcatInstallPayload struct {
+	FileID   string `json:"file_id"`
+	SHA256   string `json:"sha256"`
+	Size     int64  `json:"size"`
+	Name     string `json:"name"`
+	Format   string `json:"format"` // zip | tgz
+	JavaHome string `json:"java_home,omitempty"`
+	Port     int    `json:"port"`
+	// JvmOpts becomes CATALINA_OPTS.
+	JvmOpts string `json:"jvm_opts,omitempty"`
+	// RemoveSamples removes the docs, examples, host-manager and manager
+	// web applications the package ships.
+	RemoveSamples   bool   `json:"remove_samples,omitempty"`
+	AutoStart       bool   `json:"auto_start"`
+	Start           bool   `json:"start"`
+	DownloadBaseURL string `json:"download_base_url,omitempty"`
+	TransferID      string `json:"transfer_id,omitempty"`
 }
 
 // NacosDatabase is the datasource of a Nacos service. An empty Type stands for

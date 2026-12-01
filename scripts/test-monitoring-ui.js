@@ -57,12 +57,17 @@ const run = `<script>(async () => {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const el = id => document.getElementById(id);
   await refresh(); await sleep(50); await loadEvents(); await sleep(10);
-  assert(!el('alertBadge').hidden && el('alertBadge').textContent.includes('1'), 'alert badge missing: ' + el('alertBadge').textContent);
+  assert(!el('alertBadge').hidden && el('alertBadge').textContent === '1' && el('alertButton').classList.contains('has-alerts'), 'alert badge missing: ' + el('alertBadge').textContent);
+  // Alerts are not on the home page; the header button opens them in a drawer.
+  assert(!el('main').querySelector('#eventsWrap, #eventsCard'), 'alerts still on the home page');
+  el('alertButton').click(); await sleep(10);
+  assert(el('eventsDrawer').classList.contains('open') && el('eventsDrawer').contains(el('eventsWrap')), 'alert button did not open the drawer');
   assert(el('eventsWrap').textContent.includes('连续重启失败') && !el('eventsWrap').textContent.includes('已恢复连接'), 'pending list wrong: ' + el('eventsWrap').textContent);
   eventsShowAcked = true; renderEvents();
   assert(el('eventsWrap').textContent.includes('已恢复连接'), 'show-all omitted info events');
   await ackEvents(['e1'], false); await sleep(10);
-  assert(monTest.posts.some(p => p.url === '/api/events/ack' && p.body.ids[0] === 'e1') && el('alertBadge').hidden, 'ack did not post or clear badge');
+  assert(monTest.posts.some(p => p.url === '/api/events/ack' && p.body.ids[0] === 'e1') && el('alertBadge').hidden && !el('alertButton').classList.contains('has-alerts'), 'ack did not post or clear badge');
+  closeDrawers();
   assert(el('serverBackupSlot').textContent.includes('下载备份'), 'admin backup entry missing');
   const tools = document.querySelector('.home-server-card h2 .home-server-tools'), rate = el('svSel').getBoundingClientRect();
   const download = [...el('serverBackupSlot').querySelectorAll('button')].find(b => b.textContent === '下载备份').getBoundingClientRect();

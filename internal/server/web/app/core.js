@@ -749,6 +749,7 @@ function renderMain() {
   rememberExistingDraft();
   syncExistingNode();
   syncServiceDrawerNode();
+  if (eventsDrawerOpen()) renderHomeProblems();
   const el = document.getElementById('main');
   const n = nodes.find(x => x.id === selId);
   if (!n) {
@@ -1422,6 +1423,7 @@ function closeServiceDrawer() {
   document.getElementById('existingWrap').innerHTML = '';
   showAdd = false;
   showTomcat = false;
+  tomcatMode = null;
 }
 
 function syncServiceDrawerNode() {
@@ -1878,6 +1880,8 @@ async function saveExistingService() {
 }
 
 let showTomcat = false;
+// 'install' uploads an official package; 'existing' registers one already on the machine.
+let tomcatMode = null;
 function toggleTomcat(open) {
   const shouldOpen = open === undefined ? !serviceDrawerIs('tomcat') : open;
   if (!shouldOpen) { if (serviceDrawerIs('tomcat')) closeDrawers(); return; }
@@ -1888,9 +1892,45 @@ function toggleTomcat(open) {
     document.getElementById('tomcatFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'tomcat']));
     return;
   }
+  renderTomcatForm(wrap);
+}
+
+function tomcatModeChanged(mode) {
+  if (serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'tomcat']))) return;
+  tomcatMode = mode;
+  const wrap = document.getElementById('tcWrap');
+  wrap.innerHTML = '';
+  renderTomcatForm(wrap);
+}
+
+function renderTomcatForm(wrap) {
   const n = nodes.find(x => x.id === serviceDrawerNode) || {};
-  const win = n.os === 'windows';
-  wrap.innerHTML = `<fieldset id="tomcatFields" class="plain-fieldset">
+  const win = n.os === 'windows', installable = !!n.tomcat_install;
+  if (!tomcatMode || tomcatMode === 'install' && !installable) tomcatMode = installable ? 'install' : 'existing';
+  const startButton = label => assignedRoleAction('service.control', canServiceOperate()) ? `<button class="primary" onclick="${tomcatMode === 'install' ? 'deployTomcat' : 'addTomcat'}(true)">${label}</button>` : '';
+  const modes = `<section class="form-sec"><h3>部署方式</h3><div class="ng-modes" role="radiogroup" aria-label="部署方式">
+      <label class="choice"><input type="radio" name="tc_mode" value="install" ${tomcatMode === 'install' ? 'checked' : ''} ${installable ? '' : 'disabled'} onchange="tomcatModeChanged('install')"><span><b>上传安装包部署</b><small>${installable ? '上传 Apache Tomcat 官方安装包，自动解压、设好端口并托管' : '这台机器的 Agent 需要升级后才能使用'}</small></span></label>
+      <label class="choice"><input type="radio" name="tc_mode" value="existing" ${tomcatMode === 'existing' ? 'checked' : ''} onchange="tomcatModeChanged('existing')"><span><b>使用机器上已有的</b><small>Tomcat 已经放在目标机器上：填写安装目录</small></span></label>
+    </div></section>`;
+  if (tomcatMode === 'install') {
+    wrap.innerHTML = `<fieldset id="tomcatFields" class="plain-fieldset">${modes}
+    <section class="form-sec"><h3>安装包</h3><div class="form-grid">
+      <div><label for="tci_name">服务名 *</label><input id="tci_name" placeholder="tomcat-order" autocomplete="off"><div class="f-hint">安装到 Agent 数据目录的 apps/服务名/tomcat</div></div>
+      <div><label>官方安装包 *</label>${fileBox('tci_file', '.zip,.tar.gz,.tgz', false, '未选择')}<div class="f-hint">apache-tomcat-版本${win ? '.zip（Windows 版）' : '.tar.gz'}，不是 -src 源码包；也可以是连同应用一起打包的 Tomcat，最大 2 GB</div></div>
+      <div class="f-wide"><label>JDK</label>${jdkSelectHtml('tci_java')}<div class="f-hint">Tomcat 8.5 需 Java 7+，9 需 Java 8+，10.1 需 Java 11+，11 需 Java 17+；不选时用机器环境变量里的 JAVA_HOME</div></div>
+      <div><label for="tci_port">HTTP 端口</label><input type="number" id="tci_port" min="1" max="65535" value="8080"><div class="f-hint">写入 conf/server.xml，也用于健康检查</div></div>
+      <div><label for="tci_jvm">JVM 参数</label><input id="tci_jvm" value="-Xms512m -Xmx1024m"><div class="f-hint">写入 CATALINA_OPTS</div></div>
+      <div class="chk f-wide"><input type="checkbox" id="tci_samples" checked><label for="tci_samples">删除自带的示例和管理应用（docs、examples、manager、host-manager），保留 ROOT</label></div>
+      <div class="chk f-wide"><input type="checkbox" id="tci_auto" checked><label for="tci_auto">Agent 启动时自动拉起</label></div>
+    </div></section>
+    <div class="d-note">以 catalina run 前台方式托管，由 Agent 启停；关机端口（8005）会关闭，同一台机器可以部署多个 Tomcat。部署后在该服务“修改 → 前端与 WAR”里上传 war 包到 webapps。</div>
+    <div class="d-note" id="tomcatInstallMessage" role="status" aria-live="polite"></div>
+    <div class="form-actions"><button onclick="deployTomcat(false)">只部署</button>${startButton('部署并启动')}</div>
+  </fieldset>`;
+    document.getElementById('tomcatFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'tomcat']));
+    return;
+  }
+  wrap.innerHTML = `<fieldset id="tomcatFields" class="plain-fieldset">${modes}
     <section class="form-sec"><h3>Tomcat</h3><div class="form-grid">
       <div><label for="tc_name">服务名 *</label><input id="tc_name" placeholder="tomcat-order"></div>
       <div><label for="tc_home">安装目录 CATALINA_HOME *</label><input id="tc_home" placeholder="${win ? 'D:\\apache-tomcat-9.0.85' : '/opt/tomcat'}"><div class="f-hint">Tomcat 需已放在目标机器上</div></div>
@@ -1900,9 +1940,57 @@ function toggleTomcat(open) {
       <div class="chk"><input type="checkbox" id="tc_auto" checked><label for="tc_auto">Agent 启动时自动拉起</label></div>
     </div></section>
     <div class="d-note">以 catalina ${win ? 'run（catalina.bat）' : 'run（catalina.sh）'} 前台方式托管。war 包在该服务“修改 → 前端”里上传到 webapps。</div>
-    <div class="form-actions"><button onclick="addTomcat(false)">只添加</button>${assignedRoleAction('service.control', canServiceOperate()) ? '<button class="primary" onclick="addTomcat(true)">添加并启动</button>' : ''}</div>
+    <div class="form-actions"><button onclick="addTomcat(false)">只添加</button>${startButton('添加并启动')}</div>
   </fieldset>`;
   document.getElementById('tomcatFields').disabled = serviceCreateBusy.has(JSON.stringify([serviceDrawerNode, 'tomcat']));
+}
+
+async function deployTomcat(start) {
+  const nodeId = serviceDrawerNode;
+  if (!serviceDrawerAllowed(nodeId) || selId !== nodeId || !serviceDrawerIs('tomcat', nodeId)) return;
+  const busyKey = JSON.stringify([nodeId, 'tomcat']);
+  if (serviceCreateBusy.has(busyKey)) return;
+  const node = nodes.find(x => x.id === nodeId) || {};
+  if (!node.tomcat_install) { toast('这台机器的 Agent 需要升级后，才能上传安装包部署 Tomcat。', true); return; }
+  const form = document.getElementById('tomcatFields');
+  const name = v('tci_name'), file = document.getElementById('tci_file').files[0], port = Number(v('tci_port'));
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name)) { toast('请填写服务名（字母、数字、点、横线、下划线）。', true); return; }
+  if (!file || !/\.(zip|tar\.gz|tgz)$/i.test(file.name)) { toast('请选择 Tomcat 官方安装包（.zip 或 .tar.gz）。', true); return; }
+  if (/-src\./i.test(file.name)) { toast('这是 Tomcat 源码包，请改选 apache-tomcat-版本.zip 或 .tar.gz。', true); return; }
+  // The upload limit, checked here rather than after sending the whole file.
+  if (file.size > 2 * 1024 * 1024 * 1024) { toast(`安装包 ${(file.size / 1073741824).toFixed(1)} GB，超过 2 GB 的上传上限。`, true); return; }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { toast('HTTP 端口应为 1–65535。', true); return; }
+  if ((node.services || []).some(s => s.name === name)) { toast(`服务名 ${name} 已存在`, true); return; }
+  const fd = new FormData();
+  fd.append('name', name); fd.append('port', String(port));
+  fd.append('java_home', document.getElementById('tci_java').value.trim()); fd.append('jvm_opts', v('tci_jvm'));
+  fd.append('remove_samples', document.getElementById('tci_samples').checked ? '1' : '0');
+  fd.append('auto_start', document.getElementById('tci_auto').checked ? '1' : '0'); fd.append('start', start ? '1' : '0');
+  fd.append('file', file);
+  serviceCreateBusy.add(busyKey); form.disabled = true;
+  const message = document.getElementById('tomcatInstallMessage');
+  message.textContent = '';
+  try {
+    const result = await uploadWithProgress('/api/nodes/' + encodeURIComponent(nodeId) + '/tomcat/install', fd, '部署 Tomcat ' + name);
+    if (result && result.start_error) {
+      if (serviceDrawerIs('tomcat', nodeId) && document.getElementById('tomcatInstallMessage') === message) message.textContent = 'Tomcat 已部署，但启动失败：' + result.start_error;
+      toast('Tomcat 已部署，但启动失败：' + result.start_error, true); refresh(); return;
+    }
+    toast(start ? `Tomcat 已部署并开始启动（端口 ${port}）` : 'Tomcat 已部署');
+    if (serviceDrawerNode === nodeId && document.getElementById('tomcatFields') === form) {
+      if (serviceDrawerIs('tomcat', nodeId)) closeDrawers();
+      document.getElementById('tcWrap').innerHTML = '';
+    }
+    refresh();
+  } catch (e) {
+    if (serviceDrawerIs('tomcat', nodeId) && document.getElementById('tomcatInstallMessage') === message) message.textContent = '部署失败：' + e.message;
+    toast(e.message, true);
+  } finally {
+    progHide();
+    serviceCreateBusy.delete(busyKey); form.disabled = false;
+    const current = document.getElementById('tomcatFields');
+    if (serviceDrawerNode === nodeId && current) current.disabled = false;
+  }
 }
 
 async function addTomcat(start) {

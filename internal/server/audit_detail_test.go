@@ -268,3 +268,16 @@ func TestAuditDetailHidesSecrets(t *testing.T) {
 		t.Errorf("big body: %s", d.Request)
 	}
 }
+
+// Resetting the RustFS password saves the service with the new password in
+// RUSTFS_SECRET_KEY: the operation record keeps the rest, not the password.
+func TestAuditHidesRustFSPassword(t *testing.T) {
+	body := `{"name":"store","kind":"rustfs","exec":["/agent/apps/store/bin/rustfs","server","--console-enable","/data/store"],"env":{"RUSTFS_ACCESS_KEY":"JPADMIN","RUSTFS_SECRET_KEY":"NewSecret-2026!"}}`
+	r := httptest.NewRequest(http.MethodPut, "/api/nodes/n/services/store", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	d := captureAuditDetail(r)
+	text := string(d.Request)
+	if strings.Contains(text, "NewSecret-2026!") || !strings.Contains(text, "JPADMIN") || !strings.Contains(text, "RUSTFS_SECRET_KEY") {
+		t.Fatalf("record: %s", text)
+	}
+}

@@ -94,7 +94,7 @@ const run = `<script>
   // Home page: card, status and versions.
   await until(() => el('childCard'), 'child card missing');
   assert(el('childCount').textContent.includes('2 个') && el('childCount').textContent.includes('已连接 1 个'), 'child summary wrong: ' + el('childCount').textContent);
-  el('childCard').querySelector('h2').click(); await until(() => !el('childBody').hidden && el('childRows').querySelector('table'), 'child card does not open');
+  openChildrenDrawer(); await until(() => el('childrenDrawer').classList.contains('open') && el('childrenDrawer').contains(el('childCard')) && el('childRows').querySelector('table'), 'child drawer does not open');
   const rows = el('childRows').textContent;
   assert(rows.includes('生产二区') && rows.includes('已连接') && rows.includes('2/2 在线') && rows.includes('12ms') && rows.includes('指纹 abababab'), 'child row incomplete: ' + rows);
   assert(!el('childRows').querySelector('img') && !window.childInjected, 'child row name became markup');

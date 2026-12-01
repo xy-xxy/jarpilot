@@ -227,6 +227,9 @@ func buildNodeRoutes() []nodeRoute {
 		{pattern: "tomcat", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleTomcat(w, r, nodeID)
 		}},
+		{pattern: "tomcat/install", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleTomcatInstall(w, r, nodeID)
+		}},
 		{pattern: "nacos", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleNacosInstall(w, r, nodeID)
 		}},

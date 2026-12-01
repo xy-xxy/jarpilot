@@ -150,9 +150,21 @@ async function stagedUploadRequest(url, body, headers = {}, signal) {
   return data;
 }
 
-// Up to five requests upload independent 2 MiB slices. A failed slice is retried
-// without resending the whole file; the Server verifies every slice before use.
-function uploadWorkerLimit(chunks) { return Math.min(64, chunks); }
+// Requests upload independent slices of the size the Server gives (512 KiB
+// from 0.67.2, so each stays under the 1 MiB that nginx and many port
+// forwarders allow). A failed slice is retried without resending the whole
+// file; the Server verifies every slice before use.
+// At most four at once: a browser opens six connections to one address, and
+// the page's own requests need the others.
+function uploadWorkerLimit(chunks) { return Math.min(4, chunks); }
+// How much longer than the quickest slice a slice may take, on average,
+// before the upload sends fewer at once (milliseconds). Past the point where
+// the link is full, more slices only wait in queues, and the page's requests
+// wait in the same queues. The number in flight is set as the Agent sets its
+// own (transferTuner): doubling until the first queue, then one more while
+// slices come back quickly, fewer when they queue, and slices sent before a
+// back-off do not count.
+const uploadQueueTarget = 100;
 
 async function stagedUploadWithProgress(url, fd, label, onProgress) {
   const file = fd.get('file');
@@ -162,18 +174,31 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
   const clientID = uploadClientID();
   const created = await stagedUploadRequest(uploadStageURL(url, 'init'), JSON.stringify({ size:file.size, filename:file.name || 'upload.bin', fields }), { 'Content-Type':'application/json' });
   const uploadID = created.upload_id, chunkSize = created.chunk_size;
-  if (!/^[a-f0-9]{16}\.(jar|bin)$/.test(uploadID || '') || chunkSize !== 2 * 1024 * 1024 || created.chunks !== Math.ceil(file.size / chunkSize)) throw new Error('控制端返回了无效的分片上传参数');
+  if (!/^[a-f0-9]{16}\.(jar|bin)$/.test(uploadID || '') || !Number.isInteger(chunkSize) || chunkSize < 64 * 1024 || chunkSize > 2 * 1024 * 1024 || created.chunks !== Math.ceil(file.size / chunkSize)) throw new Error('控制端返回了无效的分片上传参数');
   let next = 0, completed = 0, pollTimer = null, stopped = false;
   const maxWorkers = uploadWorkerLimit(created.chunks);
-  let desiredWorkers = Math.min(5, maxWorkers), successCount = 0, windowBytes = 0, windowStarted = performance.now(), previousRate = 0;
-  const slowDown = () => { desiredWorkers = Math.max(1, Math.ceil(desiredWorkers / 2)); successCount = 0; windowBytes = 0; windowStarted = performance.now(); };
-  const recordSuccess = bytes => {
-    successCount++; windowBytes += bytes;
+  let desiredWorkers = Math.min(2, maxWorkers), successCount = 0, windowBytes = 0, windowLatency = 0, minLatency = 0, windowStarted = performance.now(), previousRate = 0;
+  let slowStart = true, settle = 0;
+  const resetWindow = () => { successCount = 0; windowBytes = 0; windowLatency = 0; windowStarted = performance.now(); };
+  const setWorkers = next => {
+    next = Math.max(1, Math.min(maxWorkers, next));
+    if (next < desiredWorkers) { slowStart = false; settle = desiredWorkers; }
+    desiredWorkers = next;
+  };
+  const slowDown = () => { setWorkers(Math.ceil(desiredWorkers / 2)); resetWindow(); };
+  const recordSuccess = (bytes, latency) => {
+    if (latency > 0 && (!minLatency || latency < minLatency)) minLatency = latency;
+    if (settle > 0) { if (--settle === 0) resetWindow(); return; }
+    successCount++; windowBytes += bytes; windowLatency += latency;
     if (successCount < desiredWorkers) return;
-    const rate = windowBytes / Math.max(1, performance.now() - windowStarted);
-    if (previousRate && rate < previousRate * 0.85) desiredWorkers = Math.max(1, Math.ceil(desiredWorkers / 2));
-    else desiredWorkers = Math.min(maxWorkers, desiredWorkers * 2);
-    previousRate = rate; successCount = 0; windowBytes = 0; windowStarted = performance.now();
+    // A window cannot really be shorter than one slice takes.
+    const rate = windowBytes / Math.max(1, minLatency, performance.now() - windowStarted), queued = windowLatency / successCount - minLatency;
+    if (queued > 4 * uploadQueueTarget) setWorkers(Math.floor(desiredWorkers / 2));
+    else if (queued > uploadQueueTarget) setWorkers(desiredWorkers - Math.ceil(desiredWorkers / 4));
+    else if (queued > uploadQueueTarget / 2) { /* a little queue: hold */ }
+    else if (!slowStart) setWorkers(desiredWorkers + 1);
+    else if (!previousRate || rate >= previousRate * 1.05) setWorkers(desiredWorkers * 2);
+    previousRate = rate; resetWindow();
   };
   const control = { label, clientID, phase:'upload', cancelled:false, finished:false, operationID:'', controller:new AbortController() };
   activeStagedUpload = control;
@@ -210,10 +235,12 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
         if (control.cancelled) throw new Error('上传已终止');
         const start = index * chunkSize, end = Math.min(start + chunkSize, file.size);
         const bytes = new Uint8Array(await file.slice(start, end).arrayBuffer());
-        let sent = false;
+        let sent = false, latency = 0;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
+            const started = performance.now();
             await stagedUploadRequest(uploadStageURL(url, 'chunk'), bytes, { 'Content-Type':'application/octet-stream', 'X-JarPilot-Upload-ID':uploadID, 'X-JarPilot-Chunk-Index':String(index) }, control.controller.signal);
+            latency = performance.now() - started;
             sent = true;
             break;
           } catch (error) {
@@ -225,7 +252,7 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
         }
         if (!sent) throw new Error('分片上传失败');
         completed += bytes.length;
-        recordSuccess(bytes.length);
+        recordSuccess(bytes.length, latency);
         progress();
       }
     };
@@ -239,8 +266,19 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
     pollTimer = setInterval(poll, 700);
     const deploy = stagedUploadRequest(url, new Uint8Array(0), { 'X-JarPilot-Staged-Upload':uploadID, 'X-JarPilot-Client-Operation':clientID });
     poll();
-    return await deploy;
+    try { return await deploy; }
+    catch (error) {
+      if (!error.fromProxy || error.status < 502 || error.status > 504) throw error;
+      // The forwarder stopped waiting for the reply; the Server carries on.
+      // Follow the operation until it ends rather than report a failure.
+      progIndet(`${label}：转发工具不再等待，控制端仍在处理…`);
+      const done = await waitOwnOperation(clientID);
+      control.forwarderGaveUp = true;
+      throw new Error(`转发工具没有等到控制端的结果（HTTP ${error.status}）。${done ? '这次操作在控制端已经结束，请刷新页面确认结果后再决定是否重新上传' : '控制端可能仍在处理，请稍后刷新页面确认结果，不要马上重新上传'}。` +
+        '请调大转发工具等待响应的时间（如 nginx 的 proxy_read_timeout 600s）');
+    }
   } catch (error) {
+    if (control.forwarderGaveUp) throw error;
     try { await stagedUploadRequest(uploadStageURL(url, 'cancel'), new Uint8Array(0), { 'X-JarPilot-Upload-ID':uploadID }); } catch (_) {}
     throw control.cancelled ? new Error('上传已终止') : error;
   } finally {
@@ -249,6 +287,22 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
     if (activeStagedUpload === control) { activeStagedUpload = null; cancelButton.hidden = true; }
   }
 }
+
+// waitOwnOperation polls the account's running operations until the one sent
+// with clientID is gone (true), or answers keep failing for a minute (false).
+async function waitOwnOperation(clientID) {
+  let gone = 0, failures = 0;
+  while (gone < 3 && failures < 30) {
+    await new Promise(resolve => setTimeout(resolve, waitOwnOperation.interval));
+    try {
+      const data = await api('GET', '/api/operations/mine?client_id=' + clientID);
+      gone = (data.active || []).some(item => item.client_id === clientID) ? 0 : gone + 1;
+      failures = 0;
+    } catch (_) { failures++; }
+  }
+  return gone >= 3;
+}
+waitOwnOperation.interval = 2000;
 
 async function secureUploadWithProgress(url, fd, label) {
   const clientID = uploadClientID();

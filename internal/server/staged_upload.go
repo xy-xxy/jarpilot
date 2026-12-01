@@ -18,7 +18,11 @@ import (
 )
 
 const (
-	stagedChunkSize  = 2 << 20
+	// stagedChunkSize keeps each chunk request, with its encryption framing,
+	// well under 1 MiB: the default request limit of nginx
+	// (client_max_body_size 1m) and of many port forwarders in front of the
+	// Server. 2 MiB chunks were refused there with 413.
+	stagedChunkSize  = 512 << 10
 	stagedIdleTime   = 30 * time.Minute
 	maxStagedUploads = 16
 )

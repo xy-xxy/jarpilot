@@ -1491,6 +1491,7 @@ func (a *apiServer) handleTomcat(w http.ResponseWriter, r *http.Request, nodeID 
 	}
 	spec := map[string]any{
 		"name":       in.Name,
+		"kind":       "tomcat",
 		"label":      "Tomcat",
 		"jar":        "",
 		"exec":       []string{catalina, "run"},
@@ -1505,6 +1506,61 @@ func (a *apiServer) handleTomcat(w http.ResponseWriter, r *http.Request, nodeID 
 	}
 	body, _ := json.Marshal(spec)
 	data, err := a.hub.Call(nodeID, proto.ActionAdd, "", json.RawMessage(body))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	a.hub.RefreshServices(nodeID)
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(data)
+}
+
+// POST /api/nodes/{id}/tomcat/install: upload an official Tomcat package; the
+// Agent extracts it, sets the port and registers it.
+func (a *apiServer) handleTomcatInstall(w http.ResponseWriter, r *http.Request, nodeID string) {
+	a.hub.mu.Lock()
+	e := a.hub.nodes[nodeID]
+	supported := e != nil && e.conn != nil && e.info.TomcatInstall
+	a.hub.mu.Unlock()
+	if !supported {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("目标 Agent 未在线或不支持上传部署 Tomcat，请先升级 Agent"))
+		return
+	}
+	id, sha, size, fields, err := a.receiveUpload(w, r, ".bin")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	defer os.Remove(filepath.Join(a.paths.UploadsDir(), id))
+	format := ""
+	filename := strings.ToLower(fields["filename"])
+	switch {
+	case strings.HasSuffix(filename, ".zip"):
+		format = "zip"
+	case strings.HasSuffix(filename, ".tar.gz") || strings.HasSuffix(filename, ".tgz"):
+		format = "tgz"
+	default:
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("Tomcat 安装包须为官方 zip 或 tar.gz"))
+		return
+	}
+	// A Tomcat package may carry the applications too (hundreds of MB); the
+	// upload limit (2 GiB) is the only size limit.
+	port, portErr := strconv.Atoi(fields["port"])
+	name := strings.TrimSpace(fields["name"])
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("请填写 Tomcat 服务名"))
+		return
+	}
+	if portErr != nil || port < 1 || port > 65535 {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("Tomcat 的 HTTP 端口应为 1–65535"))
+		return
+	}
+	p := proto.TomcatInstallPayload{
+		FileID: id, SHA256: sha, Size: size, Name: name, Format: format, Port: port,
+		JavaHome: strings.TrimSpace(fields["java_home"]), JvmOpts: strings.TrimSpace(fields["jvm_opts"]),
+		RemoveSamples: fields["remove_samples"] == "1", AutoStart: fields["auto_start"] == "1", Start: fields["start"] == "1",
+	}
+	data, err := a.callFile(nodeID, proto.ActionTomcatInstall, "", p, proto.FileTransferTimeout(size)+10*time.Minute)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return

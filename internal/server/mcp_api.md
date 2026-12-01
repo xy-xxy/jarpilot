@@ -129,6 +129,11 @@ The UI creates a JAR service in steps:
 - Creates a spec with exec `catalina.sh|bat run` and web_dirs `[home/webapps]`. Start it afterwards with `…/start`.
 - Response `{result:"created"}`. act service.add.tomcat.
 
+`POST /api/nodes/{id}/tomcat/install`: deploy the official Apache Tomcat binary package. **multipart**, upload. Needs `tomcat_install`.
+- Fields: `name*`, `port*` (HTTP connector, 1–65535), `java_home?`, `jvm_opts?` (→ CATALINA_OPTS), `remove_samples?` ("1": remove docs, examples, manager, host-manager), `auto_start?` ("1"), `start?` ("1"), `file*` (`.zip`, `.tar.gz` or `.tgz`, at most 512 MB).
+- Installs to `apps/<name>/tomcat` on the Agent, sets the first HTTP/1.1 connector's port and the shutdown port to -1 in `conf/server.xml`, and registers `catalina run` with web_dirs `[home/webapps]` and a TCP health check on the port.
+- Response `{result:"installed", path, name, port, removed_samples:[…], started, start_error?}`. act service.add.tomcat.
+
 ### Nacos
 
 `POST /api/nodes/{id}/nacos`: install the official Nacos package. **multipart**, upload. Needs `nacos_install`.
@@ -727,9 +732,9 @@ Each needs the `file_download` capability. JSON-with-attachment endpoints: `/api
 This alternative works for any `upload` endpoint. All steps go to the **same path and query** as the final request, by the same account.
 
 1. `POST <url>?upload_stage=init` with JSON `{size, filename, fields:{…form fields except file…}}` (no unknown fields).
-   - Response 201 `{upload_id:"<16hex>.jar|.bin", chunk_size:2097152, chunks}`.
+   - Response 201 `{upload_id:"<16hex>.jar|.bin", chunk_size, chunks}`. `chunk_size` is 524288 (512 KiB); 0.67.1 and earlier return 2097152. Use the value returned.
 2. For each chunk, `POST <url>?upload_stage=chunk` with the raw bytes and headers `X-JarPilot-Upload-ID: <upload_id>` and `X-JarPilot-Chunk-Index: <i>`.
-   - Every chunk is exactly 2 MiB except the last. Response `{index, sha256}`.
+   - Every chunk is exactly `chunk_size` bytes except the last. Response `{index, sha256}`.
    - Chunks may be sent in parallel and retried.
 3. Final: `POST <url>` (same query) with header `X-JarPilot-Staged-Upload: <upload_id>` and an empty body. Add `X-JarPilot-Client-Operation` here to track it. It returns the endpoint's normal response.
 

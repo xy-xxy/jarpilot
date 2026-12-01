@@ -196,9 +196,12 @@ func (f *controlFileClient) downloadParallelWithTimeout(fileID, dst, wantSHA str
 				}
 				var msg *proto.Message
 				var requestErr error
+				var latency time.Duration
 				for attempt := 0; ; attempt++ {
 					desired, epoch := tuner.snapshot()
+					sent := time.Now()
 					msg, requestErr = f.requestWithTimeout(ctx, proto.FileChunkRequest{TransferID: transferID, FileID: fileID, Offset: offset, Concurrency: desired, ConcurrencyEpoch: epoch}, chunkTimeout)
+					latency = time.Since(sent)
 					if requestErr == nil || attempt >= retries || !errors.Is(requestErr, errFileChunkTimeout) {
 						break
 					}
@@ -229,7 +232,7 @@ func (f *controlFileClient) downloadParallelWithTimeout(fileID, dst, wantSHA str
 					}
 				}
 				if requestErr == nil {
-					tuner.success(int64(len(chunk.Data)))
+					tuner.success(int64(len(chunk.Data)), latency)
 				}
 				if requestErr != nil {
 					select {

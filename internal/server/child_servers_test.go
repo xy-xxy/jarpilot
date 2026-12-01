@@ -374,7 +374,7 @@ func TestChildNodeLoopsAreDropped(t *testing.T) {
 func TestChildAccessCoversNodeRoutes(t *testing.T) {
 	routeOnly := map[string]bool{
 		"metrics": true, "services/+/remote-web/**": false, "services/+/nacos": true, "services/+/nacos/database": true, "nacos/database": true,
-		"": true, "label": true, "sysinfo": true, "tomcat": true, "nacos": true, "binary-service": true, "agent": true, "jar-preflight": true,
+		"": true, "label": true, "sysinfo": true, "tomcat": true, "tomcat/install": true, "nacos": true, "binary-service": true, "agent": true, "jar-preflight": true,
 		"agentlog": true, "export": true, "agentlog/clear": true, "services/*/logs/clear": true, "services": true, "services/*": true,
 		"services/*/remove-plan": true,
 	}

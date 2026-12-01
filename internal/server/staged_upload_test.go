@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/nacl/secretbox"
+
 	"jarpilot/internal/proto"
 )
 
@@ -184,5 +186,35 @@ func TestStagedUploadCompletesOriginalFileRoute(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(paths.UploadsDir()); err != nil || len(entries) != 0 {
 		t.Fatalf("staged files remained: %v %v", entries, err)
+	}
+}
+
+// A full chunk, encrypted by the page (frames of appCryptoChunkSize, each with
+// a 4-byte length and the secretbox overhead, then an empty closing frame),
+// stays under 1 MiB: the default request limit of nginx
+// (client_max_body_size 1m) and many port forwarders. 2 MiB chunks were
+// refused there with 413, so uploads through them failed.
+func TestStagedChunksFitCommonForwarderLimits(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	a := &apiServer{paths: paths}
+	body, _ := json.Marshal(map[string]any{"size": 10 << 20, "filename": "a.jar"})
+	r := httptest.NewRequest(http.MethodPost, "/api/nodes/n/services/app/jar?upload_stage=init", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	a.handleStagedUpload(w, r, principal{Username: "alice", Role: "admin", RoleID: "admin"})
+	var created struct {
+		ID        string `json:"upload_id"`
+		ChunkSize int    `json:"chunk_size"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("init: %d %s", w.Code, w.Body.String())
+	}
+	defer a.expireStagedUpload(created.ID)
+	frames := (created.ChunkSize + appCryptoChunkSize - 1) / appCryptoChunkSize
+	encrypted := created.ChunkSize + (frames+1)*(4+secretbox.Overhead)
+	if encrypted >= 1<<20 {
+		t.Fatalf("a %d-byte chunk is sent as %d bytes, not under the 1 MiB forwarders allow", created.ChunkSize, encrypted)
 	}
 }
