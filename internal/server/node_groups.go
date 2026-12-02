@@ -243,6 +243,19 @@ func writeNodeGroupsAtomic(path string, data []byte) error {
 	}
 }
 
+// NodeGroupOf gives the group a machine is in: its id and name, both "" for
+// the root. It fails while the group file cannot be read, since every
+// machine would then look ungrouped.
+func (h *Hub) NodeGroupOf(nodeID string) (id, name string, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.groupLoadErr != nil {
+		return "", "", fmt.Errorf("节点分组状态读取失败，请修复 %s 后重启控制端: %w", h.groupStatePath, h.groupLoadErr)
+	}
+	id = h.nodeGroups[nodeID]
+	return id, h.groups[id], nil
+}
+
 // NodeGroups lists only custom groups. group_id="" is the implicit root.
 func (h *Hub) NodeGroups() ([]NodeGroup, error) {
 	h.mu.Lock()

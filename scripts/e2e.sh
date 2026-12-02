@@ -361,12 +361,24 @@ expect_contains "正向节点创建服务文件夹" '"result":"ok"' curl -s -X P
 expect_contains "正向节点移动文件" '"path":"archive/large.bin"' curl -s -X POST "$B2/files/move" -d '{"path":"large.bin","destination":"archive"}'
 check "正向节点移动后字节不变" cmp "$WORK/large.bin" "$WORK/apps2/archive/large.bin"
 
-# 批量 jar 分发到两台
+# 批量 jar 分发到两台：只在同一分组的机器之间，未分组的机器不一起部署
 echo "V2-batch" > "$WORK/new.jar"
+# 0.67.3 起由控制端检查分组；用旧控制端交叉测试时跳过
+if [ -z "${E2E_SERVER_BIN:-}" ]; then
+  expect_contains "未分组的机器不能同时部署" '未分组，不能同时部署到其它机器' sh -c "curl -s -F targets=$N2 -F file=@$WORK/new.jar '$B1/jar?restart=1'"
+  check "未分组时两台都没换 JAR" sh -c "! grep -q V2-batch '$WORK/apps1/app.jar' && ! grep -q V2-batch '$WORK/apps2/app.jar'"
+fi
+E2E_GROUP=$(curl -s -X POST "$BASE/api/node-groups" -d '{"name":"e2e-批量"}' | python3 -c "import json,sys;print(json.load(sys.stdin)['group']['id'])")
+expect_contains "节点1移入分组" '"result":"ok"' curl -s -X POST "$BASE/api/nodes/$N1/group" -d "{\"group_id\":\"$E2E_GROUP\"}"
+if [ -z "${E2E_SERVER_BIN:-}" ]; then
+  expect_contains "不同分组的机器不能同时部署" '只能同时部署到同一分组的机器' sh -c "curl -s -F targets=$N2 -F file=@$WORK/new.jar '$B1/jar?restart=1'"
+fi
+expect_contains "节点2移入同一分组" '"result":"ok"' curl -s -X POST "$BASE/api/nodes/$N2/group" -d "{\"group_id\":\"$E2E_GROUP\"}"
 expect_contains "批量部署两台成功" '"ok":true.*"ok":true' sh -c "curl -s -F targets=$N2 -F file=@$WORK/new.jar '$B1/jar?restart=1' | tr -d '\n'"
 sleep 1
 expect_contains "节点1新版生效" 'V2-batch' cat "$WORK/apps1/app.jar"
 expect_contains "节点2新版生效" 'V2-batch' cat "$WORK/apps2/app.jar"
+expect_contains "删除批量分组，机器回到未分组" '"result":"ok"' curl -s -X POST "$BASE/api/node-groups/$E2E_GROUP/delete"
 expect_contains "正向 Agent 机器环境变量进入受管服务" 'JARPILOT_E2E_ENV=from-node-2' curl -s "$B2/logs?lines=10"
 expect_contains "历史版本产生" '"file":' curl -s "$B1/backups"
 expect_contains "回滚成功" '"restored"' curl -s -X POST "$B1/rollback" -d '{}'

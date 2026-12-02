@@ -73,7 +73,9 @@ const run = `<script>(async()=>{
 
   // Cross-machine work stays within one controller.
   assert(nodeOwner('n1')===''&&nodeOwner('c1~n1')==='c1'&&nodeOwner('c1~c2~n1')==='c1~c2','machine owner wrong');
-  assert(jarSyncTarget({id:'n3',online:true},'n1')&&!jarSyncTarget({id:'c1~n3',online:true},'n1')&&!jarSyncTarget({id:'c1~n4',online:true},'c1~n3'),'JAR sync crosses controllers');
+  const shownNodes=nodes;nodes=[{id:'n1',online:true,group_id:'g1'},{id:'c1~n3',online:true,group_id:'g1'}];
+  assert(jarSyncTarget({id:'n3',online:true,group_id:'g1'},'n1')&&!jarSyncTarget({id:'c1~n3',online:true,group_id:'g1'},'n1')&&!jarSyncTarget({id:'c1~n4',online:true,group_id:'g1'},'c1~n3'),'JAR sync crosses controllers');
+  nodes=shownNodes;
   applyPageRefresh(0);if(svTimer)clearInterval(svTimer);if(siTimer)clearInterval(siTimer);
   document.documentElement.dataset.roleButtonsTest='PASS';
 })().catch(error=>{document.documentElement.dataset.roleButtonsTest='FAIL';const p=document.createElement('pre');p.id='role-buttons-error';p.textContent=error.stack;document.body.appendChild(p)});</script>`;

@@ -104,7 +104,7 @@ function setJarBatchTarget(index, nodeId, checked) {
   else targets.delete(nodeId);
   mapping.targets = [...targets];
   const summary = document.getElementById('jar_batch_targets_' + index);
-  if (summary) summary.textContent = `同步部署到其它机器（已选 ${mapping.targets.length} 台）`;
+  if (summary) summary.textContent = `同步部署到同组其它机器（已选 ${mapping.targets.length} 台）`;
 }
 function clearJarUploadFiles() {
   if (jarUploadBusy) return;
@@ -124,7 +124,7 @@ function jarBatchMappingHtml() {
       <td><select class="jar-map-select" aria-label="${esc(file.name)} 对应服务" onchange="setJarBatchMapping(${index}, this.value)" ${jarUploadBusy ? 'disabled' : ''}>
         <option value="">请选择服务</option>${services.map(service => `<option value="${esc(service.name)}" ${mapping.service === service.name ? 'selected' : ''}>${esc(service.label || service.name)}${service.label ? ' · ' + esc(service.name) : ''}</option>`).join('')}</select></td></tr>
       ${mapping.service && others.length ? `<tr class="jar-batch-target-row"><td colspan="2"><details ${mapping.targetsOpen ? 'open' : ''} ontoggle="setJarBatchTargetsOpen(${index}, this.open)">
-        <summary id="jar_batch_targets_${index}">同步部署到其它机器（已选 ${(mapping.targets || []).length} 台）</summary>
+        <summary id="jar_batch_targets_${index}">同步部署到同组其它机器（已选 ${(mapping.targets || []).length} 台）</summary>
         <div class="jar-batch-target-list">${others.map(node => `<label><input type="checkbox" value="${esc(node.id)}" onchange="setJarBatchTarget(${index}, this.value, this.checked)" ${(mapping.targets || []).includes(node.id) ? 'checked' : ''} ${jarUploadBusy ? 'disabled' : ''}>${esc(node.label || node.name || node.id)}</label>`).join('')}</div>
       </details></td></tr>` : ''}`;
   }).join('')}</tbody></table><div class="d-note">每个 JAR 对应一个不同服务；无法确定的文件请手动选择。按列表顺序逐项更新，前一项失败则停止。</div></div>`;
@@ -781,14 +781,15 @@ async function saveRustfsPassword() {
     <div class="form-actions"><button type="button" onclick="rustfsPasswordCancel()">完成</button></div>`;
 }
 
-// 其它在线机器上有同名服务的，可勾选一起部署
+// 同一分组里其它在线机器上有同名服务的，可勾选一起部署
 function jarTargetsHtml() {
   if (document.getElementById('u_jar').files.length > 1) return '';
   const others = nodes.filter(n => jarSyncTarget(n, selId) &&
     (n.services || []).some(s => s.name === updSvc));
   if (!others.length) return '';
+  const group = nodeGroupLabel((nodes.find(n => n.id === selId) || {}).group_id);
   return `<div style="margin-top:8px">
-    <span class="d-note" style="display:inline">同时部署到其它机器的同名服务：</span>
+    <span class="d-note" style="display:inline" title="只能同时部署到同一分组的机器">同时部署到同一分组${group ? `（${esc(group)}）` : ''}其它机器的同名服务：</span>
     ${others.map(n => `<label style="font-size:12.5px;margin-right:12px;cursor:pointer">
       <input type="checkbox" class="jt" value="${esc(n.id)}"> ${esc(n.label || n.name)}</label>`).join('')}
   </div>`;

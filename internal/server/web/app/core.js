@@ -171,8 +171,17 @@ function canSeeChildren() { return svUpgradeRoleReady && (myRole === 'admin' || 
 // last "~". Cross-machine work stays within one controller.
 function nodeOwner(id) { const text = String(id || ''), at = text.lastIndexOf('~'); return at < 0 ? '' : text.slice(0, at); }
 // Deploying a JAR to other machines at once is done by this controller for its
-// own machines only.
-function jarSyncTarget(node, sourceId) { return node.id !== sourceId && node.online && !nodeOwner(sourceId) && !nodeOwner(node.id); }
+// own machines only, and only between machines of one group: ungrouped
+// machines are deployed one by one.
+function jarSyncTarget(node, sourceId) {
+  const source = nodes.find(item => item.id === sourceId);
+  return !!source && !!source.group_id && node.id !== sourceId && node.online && !nodeOwner(sourceId) && !nodeOwner(node.id) && node.group_id === source.group_id;
+}
+// The name shown for a group; "" while the groups are not read yet.
+function nodeGroupLabel(groupId) {
+  const group = groupId && nodeGroups.find(item => item.id === groupId);
+  return group ? group.name : '';
+}
 // Deleting a service: the developer role edits services but may not delete them.
 function canRemoveService() { return assignedRoleAction('service.edit', canOperate()) && myRole !== 'developer'; }
 // Downloading a service's file, as the server allows it: the 文件与备份 menu

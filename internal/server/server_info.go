@@ -27,15 +27,16 @@ func (a *apiServer) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	info := map[string]any{
-		"sysinfo":     sysinfo.Collect(a.paths.Base),
-		"version":     version.Version,
-		"listen_addr": a.cfg.ListenAddr,
-		"data_dir":    a.paths.Base,
-		"nodes":       len(nodes),
-		"online":      online,
-		"started_at":  a.startedAt.Format("2006-01-02 15:04:05"),
-		"upgrade":     a.updater.Info(),
-		"process_mem": processMemory(),
+		"sysinfo":        sysinfo.Collect(a.paths.Base),
+		"version":        version.Version,
+		"listen_addr":    a.cfg.ListenAddr,
+		"data_dir":       a.paths.Base,
+		"nodes":          len(nodes),
+		"online":         online,
+		"started_at":     a.startedAt.Format("2006-01-02 15:04:05"),
+		"upgrade":        a.updater.Info(),
+		"process_mem":    processMemory(),
+		"transfer_limit": a.transfer.settings(),
 	}
 	if !a.tlsExpires.IsZero() {
 		info["tls_expires_at"] = a.tlsExpires.Format(time.RFC3339)

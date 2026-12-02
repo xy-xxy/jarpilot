@@ -261,6 +261,7 @@ async function loadServerInfo(periodic = false) {
     const s = d.sysinfo || {};
     svPlatform = s.os && s.arch ? s.os + '/' + s.arch : '';
     svUpgradeInfo = d.upgrade || { supported: false, reason: '当前控制端版本未提供线上升级能力', busy: false };
+    if (!transferLimitBusy) setTransferLimitState(d.transfer_limit || { upload_bytes_per_second: 0, send_bytes_per_second: 0 });
     renderServerUpgrade();
     if (svUpgradeRoleReady && myRole === 'admin' && svUpgradeInfo.busy && !svUpgrade.busy && svUpgrade.phase === 'idle') startServerUpgradeWatch('');
     rememberMachineMetrics(serverMetricsKey, s);

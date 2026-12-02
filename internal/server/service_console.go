@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,10 @@ type consolePortal struct {
 	clients   map[net.Conn]struct{}
 	expires   time.Time
 	path      string
+	// relayToken lets a parent Server reach this portal through this
+	// Server's own web port (serveRelayed); relayActive counts those requests.
+	relayToken  string
+	relayActive int
 }
 
 type portalTrackedConn struct {
@@ -98,6 +103,96 @@ type consoleAccess struct {
 }
 
 const consoleLoginPath = "/_jarpilot/console-login"
+
+// A parent Server opening a console here asks, with consoleRelayAsk: 1, for
+// the portal's relay token, and then sends the page's requests to this
+// Server's web port with the token in consoleRelayTokenHeader. It then needs
+// to reach only the address it already uses for this Server, not the console
+// ports: a port forwarder or proxy in between usually passes just that one.
+const (
+	consoleRelayAsk         = "X-JarPilot-Console-Relay"
+	consoleRelayTokenHeader = "X-JarPilot-Console-Relay-Token"
+)
+
+type consoleRelayedKey struct{}
+
+// consoleRelayed reports a page request that came through a parent Server,
+// which has checked its origin against its own address (Host was set to
+// this Server's address on the way).
+func consoleRelayed(r *http.Request) bool {
+	relayed, _ := r.Context().Value(consoleRelayedKey{}).(bool)
+	return relayed
+}
+
+// consoleReply answers a console open request, with the relay token when a
+// parent Server asks for it.
+func (p *consolePortals) consoleReply(r *http.Request, nodeID, service string, reply map[string]any) map[string]any {
+	if r.Header.Get(consoleRelayAsk) == "1" {
+		p.mu.Lock()
+		if item := p.items[nodeID+"\x00"+service]; item != nil {
+			reply["relay"] = item.relayToken
+		}
+		p.mu.Unlock()
+	}
+	return reply
+}
+
+// serveRelayed serves a console page request a parent Server relays through
+// this Server's web port: the portal's own ticket and cookie checks apply.
+func (p *consolePortals) serveRelayed(w http.ResponseWriter, r *http.Request, token string) {
+	if base := p.api.cfg.BasePath; base != "" {
+		if r.URL.Path != base && !strings.HasPrefix(r.URL.Path, base+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		next := *r.URL
+		next.Path = strings.TrimPrefix(r.URL.Path, base)
+		if next.Path == "" {
+			next.Path = "/"
+		}
+		next.RawPath = ""
+		r = r.Clone(r.Context())
+		r.URL = &next
+	}
+	var key string
+	var item *consolePortal
+	p.mu.Lock()
+	for name, candidate := range p.items {
+		if candidate.relayToken != "" && subtle.ConstantTimeCompare([]byte(candidate.relayToken), []byte(token)) == 1 {
+			key, item = name, candidate
+			break
+		}
+	}
+	if item != nil {
+		item.relayActive++
+		if item.idleTimer != nil {
+			item.idleAt = time.Time{}
+			item.idleTimer.Stop()
+		}
+	}
+	p.mu.Unlock()
+	if item == nil {
+		// A page of this Server's own child, relayed further up.
+		if relay := p.api.childRelayByToken(token); relay != nil {
+			r.Header.Del(consoleRelayTokenHeader)
+			relay.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), consoleRelayedKey{}, true)))
+			return
+		}
+		http.Error(w, "下级控制端上的这个页面已关闭，请回到 JarPilot 重新打开", http.StatusGone)
+		return
+	}
+	defer func() {
+		p.mu.Lock()
+		item.relayActive--
+		if p.items[key] == item && item.idleTimer != nil && item.relayActive == 0 && len(item.clients) == 0 {
+			item.idleAt = time.Now().Add(machineWebIdle)
+			item.idleTimer.Reset(machineWebIdle)
+		}
+		p.mu.Unlock()
+	}()
+	r.Header.Del(consoleRelayTokenHeader)
+	item.server.Handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), consoleRelayedKey{}, true)))
+}
 
 func pruneConsoleAccess(items map[[32]byte]consoleAccess) {
 	var oldestKey [32]byte
@@ -203,7 +298,7 @@ func (p *consolePortals) webConnState(key string, conn net.Conn, state http.Conn
 		}
 	case http.StateClosed:
 		delete(item.clients, conn)
-		if len(item.clients) == 0 {
+		if len(item.clients) == 0 && item.relayActive == 0 {
 			item.idleAt = time.Now().Add(machineWebIdle)
 			item.idleTimer.Reset(machineWebIdle)
 		}
@@ -243,7 +338,7 @@ func (p *consolePortals) machineWebPortals(nodeID string) []machineWebPortalView
 		if err != nil {
 			continue
 		}
-		out = append(out, machineWebPortalView{Host: host, Port: port, ProxyPort: item.port, Path: item.path, ExpiresAt: item.expires, IdleAt: item.idleAt, Clients: len(item.clients)})
+		out = append(out, machineWebPortalView{Host: host, Port: port, ProxyPort: item.port, Path: item.path, ExpiresAt: item.expires, IdleAt: item.idleAt, Clients: len(item.clients) + item.relayActive})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ProxyPort < out[j].ProxyPort })
 	return out
@@ -329,7 +424,7 @@ func (a *apiServer) handleServiceConsole(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusUnauthorized, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"url": consoleURL, "ticket": ticket})
+	writeJSON(w, http.StatusOK, a.consoles.consoleReply(r, nodeID, service, map[string]any{"url": consoleURL, "ticket": ticket}))
 }
 
 func (a *apiServer) consoleURL(r *http.Request, port int, path string) (string, error) {
@@ -421,7 +516,7 @@ func (a *apiServer) handleCrestConsole(w http.ResponseWriter, r *http.Request, n
 		writeErr(w, http.StatusUnauthorized, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"url": consoleURL, "ticket": ticket})
+	writeJSON(w, http.StatusOK, a.consoles.consoleReply(r, nodeID, "@crest", map[string]any{"url": consoleURL, "ticket": ticket}))
 }
 
 func (p *consolePortals) issueTicket(r *http.Request, nodeID, service, path string) (string, error) {
@@ -585,9 +680,14 @@ func (p *consolePortals) open(nodeID, service string) (int, error) {
 			return 0, fmt.Errorf("控制台 TLS 证书无效: %w", err)
 		}
 	}
+	relayToken, err := randomSessionValue()
+	if err != nil {
+		_ = listener.Close()
+		return 0, err
+	}
 	proxy, transport := p.proxy(nodeID, service)
 	srv := &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
-	item := &consolePortal{server: srv, transport: transport, listen: listener, port: port}
+	item := &consolePortal{server: srv, transport: transport, listen: listener, port: port, relayToken: relayToken}
 	if strings.HasPrefix(service, "@web:") {
 		item.clients = make(map[net.Conn]struct{})
 		item.expires = time.Now().Add(machineWebMax)
@@ -660,7 +760,7 @@ func (p *consolePortals) proxy(nodeID, service string) (http.Handler, *http.Tran
 			return
 		}
 		if !safeMethod(r.Method) || strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			if !requestOriginAllowed(r, nil) {
+			if !consoleRelayed(r) && !requestOriginAllowed(r, nil) {
 				http.Error(w, "拒绝跨站请求", http.StatusForbidden)
 				return
 			}

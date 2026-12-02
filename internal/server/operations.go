@@ -509,7 +509,7 @@ func (a *apiServer) handleOwnOperations(w http.ResponseWriter, r *http.Request) 
 			active = append(active, item)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"active": active})
+	writeJSON(w, http.StatusOK, map[string]any{"active": active, "send_limit": a.transfer.sendLimiter().limit()})
 }
 
 func (a *apiServer) handleOwnOperationCancel(w http.ResponseWriter, r *http.Request) {

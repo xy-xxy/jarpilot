@@ -146,7 +146,11 @@ type Hub struct {
 	upgradingNodes      map[string]*upgradeReservation
 	activeNodeMutations map[string]int
 	observer            hubObserver
+	// fileSendLimit paces the file chunks sent to Agents (transfer limits).
+	fileSendLimit atomic.Pointer[rateLimiter]
 }
+
+func (h *Hub) setFileSendLimit(limit *rateLimiter) { h.fileSendLimit.Store(limit) }
 
 // hubObserver is notified, outside the hub lock, of connection and service
 // status changes (the alert event center).
@@ -452,22 +456,44 @@ func (h *Hub) dispatchLoop(nodeID string, conn *agentConn, readMsg func() (*prot
 	// File chunks are written by their own goroutine. Written here, a chunk
 	// waiting for room on a slow link would stop this loop from reading the
 	// Agent's replies to everything else the page asked meanwhile.
-	fileRequests := make(chan *proto.Message, 64)
+	// A chunk waits here for the send limit, if one is set.
+	type fileRequest struct {
+		msg      *proto.Message
+		received time.Time
+	}
+	fileRequests := make(chan fileRequest, 64)
 	fileWriterDone := make(chan struct{})
+	stopFiles := make(chan struct{})
 	go func() {
 		defer close(fileWriterDone)
-		for msg := range fileRequests {
-			if err := conn.send(conn.fileResponse(msg)); err != nil {
+		drain := func() {
+			for range fileRequests {
+			}
+		}
+		for request := range fileRequests {
+			reply := conn.fileResponse(request.msg)
+			if limit := h.fileSendLimit.Load(); limit != nil && reply.OK {
+				select {
+				case <-stopFiles:
+					drain()
+					return
+				default:
+				}
+				if !limit.waitUntil(stopFiles, len(reply.Data)+fileChunkMessageOverhead, request.received.Add(fileRequestStale)) {
+					continue // stopped, or the Agent has given up on this chunk
+				}
+			}
+			if err := conn.send(reply); err != nil {
 				if conn.closeFn != nil {
 					conn.closeFn()
 				}
-				for range fileRequests {
-				}
+				drain()
 				return
 			}
 		}
 	}()
 	defer func() {
+		close(stopFiles)
 		close(fileRequests)
 		<-fileWriterDone
 	}()
@@ -478,7 +504,7 @@ func (h *Hub) dispatchLoop(nodeID string, conn *agentConn, readMsg func() (*prot
 		}
 		switch msg.Type {
 		case proto.TypeFileRequest:
-			fileRequests <- msg
+			fileRequests <- fileRequest{msg: msg, received: time.Now()}
 		case proto.TypeStatus:
 			h.mu.Lock()
 			if e, ok := h.nodes[nodeID]; ok {

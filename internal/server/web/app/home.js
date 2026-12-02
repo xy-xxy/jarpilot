@@ -1,4 +1,4 @@
-// ---- 主页：控制端信息、升级 Agent、主动连接、操作任务与发布，全部在一页；告警、操作记录、MCP、下级控制端是控制端信息里的卡片，点开是抽屉 ----
+// ---- 主页：控制端信息、升级 Agent、主动连接、操作任务与发布，全部在一页；传输限速、告警、操作记录、MCP、下级控制端是控制端信息里的卡片，点开是抽屉 ----
 const homeProblemLimit = 12;
 
 function homeProblems() {
@@ -54,9 +54,9 @@ function homeHtml() {
     <div class="card home-section-card" data-role-menu="releases"><h2>发布记录 <button data-icon="≡" type="button" onclick="openReleases()">查看全部</button></h2><div class="d-note">每次 JAR 发布都会记录目标机器与发布前备份，可整批回退到发布前的版本；单个服务的记录也可在“修改”里查看。</div></div>`;
 }
 
-// ---- 控制端信息里的告警、操作记录、MCP、下级控制端卡片：显示概况，点开是各自的抽屉 ----
+// ---- 控制端信息里的传输限速、告警、操作记录、MCP、下级控制端卡片：显示概况，点开是各自的抽屉 ----
 function homeTileLabels() {
-  return [roleMenuAllowed('monitoring') && '告警事件', canReadOperations() && '操作记录', myRole === 'admin' && 'MCP 接入', canSeeChildren() && '下级控制端'].filter(Boolean);
+  return ['传输限速', roleMenuAllowed('monitoring') && '告警事件', canReadOperations() && '操作记录', myRole === 'admin' && 'MCP 接入', canSeeChildren() && '下级控制端'].filter(Boolean);
 }
 
 function openTile(id, label, valueHtml, action, title) {
@@ -102,12 +102,12 @@ function childTileHtml() {
   return openTile('svChildTile', '下级控制端', `<span class="cpu-summary">${main}</span><span class="sit-lines">${lines.join('')}</span>`, 'openChildrenDrawer()', '查看和管理下级控制端');
 }
 
-function homeTilesHtml() { return alertTileHtml() + auditTileHtml() + mcpTileHtml() + childTileHtml(); }
+function homeTilesHtml() { return transferTileHtml() + alertTileHtml() + auditTileHtml() + mcpTileHtml() + childTileHtml(); }
 
 // The tiles are redrawn with each reading of the Server; between readings
 // each is replaced in place when its own data changes.
 function refreshHomeTiles() {
-  for (const [id, html] of [['svAlertTile', alertTileHtml], ['svAuditTile', auditTileHtml], ['svMcpTile', mcpTileHtml], ['svChildTile', childTileHtml]]) {
+  for (const [id, html] of [['svTransferTile', transferTileHtml], ['svAlertTile', alertTileHtml], ['svAuditTile', auditTileHtml], ['svMcpTile', mcpTileHtml], ['svChildTile', childTileHtml]]) {
     const tile = document.getElementById(id);
     if (!tile) continue;
     const next = html();

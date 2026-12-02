@@ -117,7 +117,7 @@ The UI creates a JAR service in steps:
 - Query: `restart=1` restarts after replacing; `verify=1` waits for the health check and rolls back automatically on failure (otherwise the call returns once the restart is requested).
 - Fields:
   - `note?`: backup note, at most 500 characters.
-  - `targets?`: comma-separated extra **local** node IDs that have a service of the same name. They are deployed in order and stop at the first failure. `targets` for child machines: (unverified).
+  - `targets?`: comma-separated extra **local** node IDs that have a service of the same name. They are deployed in order and stop at the first failure. Every target must be in the same node group as `{id}` (`group_id` in `/api/nodes`); an ungrouped (`group_id:""`) machine cannot take `targets`. Otherwise 400 and nothing is deployed. Child machines are refused (not local, so not `safe_deploy` here).
   - `file` (the .jar).
 - Response `{results:[{node, node_name, ok, error?, skipped?, backup?, restarted?, restart_requested?, verified?}], cancelled}`. Always records a release (see [Releases](#releases)).
 - act service.jar. Cancellable between machines and while the file transfers.
@@ -530,7 +530,7 @@ OperationView: `{id:"<n>", client_id?, username, role, ip, method, path, started
 - `transfer_*` describes the file being copied to an Agent.
 
 `GET /api/operations/mine[?client_id=<id>]`: the caller's in-flight operations (same username and role), optionally filtered by client id.
-- Response `{active:[OperationView]}`. An empty list means the request finished, or has not reached the server yet. Any signed-in account.
+- Response `{active:[OperationView], send_limit}`. An empty list means the request finished, or has not reached the server yet. `send_limit` is the server's send limit in bytes per second (0: none). Any signed-in account.
 
 `POST /api/operations/mine/cancel`: cancel one of the caller's own **upload** operations.
 - Body `{operation_id, client_id}` (both required). Only operations on upload routes qualify.
@@ -665,7 +665,14 @@ Reading needs `mgr` and an account that sees all machines. Changes are super adm
 ## Server info, upgrade, backup, logs
 
 `GET /api/server/info`: controller information.
-- Response `{sysinfo, version, listen_addr, data_dir, nodes, online, started_at, upgrade:{supported, reason?, mode, busy}, process_mem, tls_expires_at?, online_users?, online_sessions?}`.
+- Response `{sysinfo, version, listen_addr, data_dir, nodes, online, started_at, upgrade:{supported, reason?, mode, busy}, process_mem, transfer_limit:{upload_bytes_per_second, send_bytes_per_second}, tls_expires_at?, online_users?, online_sessions?}`.
+
+`GET /api/server/transfer-limit`: the transfer limits. Response `{upload_bytes_per_second, send_bytes_per_second}`; 0 means no limit. Any signed-in account.
+
+`PUT /api/server/transfer-limit`: set them. Body as the response (no other fields). Each is 0 or 102400–10737418240 bytes per second. admin.
+- `upload_bytes_per_second` caps file uploads arriving at this server (browsers, MCP clients, a parent server), all together.
+- `send_bytes_per_second` caps files this server sends (to Agents, directly or through jump hosts, and to child servers), all together.
+- Takes effect at once, also for transfers in progress. Pages, commands, logs and downloads are not limited.
 
 `POST /api/server/upgrade`: upgrade the controller. **multipart** `file` (the jarpilot-server binary), upload, admin.
 - 409 while other operations are running.
@@ -733,6 +740,7 @@ This alternative works for any `upload` endpoint. All steps go to the **same pat
 
 1. `POST <url>?upload_stage=init` with JSON `{size, filename, fields:{…form fields except file…}}` (no unknown fields).
    - Response 201 `{upload_id:"<16hex>.jar|.bin", chunk_size, chunks}`. `chunk_size` is 524288 (512 KiB); 0.67.1 and earlier return 2097152. Use the value returned.
+   - `rate_limit` (0.67.3+) is the server's upload limit in bytes per second, 0 for none. The server reads uploads no faster than this whatever the client does; pacing the chunks to it only spares a proxy in front of the server.
 2. For each chunk, `POST <url>?upload_stage=chunk` with the raw bytes and headers `X-JarPilot-Upload-ID: <upload_id>` and `X-JarPilot-Chunk-Index: <i>`.
    - Every chunk is exactly `chunk_size` bytes except the last. Response `{index, sha256}`.
    - Chunks may be sent in parallel and retried.

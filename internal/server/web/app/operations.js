@@ -92,6 +92,7 @@ function auditLabel(e) {
     return `${e.tool || 'MCP 调用'}（${p}）`;
   }
   if (p === '/api/mcp' && m === 'PUT') return '修改 MCP 接入设置';
+  if (p === '/api/server/transfer-limit' && m === 'PUT') return '修改传输限速';
   if (p === '/api/mcp/tokens' && m === 'POST') return '生成 MCP 令牌';
   if (p.startsWith('/api/mcp/tokens/') && m === 'DELETE') return '撤销 MCP 令牌';
   const roleChange = p.match(/^\/api\/users\/([^/]+)\/role$/);

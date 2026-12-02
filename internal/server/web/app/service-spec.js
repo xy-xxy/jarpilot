@@ -122,9 +122,9 @@ async function deployJar() {
     const plan = files.map((file, index) => ({ file, service: jarBatchMappings[index]?.service || '', targets: [...(jarBatchMappings[index]?.targets || [])] }));
     if (plan.some(item => !services.has(item.service))) { toast('请为每个 JAR 选择有效的对应服务', true); return; }
     if (new Set(plan.map(item => item.service)).size !== plan.length) { toast('每个服务只能对应一个 JAR，请调整重复的对应关系', true); return; }
-    const invalidTargets = plan.flatMap(item => item.targets.filter(id => !nodes.some(node => node.id === id && node.online &&
+    const invalidTargets = plan.flatMap(item => item.targets.filter(id => !nodes.some(node => node.id === id && jarSyncTarget(node, nodeId) &&
       (node.services || []).some(service => service.name === item.service))));
-    if (invalidTargets.length) { toast('目标机器或同名服务已变化，请重新选择', true); return; }
+    if (invalidTargets.length) { toast('目标机器、分组或同名服务已变化，请重新选择（只能同时部署到同一分组的机器）', true); return; }
     const unavailable = [...new Set([nodeId, ...plan.flatMap(item => item.targets)])].filter(id => !(nodes.find(node => node.id === id) || {}).safe_deploy);
     if (unavailable.length) { toast('以下机器需要先升级 Agent 才能安全发布：' + unavailable.map(nodeNameOf).join('、'), true); return; }
     const verify = jarVerifyHealth;
@@ -166,6 +166,7 @@ async function deployJar() {
   }
   const file = files[0];
   const targets = [...document.querySelectorAll('.jt:checked')].map(x => x.value);
+  if (targets.some(id => !nodes.some(node => node.id === id && jarSyncTarget(node, nodeId)))) { toast('目标机器或分组已变化，请重新选择（只能同时部署到同一分组的机器）', true); renderUpd(); return; }
   const unavailable = [nodeId, ...targets].filter(id => !(nodes.find(n => n.id === id) || {}).safe_deploy);
   if (unavailable.length) { toast('以下机器需要先升级 Agent 才能安全发布：' + unavailable.map(nodeNameOf).join('、'), true); return; }
   const targetNames = targets.map(nodeNameOf);

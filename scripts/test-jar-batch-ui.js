@@ -9,16 +9,21 @@ const setup = `<script>
 window.batchTest = { uploads: [], alerts: [] };
 window.confirm = () => true;
 window.alert = message => batchTest.alerts.push(message);
-const node = { id:'n1', name:'First', online:true, safe_deploy:true, services:[
+const node = { id:'n1', name:'First', online:true, safe_deploy:true, group_id:'g1', services:[
   { name:'alpha', jar:'/apps/alpha.jar', kind:'jar' },
   { name:'beta', jar:'/apps/beta.jar', kind:'jar' },
   { name:'gamma', jar:'/apps/gamma.jar', kind:'jar' }
 ] };
-const other = { id:'n2', name:'Second', online:true, safe_deploy:true, services:[{ name:'alpha', jar:'/apps/alpha.jar', kind:'jar' }] };
+const other = { id:'n2', name:'Second', online:true, safe_deploy:true, group_id:'g1', services:[{ name:'alpha', jar:'/apps/alpha.jar', kind:'jar' }] };
+// The same service in another group and on ungrouped machines.
+const elsewhere = { id:'n3', name:'Third', online:true, safe_deploy:true, group_id:'g2', services:[{ name:'alpha', jar:'/apps/alpha.jar', kind:'jar' }] };
+const rootA = { id:'n4', name:'RootA', online:true, safe_deploy:true, group_id:'', services:[{ name:'alpha', jar:'/apps/alpha.jar', kind:'jar' }] };
+const rootB = { id:'n5', name:'RootB', online:true, safe_deploy:true, group_id:'', services:[{ name:'alpha', jar:'/apps/alpha.jar', kind:'jar' }] };
 const response = data => ({ ok:true, status:200, text:async()=>JSON.stringify(data) });
 window.fetch = async (url, options={}) => {
   if (url === '/api/me') return response({role:'admin'});
-  if (url === '/api/nodes') return response([node, other]);
+  if (url === '/api/nodes') return response([node, other, elsewhere, rootA, rootB]);
+  if (url === '/api/node-groups') return response({groups:[{id:'g1',name:'黑河'},{id:'g2',name:'绥化'}]});
   if (url === '/api/server/info') return response({version:'0.60.2',sysinfo:{},upgrade:{supported:false}});
   if (url === '/api/dial') return response({endpoints:[]});
   if (url.endsWith('/remote-web')) return response({links:[]});
@@ -61,9 +66,15 @@ const run = `<script>
   document.querySelectorAll('.jar-map-select')[1].dispatchEvent(new Event('change'));
   const extraTarget = document.querySelector('.jar-batch-target-row input[value="n2"]');
   assert(extraTarget, 'same-service target on another machine is unavailable');
+  assert([...document.querySelectorAll('.jar-batch-target-row input')].map(box => box.value).join() === 'n2', 'batch targets left the source machine group');
+  assert(document.getElementById('jar_batch_targets_0').textContent.includes('同组'), 'batch target summary does not say same group');
   extraTarget.checked = true; extraTarget.dispatchEvent(new Event('change'));
   renderUpd();
   assert(document.querySelector('.jar-batch-target-row input[value="n2"]').checked, 'refresh lost per-file machine selection');
+  nodes.find(n => n.id === 'n2').group_id = 'g2';
+  await deployJar();
+  assert(batchTest.uploads.length === 0, 'batch JAR went to a machine that left the group');
+  nodes.find(n => n.id === 'n2').group_id = 'g1';
   const pending = deployJar();
   assert(batchTest.uploads.length === 1 && batchTest.uploads[0].url === '/api/nodes/n1/services/alpha/jar?restart=1&verify=0', 'first JAR target incorrect');
   assert(batchTest.uploads[0].data.get('file').name === 'alpha-1.2.3.jar', 'first selected file changed');
@@ -79,6 +90,20 @@ const run = `<script>
   const checked=deployJar();
   assert(batchTest.uploads.length===3&&batchTest.uploads[2].url==='/api/nodes/n1/services/alpha/jar?restart=1&verify=1','optional health check was not submitted');
   batchTest.uploads[2].resolve({results:[{ok:true,verified:true}]});await checked;
+  // One JAR: the same-name service is offered only on machines of this group.
+  input.files=one.files;input.dispatchEvent(new Event('change'));
+  assert([...document.querySelectorAll('.jt')].map(box => box.value).join()==='n2','single JAR targets left the source machine group');
+  assert(document.getElementById('updBody').textContent.includes('同时部署到同一分组（黑河）其它机器的同名服务'),'single JAR targets do not name the group');
+  // A machine moved to another group meanwhile is not deployed to.
+  document.querySelector('.jt[value="n2"]').checked=true;other.group_id='g2';nodes.find(n=>n.id==='n2').group_id='g2';
+  await deployJar();
+  assert(batchTest.uploads.length===3,'JAR went to a machine that left the group');
+  other.group_id='g1';nodes.find(n=>n.id==='n2').group_id='g1';
+  // Ungrouped machines are deployed one by one.
+  for (const id of ['n4','n5']) {
+    selNode(id);await openUpdate('alpha');jarPickerTarget={node:id,service:'alpha'};input.files=one.files;input.dispatchEvent(new Event('change'));
+    assert(!document.querySelector('.jt')&&!document.getElementById('updBody').textContent.includes('同时部署到'),'ungrouped machine offered other machines: '+id);
+  }
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (updTimer) clearInterval(updTimer);
   document.documentElement.dataset.jarBatchTest='PASS';
 })().catch(error => { document.documentElement.dataset.jarBatchTest='FAIL'; const pre=document.createElement('pre'); pre.id='jar-batch-error'; pre.textContent=error.stack; document.body.appendChild(pre); });

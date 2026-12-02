@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -20,7 +21,10 @@ import (
 
 // A child controller opens middleware consoles and machine web pages on its
 // own ports. The browser may not reach those, so this server relays each such
-// port through one of its console ports.
+// port through one of its console ports. A child from 0.67.3 also serves them
+// through its web address (consoleRelayTokenHeader), so this server needs to
+// reach only that address; an older child's console port is reached on the
+// host this server is configured with, whatever host the child names.
 //
 // The child's portal checks its own one-time ticket and cookie, but it only
 // knows the shared child account. The relay therefore adds this server's own
@@ -45,6 +49,11 @@ type childRelay struct {
 	listener net.Listener
 	port     int
 	proxy    *httputil.ReverseProxy
+	// direct: the page goes to the child's console port (an older child).
+	direct string
+	// relayToken lets a Server above this one reach this relay through this
+	// Server's web address, as it reaches consoles here (serveRelayed).
+	relayToken string
 
 	mu       sync.Mutex
 	active   int
@@ -130,6 +139,13 @@ func (relay *childRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		relay.mu.Unlock()
 	}()
 	w.Header().Set("Cache-Control", "no-store")
+	// The child takes this server's word for where a relayed page came from:
+	// on the way, Host becomes the child's address. A page relayed from a
+	// Server above was checked there in the same way.
+	if (!safeMethod(r.Method) || strings.EqualFold(r.Header.Get("Upgrade"), "websocket")) && !consoleRelayed(r) && !requestOriginAllowed(r, nil) {
+		http.Error(w, "拒绝跨站请求", http.StatusForbidden)
+		return
+	}
 	if r.URL.Path == consoleLoginPath && r.Method == http.MethodPost {
 		relay.login(w, r)
 		return
@@ -234,7 +250,9 @@ func (relay *childRelay) rememberCookies(resp *http.Response) error {
 	return nil
 }
 
-func (a *apiServer) childRelayFor(state *childState, target *url.URL, fullID, kind string) (*childRelay, error) {
+// childRelayFor relays the child's console at target, through the child's
+// web address when token is set.
+func (a *apiServer) childRelayFor(state *childState, target *url.URL, fullID, kind, token string) (*childRelay, error) {
 	a.children.mu.Lock()
 	relays := a.children.relays
 	if relays == nil {
@@ -243,6 +261,9 @@ func (a *apiServer) childRelayFor(state *childState, target *url.URL, fullID, ki
 	}
 	a.children.mu.Unlock()
 	key := state.cfg.ID + "\x00" + target.Scheme + "://" + target.Host + "\x00" + fullID + "\x00" + kind
+	if token != "" {
+		key = state.cfg.ID + "\x00relay\x00" + token + "\x00" + fullID + "\x00" + kind
+	}
 	relays.mu.Lock()
 	defer relays.mu.Unlock()
 	if relays.closed {
@@ -286,20 +307,48 @@ func (a *apiServer) childRelayFor(state *childState, target *url.URL, fullID, ki
 		}
 		listener = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	}
+	relayToken, err := randomSessionValue()
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
 	sum := sha256.Sum256([]byte(key))
-	relay := &childRelay{api: a, childID: state.cfg.ID, fullID: fullID, kind: kind, listener: listener, port: port, lastUsed: time.Now(),
+	relay := &childRelay{api: a, childID: state.cfg.ID, fullID: fullID, kind: kind, listener: listener, port: port, lastUsed: time.Now(), relayToken: relayToken,
 		cookie: fmt.Sprintf("jarpilot_relay_%x", sum[:8]), tickets: map[[32]byte]childRelayAccess{}, sessions: map[[32]byte]childRelayAccess{}, cookies: map[string]bool{}}
 	origin := &url.URL{Scheme: target.Scheme, Host: target.Host}
+	if token != "" {
+		base := state.client.base
+		origin = &url.URL{Scheme: base.Scheme, Host: base.Host, Path: base.Path}
+	} else {
+		relay.direct = target.Host
+	}
 	proxy := httputil.NewSingleHostReverseProxy(origin)
-	direct := proxy.Director
+	director := proxy.Director
 	proxy.Director = func(r *http.Request) {
-		direct(r)
+		director(r)
 		relay.filterCookies(r.Header)
+		r.Header.Del(consoleRelayTokenHeader)
+		if token != "" {
+			// A forwarder or proxy in front of the child routes by its own name.
+			r.Host = origin.Host
+			r.Header.Set(consoleRelayTokenHeader, token)
+		} else if consoleRelayed(r) {
+			// Relayed from a Server above, which checked where the page came
+			// from; Host is now this Server's address, which an older child
+			// would compare the page's origin with.
+			r.Header.Del("Origin")
+			r.Header.Del("Referer")
+			r.Header.Del("Sec-Fetch-Site")
+		}
 	}
 	proxy.ModifyResponse = relay.rememberCookies
 	proxy.Transport = state.client.http.Transport
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		http.Error(w, "下级控制端页面不可达: "+err.Error(), http.StatusBadGateway)
+		message := "下级控制端页面不可达: " + err.Error()
+		if relay.direct != "" {
+			message += "。下级控制端版本较旧，一级要能直接访问下级的 " + relay.direct + "；把下级升级到 0.67.3 或更新的版本后，只需能访问下级的网页地址"
+		}
+		http.Error(w, message, http.StatusBadGateway)
 	}
 	relay.proxy = proxy
 	relay.server = &http.Server{Handler: relay, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
@@ -385,14 +434,27 @@ func (a *apiServer) relayConsoleURL(r *http.Request, state *childState, fullID, 
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
 		return nil, fmt.Errorf("下级控制端返回的页面地址无效")
 	}
-	if !strings.EqualFold(target.Hostname(), state.client.base.Hostname()) {
-		return nil, fmt.Errorf("下级控制端返回的页面地址不属于该控制端")
+	// The child names the host it was asked by, which a port forwarder or
+	// proxy in between may have changed. Only its port and path are used.
+	var token string
+	if value, ok := reply["relay"]; ok {
+		if json.Unmarshal(value, &token) != nil || len(token) < 32 || len(token) > 128 || strings.Trim(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+			return nil, fmt.Errorf("下级控制端返回的页面地址无效")
+		}
+		delete(reply, "relay")
+	}
+	if token == "" {
+		port := target.Port()
+		if port == "" {
+			return nil, fmt.Errorf("下级控制端返回的页面地址无效")
+		}
+		target.Host = net.JoinHostPort(state.client.base.Hostname(), port)
 	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || len(cookie.Value) < 32 {
 		return nil, fmt.Errorf("登录会话已失效，请重新登录")
 	}
-	relay, err := a.childRelayFor(state, target, fullID, kind)
+	relay, err := a.childRelayFor(state, target, fullID, kind, token)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +475,32 @@ func (a *apiServer) relayConsoleURL(r *http.Request, state *childState, fullID, 
 	}
 	reply["url"], _ = json.Marshal(local)
 	reply["ticket"], _ = json.Marshal(childTicket + "." + ticket)
+	if r.Header.Get(consoleRelayAsk) == "1" {
+		reply["relay"], _ = json.Marshal(relay.relayToken)
+	}
 	return json.Marshal(reply)
+}
+
+// childRelayByToken finds the relay a Server above reaches through this
+// Server's web address.
+func (a *apiServer) childRelayByToken(token string) *childRelay {
+	if a.children == nil {
+		return nil
+	}
+	a.children.mu.Lock()
+	relays := a.children.relays
+	a.children.mu.Unlock()
+	if relays == nil {
+		return nil
+	}
+	relays.mu.Lock()
+	defer relays.mu.Unlock()
+	for _, item := range relays.items {
+		if subtle.ConstantTimeCompare([]byte(item.relayToken), []byte(token)) == 1 {
+			return item
+		}
+	}
+	return nil
 }
 
 // writeChildConsoleResponse buffers a small console reply and rewrites its

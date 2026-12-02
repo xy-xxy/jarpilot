@@ -126,8 +126,8 @@ const run = `<script>
   // Before the first reading the tiles are drawn empty at full size, so the page below does not jump.
   const serverHeight = el('svData').offsetHeight, metaHeight = el('svMeta').offsetHeight;
   el('svData').innerHTML = infoTilesSkeleton(serverInfoTiles.concat(homeTileLabels()), '控制端信息采集中…'); el('svMeta').innerHTML = '<div class="sv-meta-skeleton"><span class="skel"></span></div>';
-  assert(el('svData').querySelectorAll('.sit-skeleton').length === 11 && el('svData').offsetHeight === serverHeight && Math.abs(el('svMeta').offsetHeight - metaHeight) <= 1, 'server skeleton is not the size of the tiles: ' + el('svData').offsetHeight + '/' + serverHeight + ' ' + el('svMeta').offsetHeight + '/' + metaHeight);
-  await loadServerInfo(); assert(!el('svData').querySelector('.sit-skeleton') && el('svData').querySelectorAll('.sit').length === 11, 'server skeleton not replaced');
+  assert(el('svData').querySelectorAll('.sit-skeleton').length === 12 && el('svData').offsetHeight === serverHeight && Math.abs(el('svMeta').offsetHeight - metaHeight) <= 1, 'server skeleton is not the size of the tiles: ' + el('svData').offsetHeight + '/' + serverHeight + ' ' + el('svMeta').offsetHeight + '/' + metaHeight);
+  await loadServerInfo(); assert(!el('svData').querySelector('.sit-skeleton') && el('svData').querySelectorAll('.sit').length === 12, 'server skeleton not replaced');
   // Text selected for copying is not replaced by the periodic refreshes; a refresh the user asks for still runs.
   const select = node => { const range = document.createRange(); range.selectNodeContents(node); getSelection().removeAllRanges(); getSelection().addRange(range); };
   const selectedTile = document.querySelector('#svData .sit-v'); select(selectedTile);
@@ -136,9 +136,9 @@ const run = `<script>
   assert(selectedTile.isConnected && String(getSelection()).trim(), 'a periodic refresh replaced the selected text');
   await loadServerInfo(); assert(!selectedTile.isConnected, 'a refresh the user asked for was held back');
   getSelection().removeAllRanges(); assert(!selectingIn(el('svData')), 'a cleared selection still holds refreshes back');
-  assert(Object.keys(server).join() === 'CPU,内存,物理磁盘,磁盘 I/O,网络,机器连接,系统信息,告警事件,操作记录,MCP 接入,下级控制端', 'controller cards are wrong: ' + Object.keys(server));
+  assert(Object.keys(server).join() === 'CPU,内存,物理磁盘,磁盘 I/O,网络,机器连接,系统信息,传输限速,告警事件,操作记录,MCP 接入,下级控制端', 'controller cards are wrong: ' + Object.keys(server));
   // Alerts, MCP and child Servers are tiles of the Server card; each opens its drawer, and none is a card of its own on the home page.
-  assert(server['告警事件'].includes('当前异常 4 项') && !el('main').querySelector('#eventsWrap, #mcpWrap, #childrenWrap'), 'alert tile or home cards wrong: ' + server['告警事件']);
+  assert(server['传输限速'].includes('不限速') && server['告警事件'].includes('当前异常 4 项') && !el('main').querySelector('#eventsWrap, #mcpWrap, #childrenWrap'), 'alert tile or home cards wrong: ' + server['告警事件']);
   for (const [tile, drawer, inside] of [['svAlertTile', 'eventsDrawer', 'eventsWrap'], ['svAuditTile', 'auditDrawer', 'auditWrap'], ['svMcpTile', 'mcpDrawer', 'mcpWrap'], ['svChildTile', 'childrenDrawer', 'childrenWrap']]) {
     el(tile).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick();
     assert(el(drawer).classList.contains('open') && el(drawer).contains(el(inside)), tile + ' did not open ' + drawer);
@@ -157,7 +157,7 @@ const run = `<script>
     }
     closeDrawers();
   }
-  assert(el('svData').querySelectorAll('.sit-open[role="button"][tabindex="0"]').length === 4, 'the drawer tiles are not keyboard buttons');
+  assert(el('svData').querySelectorAll('.sit-open[role="button"][tabindex="0"]').length === 5, 'the drawer tiles are not keyboard buttons');
   assert(!el('main').querySelector('#auditWrap'), 'the operation record is still a card of the home page');
   assert(server['机器连接'].includes('2 / 3') && server['机器连接'].includes('1 离线') && server['机器连接'].includes('平均延迟 22 ms') && server['机器连接'].includes('最慢 old-02 41 ms') && server['机器连接'].includes('1 台版本不一致'), 'connection card is wrong: ' + server['机器连接']);
   assert(server['CPU'].includes('负载 18.4 · 12.1 · 9.80') && server['内存'].includes('可用 23.0 GB') && server['内存'].includes('交换：5.2 GB') && server['物理磁盘'].includes('94%') && server['磁盘 I/O'].includes('1342 次/秒') && server['网络'].includes('连接 1.3 万 · TW 3521') && !server['系统信息'].includes('比控制端'), 'controller values are missing: ' + JSON.stringify(server));

@@ -99,5 +99,5 @@ func (a *apiServer) handleMachineWebProxy(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusUnauthorized, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"url": pageURL, "ticket": ticket, "expires_at": expires})
+	writeJSON(w, http.StatusOK, a.consoles.consoleReply(r, nodeID, service, map[string]any{"url": pageURL, "ticket": ticket, "expires_at": expires}))
 }

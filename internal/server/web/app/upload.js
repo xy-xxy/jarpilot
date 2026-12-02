@@ -98,7 +98,7 @@ function uploadWithProgress(url, fd, label) {
           const nodePct = Math.floor(bytes / task.transfer_total * 100);
           const overall = Math.min(99, Math.floor((finished + bytes / task.transfer_total) / targets * 100));
           progStage(`${label}：分发到 ${task.transfer_node || '目标机器'} ${nodePct}%`, overall,
-            `${Math.min(targets, finished + 1)}/${targets} 台 · ${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}`, task.transfer_workers, task.transfer_workers_estimated);
+            `${Math.min(targets, finished + 1)}/${targets} 台 · ${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}${sendLimitNote(data)}`, task.transfer_workers, task.transfer_workers_estimated);
         } else if (task.total > 0 && task.phase !== '接收上传文件') {
           progStage(`${label}：${task.phase || '正在处理目标机器'}`, Math.min(99, Math.floor(finished / targets * 100)), `已完成 ${finished}/${targets} 台`);
         }
@@ -129,6 +129,9 @@ function uploadWithProgress(url, fd, label) {
     xhr.send(fd);
   });
 }
+
+// sendLimitNote names the Server's send limit next to distribution progress.
+function sendLimitNote(data) { return data && data.send_limit > 0 ? ' · 限速 ' + transferRateLabel(data.send_limit) : ''; }
 
 function uploadStageURL(url, stage) { return url + (url.includes('?') ? '&' : '?') + 'upload_stage=' + stage; }
 
@@ -176,6 +179,17 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
   const uploadID = created.upload_id, chunkSize = created.chunk_size;
   if (!/^[a-f0-9]{16}\.(jar|bin)$/.test(uploadID || '') || !Number.isInteger(chunkSize) || chunkSize < 64 * 1024 || chunkSize > 2 * 1024 * 1024 || created.chunks !== Math.ceil(file.size / chunkSize)) throw new Error('控制端返回了无效的分片上传参数');
   let next = 0, completed = 0, pollTimer = null, stopped = false;
+  // With an upload limit set on the Server, slices leave no faster than it
+  // allows. The Server holds to it as well, but a forwarder in front of it
+  // could take each slice at full speed first.
+  const rateLimit = Number(created.rate_limit) > 0 ? Number(created.rate_limit) : 0;
+  let paceAt = 0;
+  const pace = async bytes => {
+    if (!rateLimit) return;
+    const now = performance.now(), start = Math.max(now, paceAt);
+    paceAt = start + bytes / rateLimit * 1000;
+    if (start > now) await new Promise(resolve => setTimeout(resolve, start - now));
+  };
   const maxWorkers = uploadWorkerLimit(created.chunks);
   let desiredWorkers = Math.min(2, maxWorkers), successCount = 0, windowBytes = 0, windowLatency = 0, minLatency = 0, windowStarted = performance.now(), previousRate = 0;
   let slowStart = true, settle = 0;
@@ -207,7 +221,7 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
   cancelButton.disabled = false;
   const progress = () => {
     const pct = Math.min(99, Math.floor(completed / file.size * 100));
-    progShow(label + '：分片上传到控制端', pct, completed, file.size);
+    progShow(label + '：分片上传到控制端' + (rateLimit ? `（限速 ${transferRateLabel(rateLimit)}）` : ''), pct, completed, file.size);
     setProgConcurrency(desiredWorkers);
     if (onProgress) onProgress(completed, file.size);
   };
@@ -218,7 +232,7 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
       if (!task || control.finished || activeStagedUpload !== control) return;
       if (task.transfer_total > 0) {
         const bytes = Math.min(task.transfer_total, task.transfer_bytes || 0);
-        progStage(`${label}：分发到 ${task.transfer_node || '目标机器'} ${Math.floor(bytes / task.transfer_total * 100)}%`, Math.min(99, Math.floor(bytes / task.transfer_total * 100)), `${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}`, task.transfer_workers, task.transfer_workers_estimated);
+        progStage(`${label}：分发到 ${task.transfer_node || '目标机器'} ${Math.floor(bytes / task.transfer_total * 100)}%`, Math.min(99, Math.floor(bytes / task.transfer_total * 100)), `${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}${sendLimitNote(data)}`, task.transfer_workers, task.transfer_workers_estimated);
       } else if (task.phase && task.phase !== '接收上传文件') progIndet(`${label}：${task.phase}`);
       control.operationID = task.cancellable && task.transfer_total > 0 && (task.transfer_bytes || 0) < task.transfer_total ? task.id : '';
       cancelButton.hidden = !control.operationID || control.cancelled;
@@ -238,6 +252,8 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
         let sent = false, latency = 0;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
+            await pace(bytes.length);
+            if (control.cancelled) throw new Error('上传已终止');
             const started = performance.now();
             await stagedUploadRequest(uploadStageURL(url, 'chunk'), bytes, { 'Content-Type':'application/octet-stream', 'X-JarPilot-Upload-ID':uploadID, 'X-JarPilot-Chunk-Index':String(index) }, control.controller.signal);
             latency = performance.now() - started;
@@ -314,7 +330,7 @@ async function secureUploadWithProgress(url, fd, label) {
       const task = (data.active || []).find(item => item.client_id === clientID);
       if (task && task.transfer_total > 0) {
         const bytes = Math.min(task.transfer_total, task.transfer_bytes || 0);
-        progStage(`${label}：分发到 ${task.transfer_node || '目标机器'} ${Math.floor(bytes / task.transfer_total * 100)}%`, Math.min(99, Math.floor(bytes / task.transfer_total * 100)), `${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}`, task.transfer_workers, task.transfer_workers_estimated);
+        progStage(`${label}：分发到 ${task.transfer_node || '目标机器'} ${Math.floor(bytes / task.transfer_total * 100)}%`, Math.min(99, Math.floor(bytes / task.transfer_total * 100)), `${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}${sendLimitNote(data)}`, task.transfer_workers, task.transfer_workers_estimated);
       }
     } catch (_) { /* 进度轮询失败不影响上传。 */ }
   };

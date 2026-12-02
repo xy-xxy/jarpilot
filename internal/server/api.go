@@ -76,6 +76,7 @@ type apiServer struct {
 	tlsExpires  time.Time // zero when this server does not terminate TLS itself
 	children    *childManager
 	mcp         *mcpStore
+	transfer    *transferLimits
 	// mcpLarge admits two large MCP requests at a time; each holds its body
 	// in memory.
 	mcpLarge chan struct{}
@@ -100,6 +101,10 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	a.releases = newReleaseStore(filepath.Join(paths.Base, "releases.json"))
 	a.children = newChildManager(a, paths.Base)
 	a.mcp = newMCPStore(paths.Base)
+	a.transfer = newTransferLimits(paths.Base)
+	if hub != nil {
+		hub.setFileSendLimit(a.transfer.sendLimiter())
+	}
 	a.mcpLarge = make(chan struct{}, 2)
 	a.revokeOrphanMCPTokens()
 	if len(updaters) > 0 {
@@ -139,6 +144,7 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/server/logs/clear", a.auth(a.handleServerLogsClear))
 	mux.HandleFunc("/api/server/upgrade", a.auth(a.handleServerUpgrade))
 	mux.HandleFunc("/api/server/upgrade/status", a.auth(a.handleServerUpgradeStatus))
+	mux.HandleFunc("/api/server/transfer-limit", a.auth(a.handleTransferLimit))
 	mux.HandleFunc("/api/events", a.auth(a.handleEvents))
 	mux.HandleFunc("/api/events/ack", a.auth(a.handleEvents))
 	mux.HandleFunc("/api/releases", a.auth(a.handleReleases))
@@ -156,7 +162,7 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/mcp", a.handleMCP) // authenticates its own bearer tokens
 	a.mux = mux
 	mux.HandleFunc("/", a.auth(a.handleIndex))
-	return &handlerWithConsoles{Handler: securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	pages := securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := cfg.BasePath
 		if base != "" && (r.URL.Path == base || strings.HasPrefix(r.URL.Path, base+"/")) {
 			copy := r.Clone(r.Context())
@@ -171,7 +177,16 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 			return
 		}
 		a.serveAppCrypto(w, r, mux)
-	})), consoles: a.consoles}
+	}))
+	return &handlerWithConsoles{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A console page relayed by a parent Server keeps the middleware's own
+		// headers: the console port would not add this Server's either.
+		if token := r.Header.Get(consoleRelayTokenHeader); token != "" {
+			a.consoles.serveRelayed(w, r, token)
+			return
+		}
+		pages.ServeHTTP(w, r)
+	}), consoles: a.consoles}
 }
 
 func (a *apiServer) externalPath(path string) string { return a.cfg.BasePath + path }
@@ -197,6 +212,10 @@ func (a *apiServer) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 			start, _ = strconv.ParseInt(strings.TrimSuffix(value, "-"), 10, 64)
 		}
 		w = &transferResponseWriter{ResponseWriter: w, bytes: start, report: func(bytes int64) { _ = a.operations.fileProgress(id, bytes) }}
+	}
+	// Older Agents download files over HTTP; the send limit paces them too.
+	if limit := a.transfer.sendLimiter(); limit != nil {
+		w = &limitedResponseWriter{ResponseWriter: w, limit: limit, stop: r.Context().Done()}
 	}
 	http.ServeFile(w, r, filepath.Join(a.paths.UploadsDir(), id))
 }
@@ -772,6 +791,19 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 			}
 		}
 	}
+	// Only machines in the same group as this one take part; ungrouped
+	// machines are deployed one at a time.
+	var sourceGroup, sourceGroupName string
+	if len(targets) > 1 {
+		if sourceGroup, sourceGroupName, err = a.hub.NodeGroupOf(nodeID); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("无法确认机器所在分组，不能同时部署到多台机器：%w", err))
+			return
+		}
+		if sourceGroup == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("%s 未分组，不能同时部署到其它机器；要一起部署，先把这些机器移到同一个分组", a.hub.NodeLabel(nodeID)))
+			return
+		}
+	}
 	for _, nid := range targets {
 		if !a.canViewNode(a.principalOf(r), nid) {
 			writeErr(w, http.StatusNotFound, fmt.Errorf("节点不存在"))
@@ -780,6 +812,21 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 		if err := a.requireSafeDeploy(nid); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
+		}
+		if nid != nodeID {
+			group, groupName, err := a.hub.NodeGroupOf(nid)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("无法确认机器所在分组，不能同时部署到多台机器：%w", err))
+				return
+			}
+			if group != sourceGroup {
+				where := "未分组"
+				if group != "" {
+					where = "在分组“" + groupName + "”"
+				}
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("%s %s，%s 在分组“%s”；只能同时部署到同一分组的机器", a.hub.NodeLabel(nid), where, a.hub.NodeLabel(nodeID), sourceGroupName))
+				return
+			}
 		}
 		if note != "" && !a.nodeHasBackupNotes(nid) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("节点 %s 的 Agent 尚不支持备份备注，请先升级", nid))
@@ -1081,6 +1128,9 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 				a.audit.LogUser(p.Role, p.Username, r, code)
 			}
 			return
+		}
+		if uploadRequest(r) {
+			a.limitUpload(r)
 		}
 		if r.URL.Query().Get("upload_stage") != "" {
 			a.handleStagedUpload(w, r, p)

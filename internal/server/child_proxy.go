@@ -149,6 +149,8 @@ func (a *apiServer) proxyChildNode(w http.ResponseWriter, r *http.Request, state
 			writeErr(w, http.StatusUnauthorized, fmt.Errorf("登录会话已失效，请重新登录"))
 			return
 		}
+		// A child from 0.67.3 then serves the page through its web address.
+		request.header.Set(consoleRelayAsk, "1")
 	}
 	remoteWeb := len(rest) >= 3 && rest[0] == "services" && rest[2] == "remote-web"
 	if remoteWeb {
@@ -432,6 +434,9 @@ func (a *apiServer) sendFileToChild(r *http.Request, state *childState, uri, fil
 					}
 					errMu.Unlock()
 					cancel()
+					continue
+				}
+				if !a.transfer.sendLimiter().wait(ctx.Done(), len(chunk)) {
 					continue
 				}
 				if err := sendChildChunk(ctx, state, uri, created.UploadID, index, chunk); err != nil {

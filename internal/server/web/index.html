@@ -1190,6 +1190,14 @@
   <div class="d-body" id="compareBody"></div>
 </div>
 
+<div class="drawer" id="transferDrawer" role="dialog" aria-modal="true" aria-labelledby="transferDrawerTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'transferDrawer')"></div>
+  <div class="d-head"><strong id="transferDrawerTitle">传输限速</strong>
+    <span><button type="button" onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body" id="transferBody"></div>
+</div>
+
 <div class="drawer list-drawer" id="eventsDrawer" data-role-menu="monitoring" role="dialog" aria-modal="true" aria-labelledby="eventsTitle">
   <div class="d-resize" onmousedown="startResize(event, 'eventsDrawer')"></div>
   <div class="d-head"><strong id="eventsTitle">告警事件 <span id="eventsCount" class="card-count"></span></strong>
@@ -1454,6 +1462,7 @@
 <script src="assets/app/dial.js"></script>
 <script src="assets/app/children.js"></script>
 <script src="assets/app/mcp.js"></script>
+<script src="assets/app/transfer-limit.js"></script>
 <script src="assets/app/agent-upgrade.js"></script>
 <script src="assets/app/database.js"></script>
 <script src="assets/app/sql-console.js"></script>

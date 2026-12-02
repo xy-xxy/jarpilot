@@ -136,7 +136,11 @@ func (a *apiServer) handleStagedUpload(w http.ResponseWriter, r *http.Request, p
 		a.uploads[id] = stage
 		stage.timer = time.AfterFunc(stagedIdleTime, func() { a.expireStagedUpload(id) })
 		a.uploadMu.Unlock()
-		writeJSON(w, http.StatusCreated, map[string]any{"upload_id": id, "chunk_size": stagedChunkSize, "chunks": len(stage.received)})
+		// rate_limit lets the browser pace its slices to the upload limit
+		// itself: a forwarder in front of this Server may take a whole
+		// request at full speed before passing it on at the limited one.
+		writeJSON(w, http.StatusCreated, map[string]any{"upload_id": id, "chunk_size": stagedChunkSize, "chunks": len(stage.received),
+			"rate_limit": a.transfer.uploadLimiter().limit()})
 	case "chunk":
 		id := r.Header.Get("X-JarPilot-Upload-ID")
 		index, err := strconv.Atoi(r.Header.Get("X-JarPilot-Chunk-Index"))
