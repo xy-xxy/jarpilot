@@ -79,7 +79,10 @@ func TestControlFileDownload(t *testing.T) {
 }
 
 func TestControlFileDownloadRequestsChunksConcurrently(t *testing.T) {
-	content := bytes.Repeat([]byte("x"), 5*proto.FileChunkSize+7)
+	// Enough chunks for the tuner to grow past its first two requests: the
+	// workers it adds look for work every 50 ms, and with only a few chunks the
+	// first two took the rest before them.
+	content := bytes.Repeat([]byte("x"), 20*proto.FileChunkSize+7)
 	var client *controlFileClient
 	var active, peak int32
 	client = newControlFileClient(func(req *proto.Message) error {

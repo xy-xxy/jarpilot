@@ -221,6 +221,8 @@ const serverMetricsKey = '@server'; // 节点 ID 是十六进制，不会与它�
 
 function serverMetaFacts(d) {
   const s = d.sysinfo || {}, facts = [];
+  // 证书文件夹里的文件没能用上时控制端仍按 HTTP 运行，原因写在这里。
+  if (d.tls_error) facts.push(`<span class="err-text" title="改好后重启控制端">HTTPS 未启用：${esc(d.tls_error)}</span>`);
   if (d.process_mem > 0) facts.push(`<span title="控制端进程占用的内存">进程内存 ${fmtGB(d.process_mem)}</span>`);
   if (s.disk_total > 0) {
     const free = Math.max(0, s.disk_total - (s.disk_used || 0)), percent = free / s.disk_total * 100;
@@ -229,7 +231,7 @@ function serverMetaFacts(d) {
   if (Number.isFinite(d.online_users)) facts.push(`<span title="最近 2 分钟有请求的账号；会话 ${Number(d.online_sessions) || 0} 个">在线账号 ${d.online_users} 个</span>`);
   if (d.tls_expires_at) {
     const days = Math.floor((new Date(d.tls_expires_at) - Date.now()) / 86400000);
-    if (Number.isFinite(days)) facts.push(`<span class="${days < 7 ? 'err-text' : days < 30 ? 'warn-text' : ''}" title="${esc('控制端正在使用的 TLS 证书，到期时间 ' + fmtDateTime(d.tls_expires_at))}">TLS 证书${days < 0 ? '已过期' : '剩余 ' + days + ' 天'}</span>`);
+    if (Number.isFinite(days)) facts.push(`<span class="${days < 7 ? 'err-text' : days < 30 ? 'warn-text' : ''}" title="${esc('控制端正在使用的 TLS 证书' + (d.tls_cert_file ? ' ' + d.tls_cert_file : '') + '，到期时间 ' + fmtDateTime(d.tls_expires_at))}">TLS 证书${days < 0 ? '已过期' : '剩余 ' + days + ' 天'}</span>`);
   }
   return facts.map(fact => ' · ' + fact).join('');
 }

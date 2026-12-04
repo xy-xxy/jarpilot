@@ -167,6 +167,11 @@ const run = `<script>
   assert(tiles('svData')['机器连接'].includes('1 台超时') && !tiles('svData')['机器连接'].includes('最慢'), 'timeouts are not shown: ' + tiles('svData')['机器连接']);
   mp.server = { tls_expires_at: new Date(Date.now() - 86400000).toISOString() }; mp.sysinfo = { ...mp.sysinfo, load: undefined, swap_total: 0, mounts: undefined, tcp: undefined, disk_io: undefined }; await loadServerInfo();
   assert(el('svMeta').innerText.includes('TLS 证书已过期') && !/在线账号|进程内存/.test(el('svMeta').innerText) && !/负载|最满|连接 \d|交换/.test(el('svData').innerText) && tiles('svData')['磁盘 I/O'].includes('不可用'), 'missing values are not left out: ' + el('svData').innerText);
+  mp.server = { tls_error: '证书文件夹 /data/certs 里有证书 a.crt，但没有私钥（.key 文件）。<b>x</b>' }; await loadServerInfo();
+  const tlsOff = [...el('svMeta').querySelectorAll('.err-text')].find(span => span.textContent.startsWith('HTTPS 未启用：'));
+  assert(tlsOff && tlsOff.textContent.includes('没有私钥') && tlsOff.textContent.includes('<b>x</b>') && !el('svMeta').querySelector('b'), 'why HTTPS is off is not shown, or not escaped: ' + el('svMeta').innerHTML);
+  mp.server = { tls_expires_at: new Date(Date.now() + 5 * 86400000).toISOString(), tls_cert_file: '/data/certs/server.crt' }; await loadServerInfo();
+  assert(el('svMeta').querySelector('[title*="/data/certs/server.crt"]') && !el('svMeta').innerText.includes('HTTPS 未启用'), 'the certificate in use is not named: ' + el('svMeta').innerHTML);
   openProblem('n1'); await tick();
   assert(selId === 'n1' && rows().join() === 'broken,nacos,sick', 'opening a problem did not show the failing services: ' + rows());
   setServiceFilter('all');

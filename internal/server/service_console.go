@@ -436,7 +436,7 @@ func (a *apiServer) consoleURL(r *http.Request, port int, path string) (string, 
 		return "", fmt.Errorf("访问域名无效")
 	}
 	scheme := "http"
-	if a.cfg.TLSCertFile != "" || secureBrowserCookie(r, a.cfg.TrustedProxies) {
+	if a.cfg.tlsEnabled() || secureBrowserCookie(r, a.cfg.TrustedProxies) {
 		scheme = "https"
 	}
 	return scheme + "://" + net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)) + path, nil
@@ -622,7 +622,7 @@ func (p *consolePortals) exchangeTicket(w http.ResponseWriter, r *http.Request, 
 	pruneConsoleAccess(p.sessions)
 	p.sessions[sha256.Sum256([]byte(value))] = access
 	p.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: consoleCookieName(nodeID, service), Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: p.api.cfg.TLSCertFile != "", MaxAge: int(sessionLifetime.Seconds())})
+	http.SetCookie(w, &http.Cookie{Name: consoleCookieName(nodeID, service), Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: p.api.cfg.tlsEnabled(), MaxAge: int(sessionLifetime.Seconds())})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, access.path, http.StatusSeeOther)
 }
@@ -673,8 +673,8 @@ func (p *consolePortals) open(nodeID, service string) (int, error) {
 		return 0, fmt.Errorf("无法监听控制台端口 %d–%d: %w", start, start+63, err)
 	}
 	var cert tls.Certificate
-	if p.api.cfg.TLSCertFile != "" {
-		cert, err = tls.LoadX509KeyPair(p.api.cfg.TLSCertFile, p.api.cfg.TLSKeyFile)
+	if p.api.cfg.tlsEnabled() {
+		cert, err = tls.LoadX509KeyPair(p.api.cfg.tlsFiles())
 		if err != nil {
 			_ = listener.Close()
 			return 0, fmt.Errorf("控制台 TLS 证书无效: %w", err)
@@ -701,12 +701,13 @@ func (p *consolePortals) open(nodeID, service string) (int, error) {
 		var serveErr error
 		if strings.HasPrefix(service, "@web:") {
 			var webListener net.Listener = listener
-			if p.api.cfg.TLSCertFile != "" {
+			if p.api.cfg.tlsEnabled() {
 				webListener = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 			}
 			serveErr = srv.Serve(&portalTrackedListener{Listener: webListener, onClose: func(conn net.Conn) { p.webConnState(key, conn, http.StateClosed) }})
-		} else if p.api.cfg.TLSCertFile != "" {
-			serveErr = srv.ServeTLS(listener, p.api.cfg.TLSCertFile, p.api.cfg.TLSKeyFile)
+		} else if p.api.cfg.tlsEnabled() {
+			certFile, keyFile := p.api.cfg.tlsFiles()
+			serveErr = srv.ServeTLS(listener, certFile, keyFile)
 		} else {
 			serveErr = srv.Serve(listener)
 		}

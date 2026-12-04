@@ -40,6 +40,10 @@ func (a *apiServer) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if !a.tlsExpires.IsZero() {
 		info["tls_expires_at"] = a.tlsExpires.Format(time.RFC3339)
+		info["tls_cert_file"], _ = a.cfg.tlsFiles()
+	}
+	if a.tlsError != "" {
+		info["tls_error"] = a.tlsError
 	}
 	if canManageAccounts(p.Role) && a.sessions != nil {
 		info["online_users"], info["online_sessions"] = a.sessions.online(onlineWindow)

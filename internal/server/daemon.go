@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kardianos/service"
@@ -37,6 +38,11 @@ type Program struct {
 	logFile  *os.File
 	updater  *ServerUpdater
 	accounts *accountStore
+	// tlsCert is the certificate served on the listen port; nil for HTTP.
+	tlsCert *tls.Certificate
+	tlsNote string // how HTTPS was switched on, for the startup log
+	// tlsError is why the files in the certs folder were not used.
+	tlsError string
 }
 
 func NewProgram(dataDir string) *Program {
@@ -115,6 +121,9 @@ func (p *Program) setup() error {
 			log.Printf("server.yaml 的 allowed_origins 中 %q 无法使用：应写成浏览器地址栏里的“协议://主机:端口”，例如 http://10.0.0.5:9040，不带路径", origin)
 		}
 	}
+	if err := p.setupTLS(cfg); err != nil {
+		return err
+	}
 	p.cfg = cfg
 	p.accounts = accounts
 	p.hub = NewHub(cfg.Token, p.paths.NodesFile(), cfg.AllowedOrigins)
@@ -135,7 +144,74 @@ func (p *Program) setup() error {
 		MaxHeaderBytes:    32 << 10,
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
 	}
+	if h, ok := p.httpSrv.Handler.(*handlerWithConsoles); ok {
+		if p.tlsCert != nil {
+			h.consoles.api.tlsExpires = certificateExpiry(*p.tlsCert)
+		}
+		h.consoles.api.tlsError = p.tlsError
+	}
 	return nil
+}
+
+// setupTLS finds the certificate to serve HTTPS with and checks it before
+// the Server reports itself started. A certificate named in server.yaml must
+// work, or the Server does not start. Files in the certs folder that do not
+// work leave the Server on plain HTTP, as it was before they were put there,
+// with the reason in the log and on the home page: a Server that does not
+// start can only be fixed at the machine, and an upgrade would roll back
+// without saying why.
+func (p *Program) setupTLS(cfg *Config) error {
+	certsDir := p.paths.CertsDir()
+	if cfg.TLSCertFile != "" {
+		if cert, _, _, err := findCertsPair(certsDir); cert != "" || err != nil {
+			log.Printf("server.yaml 已设置 tls_cert_file，证书文件夹 %s 里的文件不使用；要改用文件夹里的证书，删掉 server.yaml 里的 tls_cert_file 和 tls_key_file 两行后重启控制端", certsDir)
+		}
+		pair, err := loadServerCertificate(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			return fmt.Errorf("无法启用 HTTPS：%w", err)
+		}
+		p.useCertificate(pair, cfg.TLSCertFile, cfg.TLSKeyFile, "（server.yaml 指定）")
+		return nil
+	}
+	cert, key, ignored, err := findCertsPair(certsDir)
+	if err == nil && cert != "" {
+		var pair tls.Certificate
+		if pair, err = loadServerCertificate(cert, key); err == nil {
+			cfg.certsCert, cfg.certsKey = cert, key
+			p.useCertificate(pair, cert, key, "")
+			if len(ignored) > 0 {
+				log.Printf("证书文件夹 %s 里的 %s 没有使用，使用的是 %s 和 %s。其中如有中间证书，要接在 %s 里本机证书的后面", certsDir, strings.Join(ignored, "、"), filepath.Base(cert), filepath.Base(key), filepath.Base(cert))
+			}
+		}
+	}
+	if err != nil {
+		p.tlsError = err.Error()
+		log.Printf("证书文件夹里的证书没有启用，控制端按 HTTP 运行：%v", err)
+	}
+	return nil
+}
+
+func (p *Program) useCertificate(pair tls.Certificate, certFile, keyFile, source string) {
+	if warning := certificateWarning(pair, certFile, time.Now()); warning != "" {
+		log.Printf("证书提醒：%s", warning)
+	}
+	p.tlsCert = &pair
+	p.tlsNote = fmt.Sprintf("已启用 HTTPS%s，证书 %s，私钥 %s。同一端口仍接受 http:// 和 ws:// 的连接，已按 ws:// 接入的 Agent 不用改；浏览器用 http:// 打开页面会转到 https://", source, certFile, keyFile)
+}
+
+// listen binds the listen port; with a certificate it serves HTTPS and plain
+// HTTP on it together.
+func (p *Program) listen() (net.Listener, error) {
+	ln, err := net.Listen("tcp", p.httpSrv.Addr)
+	if err != nil {
+		return nil, err
+	}
+	if p.tlsCert == nil {
+		return ln, nil
+	}
+	tlsCfg := p.httpSrv.TLSConfig.Clone()
+	tlsCfg.Certificates = []tls.Certificate{*p.tlsCert}
+	return newHTTPSListener(ln, tlsCfg), nil
 }
 
 func (p *Program) serve() {
@@ -148,29 +224,19 @@ func (p *Program) serve() {
 	}
 	log.Printf("jarpilot-server 启动，监听 %s，数据目录 %s", p.cfg.ListenAddr, p.dataDir)
 	go upgradebackup.CleanOnStart()
-	if isExternallyBound(p.cfg.ListenAddr) && p.cfg.TLSCertFile == "" {
-		log.Printf("安全警告：当前监听未启用 TLS，管理密码和 Agent Token 将以明文传输；请仅用于可信内网，公网部署应启用 TLS")
+	if p.tlsNote != "" {
+		log.Print(p.tlsNote)
+	} else if isExternallyBound(p.cfg.ListenAddr) && p.tlsError == "" {
+		log.Printf("安全警告：当前监听未启用 TLS，管理密码和 Agent Token 将以明文传输；请仅用于可信内网，公网部署应启用 TLS：把证书（.crt）和私钥（.key）放进 %s 后重启控制端", p.paths.CertsDir())
 	}
-	// Bind and validate TLS before acknowledging an upgraded process as ready.
-	ln, err := net.Listen("tcp", p.httpSrv.Addr)
+	// Bind before acknowledging an upgraded process as ready; the certificate
+	// was checked in setup.
+	ln, err := p.listen()
 	if err != nil {
 		log.Printf("HTTP 服务启动失败: %v", err)
 		return
 	}
 	defer ln.Close()
-	if p.cfg.TLSCertFile != "" || p.cfg.TLSKeyFile != "" {
-		pair, err := tls.LoadX509KeyPair(p.cfg.TLSCertFile, p.cfg.TLSKeyFile)
-		if err != nil {
-			log.Printf("TLS 配置无效: %v", err)
-			return
-		}
-		tlsCfg := p.httpSrv.TLSConfig.Clone()
-		tlsCfg.Certificates = []tls.Certificate{pair}
-		if h, ok := p.httpSrv.Handler.(*handlerWithConsoles); ok {
-			h.consoles.api.tlsExpires = certificateExpiry(pair)
-		}
-		ln = tls.NewListener(ln, tlsCfg)
-	}
 	if err := p.updater.MarkReady(); err != nil {
 		log.Printf("保存升级就绪状态失败: %v", err)
 	}

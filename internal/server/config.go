@@ -42,6 +42,26 @@ type Config struct {
 	TrustedProxies stringList `yaml:"trusted_proxies,omitempty"`
 	DialTLS        bool       `yaml:"dial_tls,omitempty"`
 	DialTLSCAFile  string     `yaml:"dial_tls_ca_file,omitempty"`
+
+	// certsCert and certsKey are the pair found in the data directory's certs
+	// folder. Unexported, so they are never written to server.yaml: taking
+	// the files away turns HTTPS off again.
+	certsCert, certsKey string
+}
+
+// tlsFiles is the certificate and private key the Server serves HTTPS with:
+// those named in server.yaml, else the pair in the certs folder; both empty
+// for plain HTTP.
+func (c *Config) tlsFiles() (cert, key string) {
+	if c.TLSCertFile != "" || c.TLSKeyFile != "" {
+		return c.TLSCertFile, c.TLSKeyFile
+	}
+	return c.certsCert, c.certsKey
+}
+
+func (c *Config) tlsEnabled() bool {
+	cert, _ := c.tlsFiles()
+	return cert != ""
 }
 
 // stringList is a list setting, written one item per line after "- ".
@@ -81,13 +101,18 @@ func (p Paths) AuditLog() string       { return filepath.Join(p.Base, "audit.log
 func (p Paths) DialAgents() string     { return filepath.Join(p.Base, "dial_agents.json") }
 func (p Paths) UsersFile() string      { return filepath.Join(p.Base, "users.json") }
 func (p Paths) RemoteWebLinks() string { return filepath.Join(p.Base, "remote_web_links.json") }
+
+// CertsDir holds the certificate (.crt) and private key (.key) that switch
+// the Server to HTTPS.
+func (p Paths) CertsDir() string { return filepath.Join(p.Base, "certs") }
 func (p Paths) EnsureDirs() error {
 	for _, d := range []string{p.Base, p.LogsDir(), p.UploadsDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}
 	}
-	return nil
+	// Created empty so people find where the files go; private keys go in it.
+	return os.MkdirAll(p.CertsDir(), 0o700)
 }
 
 // LoadOrInitConfig 读取配置；不存在或缺 token 时生成并落盘

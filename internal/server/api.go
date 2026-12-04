@@ -74,6 +74,7 @@ type apiServer struct {
 	releases    *releaseStore
 	terminals   terminalOwners
 	tlsExpires  time.Time // zero when this server does not terminate TLS itself
+	tlsError    string    // why the certs folder did not switch HTTPS on
 	children    *childManager
 	mcp         *mcpStore
 	transfer    *transferLimits
@@ -183,6 +184,9 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 		// headers: the console port would not add this Server's either.
 		if token := r.Header.Get(consoleRelayTokenHeader); token != "" {
 			a.consoles.serveRelayed(w, r, token)
+			return
+		}
+		if a.redirectToHTTPS(w, r) {
 			return
 		}
 		pages.ServeHTTP(w, r)

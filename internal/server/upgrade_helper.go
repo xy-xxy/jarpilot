@@ -170,12 +170,18 @@ func runUpgradeHelperWithOps(planPath string, ops upgradeHelperOps) error {
 	if err := ops.save(planPath, p); err != nil {
 		return rollbackUpgrade(planPath, p, ops, nil, true, false, fmt.Errorf("记录新版本启动状态失败: %w", err))
 	}
+	serverLog := NewPaths(p.DataDir).ServerLog()
+	logStart := fileSize(serverLog)
 	child, err := ops.start(p)
 	if err != nil {
 		return rollbackUpgrade(planPath, p, ops, child, true, true, fmt.Errorf("启动新控制端失败: %w", err))
 	}
 	if _, err := ops.waitReady(planPath, p, child); err != nil {
-		return rollbackUpgrade(planPath, p, ops, child, true, true, fmt.Errorf("新控制端未就绪: %w", err))
+		cause := fmt.Errorf("新控制端未就绪: %w", err)
+		if reason := startFailureLogged(serverLog, logStart); reason != "" {
+			cause = fmt.Errorf("%v；新控制端日志：%s", cause, reason)
+		}
+		return rollbackUpgrade(planPath, p, ops, child, true, true, cause)
 	}
 	p.State, p.Message = "succeeded", "控制端升级成功，旧版本备份已保留"
 	if err := ops.save(planPath, p); err != nil {
@@ -563,4 +569,43 @@ func stopUpgradeTarget(p *UpgradePlan, child *upgradeChild) error {
 	case <-time.After(upgradeExitTimeout):
 		return fmt.Errorf("等待本次启动的进程停止超时")
 	}
+}
+
+func fileSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+// startFailureLogged is the last reason the Server wrote to server.log, after
+// offset, for not starting or not listening; empty when it wrote none. Run as
+// a system service the new Server's exit is seen by no one, and the upgrade
+// would otherwise only report that it never became ready.
+func startFailureLogged(path string, offset int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if fileSize(path) < offset { // rotated or cleared meanwhile
+		offset = 0
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	data, _ := io.ReadAll(io.LimitReader(f, 256<<10))
+	reason := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		if i := strings.Index(line, "控制端启动失败: "); i >= 0 {
+			reason = strings.TrimSpace(line[i+len("控制端启动失败: "):])
+		} else if i := strings.Index(line, "HTTP 服务启动失败: "); i >= 0 {
+			reason = strings.TrimSpace(line[i:])
+		}
+	}
+	if r := []rune(reason); len(r) > 500 {
+		reason = string(r[:500]) + "…"
+	}
+	return reason
 }

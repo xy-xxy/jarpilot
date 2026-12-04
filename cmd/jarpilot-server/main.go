@@ -85,6 +85,7 @@ func main() {
 					fmt.Printf("初始管理员密码: %s\n", cfg.UIPassword)
 				}
 				fmt.Println("请安全保存面板管理密码。非回环监听要求至少 16 位 ui_password；TLS 可选，明文 HTTP 仅建议用于可信内网。")
+				fmt.Printf("启用 HTTPS：把证书（.crt）和私钥（.key）放进 %s，再启动或重启控制端。\n", paths.CertsDir())
 				fmt.Println("本机反向代理方案请将 listen_addr 设为 127.0.0.1:7700，并在代理上启用 HTTPS。")
 				return nil
 			},

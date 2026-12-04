@@ -2,7 +2,7 @@
 
 **离线局域网中的 Java 服务部署与运维平台**
 
-📌 当前版本 **0.67.3** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
+📌 当前版本 **0.67.4** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
 
 在一台机器部署控制端，每台目标机器运行一个 Agent。通过浏览器即可管理 JAR、查看日志、分发文件、接管已有 Java 进程和升级程序，无需逐台登录操作。
 
@@ -106,6 +106,7 @@ D:\JarPilot\
 │  ├─ nodes.json                历史节点及备注
 │  ├─ node_groups.json          自定义机器分组、归属及手动排序
 │  ├─ dial_agents.json          面板添加的正向拨号地址
+│  ├─ certs\                    放入证书 .crt 和私钥 .key、重启控制端即启用 HTTPS
 │  ├─ uploads\                  上传暂存
 │  ├─ logs\                     运行日志、升级日志
 │  ├─ audit\                    操作审计：最近 30 天每天一个 audit-2026-11-27.log，更早的按月归档为 audit-2026-10.zip
@@ -171,7 +172,7 @@ chmod +x ./dist/jarpilot-server-linux-amd64 ./dist/jarpilot-agent-linux-amd64
 
 ```bat
 "D:\JarPilot\jarpilot-server.exe" install --data-dir "D:\JarPilot\jarpilot-server"
-rem 查看已生成的 ui_password；为公网监听设置 TLS 证书/私钥，并确认 ui_password 至少 8 位
+rem 查看已生成的 ui_password，并确认 ui_password 至少 8 位；要用 HTTPS，把证书 .crt 和私钥 .key 放进 D:\JarPilot\jarpilot-server\certs
 "D:\JarPilot\jarpilot-server.exe" token --data-dir "D:\JarPilot\jarpilot-server"
 "D:\JarPilot\jarpilot-server.exe" start --data-dir "D:\JarPilot\jarpilot-server"
 ```
@@ -194,7 +195,7 @@ rem 查看已生成的 ui_password；为公网监听设置 TLS 证书/私钥，�
 chmod +x /opt/JarPilot/jarpilot-server.bin /opt/JarPilot/jarpilot-agent.bin
 
 sudo /opt/JarPilot/jarpilot-server.bin install --data-dir /opt/JarPilot/jarpilot-server
-# 编辑 server.yaml，设置密码和 TLS
+# 编辑 server.yaml 设置密码；要用 HTTPS，把证书 .crt 和私钥 .key 放进 /opt/JarPilot/jarpilot-server/certs
 sudo /opt/JarPilot/jarpilot-server.bin token --data-dir /opt/JarPilot/jarpilot-server
 sudo /opt/JarPilot/jarpilot-server.bin start --data-dir /opt/JarPilot/jarpilot-server
 ```
@@ -264,15 +265,26 @@ token: "替换为控制端Token"
 tls_ca_file: /etc/jarpilot/server-ca.crt
 ```
 
-控制端启用 HTTPS/WSS：
+<a id="server-https"></a>控制端启用 HTTPS/WSS：把证书和私钥放进控制端数据目录下的 `certs` 文件夹（首次启动时自动创建，与 `server.yaml` 同级），然后重启控制端。例如：
 
-```yaml
-# server.yaml，合并到现有配置中，保留原 token
-tls_cert_file: /etc/jarpilot/server.crt
-tls_key_file: /etc/jarpilot/server.key
+```text
+D:\JarPilot\jarpilot-server\certs\server.crt     证书，PEM 文本，以 -----BEGIN CERTIFICATE----- 开头
+D:\JarPilot\jarpilot-server\certs\server.key     私钥，PEM 文本，不能设密码
 ```
 
-HTTP/WS 环境使用 `ws://...`，不设置证书。Agent 的 `server_url` 也接受 `host:port`、`http://`、`https://`，会补齐 WS/WSS 地址及 `/ws/agent` 路径。
+- 文件夹里只有一个 `.crt` 和一个 `.key` 时直接使用，名字随意。有多个时按内容配对：自建 CA 的 `ca.crt`、`ca.key` 和它签发的本机证书放在一起也行，自动用本机证书；还有多对时用同名的那一对（如 `server.crt` 和 `server.key`）。证书扩展名是 `.pem` 或 `.cer` 的，改成 `.crt`。中间证书接在证书文件里本机证书的后面。
+- 文件有问题时控制端照常按 HTTP 启动，主页“控制端信息”用红字写明“HTTPS 未启用”和原因，`logs/server.log` 也记下：只有证书没有私钥、证书和私钥对不上、私钥设了密码、二进制（DER）证书、`.crt` 和 `.key` 放反等。改好后重启控制端。证书过期或还没生效时照常启用，日志提醒；“控制端信息”显示证书剩余天数，鼠标停在上面能看到用的是哪个文件。
+- 证书要包含浏览器地址栏里的域名或 IP，自签证书要先让浏览器信任它的签发 CA。换证书时替换文件后重启控制端。取走两个文件、重启后回到 HTTP。
+- `certs` 文件夹不在控制端备份里，换机器或恢复备份后要重新放。
+- 也可以照旧在 `server.yaml` 里写 `tls_cert_file` 和 `tls_key_file` 指向其它位置的文件，写了就以它为准，不看 `certs` 文件夹。这两项指定的证书用不了时控制端不启动，原因写在 `server.log`。
+
+启用 HTTPS 后（0.67.4 起），控制端端口同时接受 HTTPS 和 HTTP：
+
+- 浏览器用 `http://` 打开控制台或登录页，会转到同一地址的 `https://`。
+- 按 `ws://` 接入的 Agent、按 `http://` 添加的下级控制端、调用接口和 MCP 的脚本照常连接，不用逐台改配置；这些连接仍是明文。要加密 Agent 连接，把它的 `server_url` 改成 `wss://`，自签证书再配 `tls_ca_file`。
+- 中间件、Crest 等页面端口只用 HTTPS。
+
+HTTP/WS 环境使用 `ws://...`，不放证书。Agent 的 `server_url` 也接受 `host:port`、`http://`、`https://`，会补齐 WS/WSS 地址及 `/ws/agent` 路径。
 
 若控制台要用 `http://192.168.1.186:7777/jarpilot/` 访问，可在 `server.yaml` 设置 `listen_addr: 0.0.0.0:7777`、`base_path: /jarpilot`；反向 Agent 设置 `server_url: ws://192.168.1.186:7777/jarpilot`。Agent 会连接 `/jarpilot/ws/agent`，控制台页面、登录和 API 都使用相同前缀。放在反向代理后时，可让代理保留 `/jarpilot` 前缀转发给 Server，也可剥离此前缀；两种方式都可用，但浏览器访问的外部地址必须保留 `/jarpilot`。若需 HTTPS/WSS，外部地址换成 `https://`/`wss://`，并按上文配置可信证书。
 
@@ -488,7 +500,7 @@ location / {
 | `token` | 首次为空时自动生成；Agent 接入及反向文件下载的共享令牌 |
 | `ui_password` | 仅首次初始化用：为空时自动生成初始管理员密码；启动时迁移为 `users.json` 中的 `admin` 账号并清除明文配置 |
 | `viewer_password` | 仅迁移旧配置用：非空时创建 `viewer` 只读账号并清除明文配置 |
-| `tls_cert_file` / `tls_key_file` | 同时配置启用 HTTPS/WSS |
+| `tls_cert_file` / `tls_key_file` | 同时配置启用 HTTPS/WSS；不写时用数据目录 `certs` 文件夹里的证书和私钥，见[控制端启用 HTTPS](#server-https) |
 | `public_url` | 反向文件下载可选基址；正向 TCP 文件传输不使用 |
 | `base_path` | 可选的控制台/API/WebSocket 路径前缀，如 `/jarpilot` |
 | `allowed_origins` | 额外可信浏览器来源，完整来源不带路径；列表，每项一行以 `- ` 开头 |
@@ -1067,7 +1079,7 @@ TTL 可选择保持原过期时间、永久或设置正整数秒数，0 秒不�
 3. 独立辅助进程停止旧控制端、备份、替换并启动新版。
 4. 新版成功监听 HTTP/TLS 并完成就绪确认后，页面报告成功并刷新。
 
-HTTP `202` 仅表示已受理。页面按任务 ID 查询，重启期间允许短暂断连；等待 2 分钟仍未确认时，应查看状态和日志。新版启动失败会尝试自动恢复旧二进制并重新启动；二进制回滚不保证撤销新版的数据迁移。
+HTTP `202` 仅表示已受理。页面按任务 ID 查询，重启期间允许短暂断连；等待 2 分钟仍未确认时，应查看状态和日志。新版启动失败会尝试自动恢复旧二进制并重新启动；二进制回滚不保证撤销新版的数据迁移。0.67.4 起回滚提示后面接上新控制端写进 `server.log` 的启动失败原因（“新控制端日志：…”）；提示由升级前的旧版本生成，从 0.67.3 及更早的版本升级时仍只说“就绪超时”或“进程在就绪前退出”，原因要看控制端机器上的 `logs/server.log`。
 
 **控制端升级不重启 Agent 和 JAR**，节点会自动重连；正在进行的管理请求或文件传输可能失败，需要检查结果。
 
@@ -1366,8 +1378,8 @@ go1.20.14 mod download
 0.63.0 起依赖源码已用 `go mod vendor` 固化在仓库的 `vendor/` 目录，构建时 Go 自动使用它，离线构建机只需 Go 1.20.14 工具链，不再依赖模块缓存或 gitee/GitHub 镜像是否可用。升级依赖后需重新执行 `go1.20.14 mod vendor` 并一并提交 `vendor/`。构建及打包：
 
 ```bash
-GO=go1.20.14 VERSION=0.67.3 ./build.sh
-GO=go1.20.14 VERSION=0.67.3 ./package.sh
+GO=go1.20.14 VERSION=0.67.4 ./build.sh
+GO=go1.20.14 VERSION=0.67.4 ./package.sh
 ```
 
 `package.sh` 自身会调用 `build.sh`，通常只运行打包命令即可。`GO` 可设为工具链绝对路径。产物为：

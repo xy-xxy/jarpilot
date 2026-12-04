@@ -212,7 +212,7 @@ func (relay *childRelay) login(w http.ResponseWriter, r *http.Request) {
 	relay.sessions[sha256.Sum256([]byte(value))] = access
 	relay.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: relay.cookie, Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: relay.api.cfg.TLSCertFile != "", MaxAge: int(sessionLifetime.Seconds())})
+		Secure: relay.api.cfg.tlsEnabled(), MaxAge: int(sessionLifetime.Seconds())})
 	form := url.Values{"ticket": {childTicket}}.Encode()
 	r.Body = io.NopCloser(strings.NewReader(form))
 	r.ContentLength = int64(len(form))
@@ -299,8 +299,8 @@ func (a *apiServer) childRelayFor(state *childState, target *url.URL, fullID, ki
 	if listener == nil {
 		return nil, fmt.Errorf("无法监听控制台端口 %d–%d: %w", start, start+63, err)
 	}
-	if a.cfg.TLSCertFile != "" {
-		cert, err := tls.LoadX509KeyPair(a.cfg.TLSCertFile, a.cfg.TLSKeyFile)
+	if a.cfg.tlsEnabled() {
+		cert, err := tls.LoadX509KeyPair(a.cfg.tlsFiles())
 		if err != nil {
 			_ = listener.Close()
 			return nil, fmt.Errorf("控制台 TLS 证书无效: %w", err)

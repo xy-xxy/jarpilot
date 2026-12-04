@@ -423,3 +423,54 @@ func TestUpgradeMarkersAndProcessIdentity(t *testing.T) {
 	}
 	assertHelperFile(t, f.plan.Backup, "old executable")
 }
+
+// Run as a system service the new Server's exit is not seen; the rollback
+// message names the reason it wrote to server.log instead of only a timeout,
+// and never a reason left there by an earlier start.
+func TestUpgradeHelperRollbackNamesLoggedStartFailure(t *testing.T) {
+	for _, tc := range []struct{ name, logged, want string }{
+		{"new failure", "2026/12/04 09:01:00 控制端启动失败: 无法启用 HTTPS：私钥 a.key 设了密码\n", "就绪超时；新控制端日志：无法启用 HTTPS：私钥 a.key 设了密码"},
+		{"nothing logged", "2026/12/04 09:01:00 jarpilot-server 启动\n", "就绪超时；已自动回滚"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHelperFixture(t)
+			f.plan.Mode = "service"
+			if err := saveUpgradePlan(f.path, f.plan); err != nil {
+				t.Fatal(err)
+			}
+			logPath := NewPaths(f.plan.DataDir).ServerLog()
+			if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(logPath, []byte("2026/12/04 09:00:00 控制端启动失败: 上一次的原因\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			start := f.ops.start
+			f.ops.start = func(p *UpgradePlan) (*upgradeChild, error) {
+				if p.State == "restarting" {
+					log, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+					if err != nil {
+						t.Fatal(err)
+					}
+					log.WriteString(tc.logged)
+					log.Close()
+				}
+				return start(p)
+			}
+			wait := f.ops.waitReady
+			f.ops.waitReady = func(path string, p *UpgradePlan, c *upgradeChild) (*upgradeReady, error) {
+				if p.State == "restarting" {
+					return nil, errors.New("等待控制端版本 0.21.0 就绪超时")
+				}
+				return wait(path, p, c)
+			}
+			if err := runUpgradeHelperWithOps(f.path, f.ops); err != nil {
+				t.Fatal(err)
+			}
+			p := helperState(t, f)
+			if p.State != "rolled_back" || !strings.Contains(p.Message, tc.want) || strings.Contains(p.Message, "上一次") {
+				t.Fatalf("state=%s message=%s", p.State, p.Message)
+			}
+		})
+	}
+}
