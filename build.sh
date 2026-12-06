@@ -12,7 +12,7 @@ if ! command -v "$GO" >/dev/null 2>&1; then
   fi
 fi
 
-VERSION=${VERSION:-0.67.4}
+VERSION=${VERSION:-0.68.1}
 LDFLAGS="-s -w -X jarpilot/internal/version.Version=$VERSION"
 mkdir -p dist
 

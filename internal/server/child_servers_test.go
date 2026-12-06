@@ -338,6 +338,7 @@ func TestChildNodeLoopsAreDropped(t *testing.T) {
 	other, _ := json.Marshal(childNodeInfo{ID: "eeeeeeee", Name: "C", Path: []string{"C"}, Chain: []string{strings.Repeat("c", 32)}, Group: "核心"})
 	state.nodes = []map[string]json.RawMessage{
 		{"id": json.RawMessage(`"local"`), "online": json.RawMessage("true")},
+		{"id": json.RawMessage(`"bad/id"`), "online": json.RawMessage("true")},
 		{"id": json.RawMessage(`"ffffffff~x"`), "child": mine},
 		{"id": json.RawMessage(`"eeeeeeee~y"`), "child": other, "online": json.RawMessage("true")},
 	}
@@ -358,6 +359,9 @@ func TestChildNodeLoopsAreDropped(t *testing.T) {
 	if strings.Join(ids, ",") != "a1b2c3d4~local,a1b2c3d4~eeeeeeee~y" {
 		t.Fatalf("ids = %v", ids)
 	}
+	if got := m.nodeIDs(); strings.Join(got, ",") != strings.Join(ids, ",") {
+		t.Fatalf("nodeIDs() = %v, want %v", got, ids)
+	}
 	if _, child, ok := m.split("a1b2c3d4~eeeeeeee~y"); !ok || child != "eeeeeeee~y" {
 		t.Fatalf("split nested id = %q %v", child, ok)
 	}
@@ -374,15 +378,17 @@ func TestChildNodeLoopsAreDropped(t *testing.T) {
 func TestChildAccessCoversNodeRoutes(t *testing.T) {
 	routeOnly := map[string]bool{
 		"metrics": true, "services/+/remote-web/**": false, "services/+/nacos": true, "services/+/nacos/database": true, "nacos/database": true,
-		"": true, "label": true, "sysinfo": true, "tomcat": true, "tomcat/install": true, "nacos": true, "binary-service": true, "agent": true, "jar-preflight": true,
+		"": true, "label": true, "sysinfo": true, "tomcat": true, "tomcat/install": true, "nacos": true, "agent": true, "jar-preflight": true,
 		"agentlog": true, "export": true, "agentlog/clear": true, "services/*/logs/clear": true, "services": true, "services/*": true,
 		"services/*/remove-plan": true,
 	}
 	mirrored := map[string]bool{
-		"web-proxy": true, "web-proxy/close": true, "disks": true, "disks/dirs": true, "disks/mount": true, "terminal": true, "terminal/start": true,
+		"web-proxy": true, "web-proxy/close": true, "disks": true, "disks/dirs": true, "disks/mount": true,
+		"system-packages": true, "system-packages/preflight": true, "system-packages/install": true, "system-packages/output": true, "system-packages/cancel": true,
+		"terminal": true, "terminal/start": true,
 		"terminal/output/+": true, "terminal/stop/+": true, "machine-files": true, "machine-files/download": true, "machine-files/download-folder": true,
 		"machine-files/upload": true, "system-time": true, "machine-env": true, "services/+/remote-web/**": true, "services/+/console": true,
-		"group": true, "reboot": true, "reboot/cancel": true, "nginx/**": true, "existing-service/**": true, "db/**": true, "containers": true, "jdks/**": true,
+		"group": true, "reboot": true, "reboot/cancel": true, "nginx/**": true, "existing-service/**": true, "db/**": true, "containers": true, "binary-service": true, "jdks/**": true,
 	}
 	for _, route := range nodeRouteTable {
 		pattern := route.pattern
@@ -505,5 +511,110 @@ func TestChildRelayPassesOnlyChildCookies(t *testing.T) {
 	_ = relay.rememberCookies(resp)
 	if !relay.cookies["NEW"] || relay.cookies["jarpilot_relay_abc"] {
 		t.Fatalf("remembered cookies = %v", relay.cookies)
+	}
+}
+
+func TestChildNodeAccessHTTPPutAndOfflinePreservation(t *testing.T) {
+	child := newChildFixture(t)
+	parent, handler, parentPaths := newTestController(t, "parent-admin-password")
+	parent.hub.mu.Lock()
+	parent.hub.nodes["a"] = &nodeEntry{info: proto.NodeInfo{ID: "a", Name: "local-visible"}}
+	parent.hub.nodes["b"] = &nodeEntry{info: proto.NodeInfo{ID: "b", Name: "local-hidden"}}
+	parent.hub.mu.Unlock()
+	stop := make(chan struct{})
+	parent.children.start(stop)
+	t.Cleanup(func() {
+		select {
+		case <-stop:
+		default:
+			close(stop)
+		}
+	})
+
+	add, _ := json.Marshal(map[string]string{"name": "华东下级", "url": child.srv.URL, "username": "admin", "password": "child-admin-password"})
+	w := basicRequest(t, handler, http.MethodPost, "/api/children", "admin", "parent-admin-password", add)
+	if w.Code != http.StatusOK {
+		t.Fatalf("add child: %d %s", w.Code, w.Body.String())
+	}
+	var view childServerView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	waitChildNodes(t, handler, "admin", "parent-admin-password", 4)
+
+	if err := parent.accounts.create("yuliang", "operator", "yuliang-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	childN1 := view.ID + childNodeSeparator + "n1"
+	childN2 := view.ID + childNodeSeparator + "n2"
+
+	// 1. Granting child machines alone and local+child mixed machines via HTTP PUT succeeds.
+	if got := basicRequest(t, handler, http.MethodPut, "/api/users/yuliang/nodes", "admin", "parent-admin-password",
+		[]byte(`{"all_nodes":false,"node_ids":["`+childN1+`"]}`)); got.Code != http.StatusOK {
+		t.Fatalf("grant child node via PUT: %d %s", got.Code, got.Body.String())
+	}
+	if got := basicRequest(t, handler, http.MethodPut, "/api/users/yuliang/nodes", "admin", "parent-admin-password",
+		[]byte(`{"all_nodes":false,"node_ids":["a","`+childN1+`"]}`)); got.Code != http.StatusOK {
+		t.Fatalf("grant mixed local+child nodes via PUT: %d %s", got.Code, got.Body.String())
+	}
+
+	visible := waitChildNodes(t, handler, "yuliang", "yuliang-password-123", 2)
+	seen := map[string]bool{}
+	for _, n := range visible {
+		id, _ := n["id"].(string)
+		seen[id] = true
+	}
+	if !seen["a"] || !seen[childN1] || seen["b"] || seen[childN2] {
+		t.Fatalf("yuliang visible nodes = %v", seen)
+	}
+	if got := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+childN1+"/services", "yuliang", "yuliang-password-123", nil); got.Code != http.StatusOK {
+		t.Fatalf("granted child node services: %d %s", got.Code, got.Body.String())
+	}
+	if got := basicRequest(t, handler, http.MethodGet, "/api/nodes/"+childN2+"/services", "yuliang", "yuliang-password-123", nil); got.Code != http.StatusNotFound {
+		t.Fatalf("ungranted child node reachable: %d %s", got.Code, got.Body.String())
+	}
+	if got := basicRequest(t, handler, http.MethodGet, "/api/nodes/b/services", "yuliang", "yuliang-password-123", nil); got.Code != http.StatusNotFound {
+		t.Fatalf("ungranted local node reachable: %d %s", got.Code, got.Body.String())
+	}
+
+	// 2. Nonexistent child or unknown child controller IDs are still rejected with 400.
+	for _, badID := range []string{view.ID + childNodeSeparator + "nonexistent", "badchild" + childNodeSeparator + "n1"} {
+		if got := basicRequest(t, handler, http.MethodPut, "/api/users/yuliang/nodes", "admin", "parent-admin-password",
+			[]byte(`{"all_nodes":false,"node_ids":["`+badID+`"]}`)); got.Code != http.StatusBadRequest {
+			t.Fatalf("unknown node %q accepted: %d %s", badID, got.Code, got.Body.String())
+		}
+	}
+
+	// 3. Simulate parent restart before the child controller has polled/connected (state.nodes is empty).
+	close(stop)
+	reloadedAccounts, err := openAccounts(parentPaths.UsersFile(), &Config{UIPassword: "parent-admin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadedHub := NewHub("token", parentPaths.NodesFile())
+	reloadedHub.mu.Lock()
+	reloadedHub.nodes["a"] = &nodeEntry{info: proto.NodeInfo{ID: "a", Name: "local-visible"}}
+	reloadedHub.nodes["b"] = &nodeEntry{info: proto.NodeInfo{ID: "b", Name: "local-added"}}
+	reloadedHub.mu.Unlock()
+	restartedHandler := newHandler(reloadedHub, &Config{UIPassword: "parent-admin-password", ListenAddr: "127.0.0.1:0"}, parentPaths, nil, reloadedAccounts)
+
+	// Keeping already-granted childN1 while adding local "b" must succeed even with state.nodes empty.
+	if got := basicRequest(t, restartedHandler, http.MethodPut, "/api/users/yuliang/nodes", "admin", "parent-admin-password",
+		[]byte(`{"all_nodes":false,"node_ids":["a","b","`+childN1+`"]}`)); got.Code != http.StatusOK {
+		t.Fatalf("preserving offline child grant failed: %d %s", got.Code, got.Body.String())
+	}
+	// Ungranted childN2 is unknown while state.nodes is empty, so granting it now must fail with 400.
+	if got := basicRequest(t, restartedHandler, http.MethodPut, "/api/users/yuliang/nodes", "admin", "parent-admin-password",
+		[]byte(`{"all_nodes":false,"node_ids":["a","`+childN2+`"]}`)); got.Code != http.StatusBadRequest {
+		t.Fatalf("ungranted offline child node accepted: %d %s", got.Code, got.Body.String())
+	}
+	// Once childN1 is explicitly removed by admin, re-adding it while offline must be rejected.
+	if got := basicRequest(t, restartedHandler, http.MethodPut, "/api/users/yuliang/nodes", "admin", "parent-admin-password",
+		[]byte(`{"all_nodes":false,"node_ids":["a","b"]}`)); got.Code != http.StatusOK {
+		t.Fatalf("removing offline child grant failed: %d %s", got.Code, got.Body.String())
+	}
+	if got := basicRequest(t, restartedHandler, http.MethodPut, "/api/users/yuliang/nodes", "admin", "parent-admin-password",
+		[]byte(`{"all_nodes":false,"node_ids":["a","`+childN1+`"]}`)); got.Code != http.StatusBadRequest {
+		t.Fatalf("removed offline child grant re-accepted while still unsynced: %d %s", got.Code, got.Body.String())
 	}
 }

@@ -83,29 +83,45 @@ function mcpViaTag(via) {
   return via ? ` <span class="tag mcp" title="经 MCP 令牌由 AI 助手执行">${esc(via)}</span>` : '';
 }
 
+function decodeAuditPart(s) {
+  try { return decodeURIComponent(s); } catch (e) { return s; }
+}
+
 function auditLabel(e) {
   const p = e.path, m = e.method;
   if (m === 'MCP') {
     // 只读或被拒绝的 MCP 工具调用，每次调用一条；机器已在前缀里，括号里只写其余路径。
     const node = p.match(/^\/api\/nodes\/([^/]+)\/?(.*)$/);
-    if (node) return `[${nodeNameOf(decodeURIComponent(node[1]))}] ${e.tool || 'MCP 调用'}${node[2] ? `（${node[2]}）` : ''}`;
+    if (node) return `[${nodeNameOf(decodeAuditPart(node[1]))}] ${e.tool || 'MCP 调用'}${node[2] ? `（${node[2]}）` : ''}`;
     return `${e.tool || 'MCP 调用'}（${p}）`;
   }
   if (p === '/api/mcp' && m === 'PUT') return '修改 MCP 接入设置';
   if (p === '/api/server/transfer-limit' && m === 'PUT') return '修改传输限速';
   if (p === '/api/mcp/tokens' && m === 'POST') return '生成 MCP 令牌';
   if (p.startsWith('/api/mcp/tokens/') && m === 'DELETE') return '撤销 MCP 令牌';
+  if (p === '/api/users' && m === 'POST') return '创建账号';
+  if (p === '/api/users/password' && m === 'POST') return '修改本人密码';
+  const nodeAccess = p.match(/^\/api\/users\/([^/]+)\/nodes$/);
+  if (nodeAccess && m === 'PUT') return `修改账号机器权限 ${decodeAuditPart(nodeAccess[1])}`;
   const roleChange = p.match(/^\/api\/users\/([^/]+)\/role$/);
-  if (roleChange) return `修改账号角色 ${decodeURIComponent(roleChange[1])}`;
+  if (roleChange && m === 'POST') return `修改账号角色 ${decodeAuditPart(roleChange[1])}`;
   const passwordReset = p.match(/^\/api\/users\/([^/]+)\/reset$/);
-  if (passwordReset) return `重置账号密码 ${decodeURIComponent(passwordReset[1])}`;
+  if (passwordReset && m === 'POST') return `重置账号密码 ${decodeAuditPart(passwordReset[1])}`;
+  const userDelete = p.match(/^\/api\/users\/([^/]+)$/);
+  if (userDelete && m === 'DELETE' && p !== '/api/users/password') return `删除账号 ${decodeAuditPart(userDelete[1])}`;
+  if (p === '/api/roles' && m === 'POST') return '创建角色';
+  const roleEdit = p.match(/^\/api\/roles\/([^/]+)$/);
+  if (roleEdit && m === 'PUT') return `修改角色权限 ${decodeAuditPart(roleEdit[1])}`;
+  if (roleEdit && m === 'DELETE') return `删除角色 ${decodeAuditPart(roleEdit[1])}`;
   const childAction = { '/api/children': '添加或修改下级控制端', '/api/children/remove': '移除下级控制端', '/api/children/reconnect': '重新连接下级控制端',
     '/api/children/retrust': '重新信任下级控制端', '/api/children/upgrade': '升级下级控制端' }[p];
   if (childAction && m === 'POST') return childAction;
   if (m === 'END') {
+    const sysPkgNode = p.match(/^\/api\/nodes\/([^/]+)\/system-packages/);
+    if (sysPkgNode) return `[${nodeNameOf(decodeAuditPart(sysPkgNode[1]))}] 系统包安装结束`;
     // How a terminal command ended, recorded when it ends.
     const node = p.match(/^\/api\/nodes\/([^/]+)\/terminal/);
-    return `${node ? `[${nodeNameOf(decodeURIComponent(node[1]))}] ` : ''}终端命令结束`;
+    return `${node ? `[${nodeNameOf(decodeAuditPart(node[1]))}] ` : ''}终端命令结束`;
   }
   const R = [
     [/^\/api\/nodes\/([^/]+)\/terminal(\/start)?$/, () => '执行终端命令'],
@@ -148,6 +164,9 @@ function auditLabel(e) {
     [/^\/api\/nodes\/([^/]+)\/machine-files\/download(-folder)?$/, () => '下载机器文件'],
     [/^\/api\/nodes\/([^/]+)\/disks\/mount$/, () => '挂载磁盘'],
     [/^\/api\/nodes\/([^/]+)\/disks\/dirs$/, () => '浏览挂载目录'],
+    [/^\/api\/nodes\/([^/]+)\/system-packages\/preflight$/, () => '预检系统安装包'],
+    [/^\/api\/nodes\/([^/]+)\/system-packages\/install$/, () => '安装系统包'],
+    [/^\/api\/nodes\/([^/]+)\/system-packages\/cancel$/, () => '取消待安装系统包'],
     [/^\/api\/nodes\/([^/]+)\/machine-env$/, () => '修改机器环境变量'],
     [/^\/api\/nodes\/([^/]+)\/system-time$/, () => '同步时间与时区'],
     [/^\/api\/nodes\/([^/]+)\/reboot$/, () => '重启机器'],
@@ -176,7 +195,7 @@ function auditLabel(e) {
   ];
   for (const [re, fn] of R) {
     const x = p.match(re);
-    if (x) return `[${nodeNameOf(decodeURIComponent(x[1]))}] ${fn(x)}`;
+    if (x) return `[${nodeNameOf(decodeAuditPart(x[1]))}] ${fn(x)}`;
   }
   return m + ' ' + p;
 }
@@ -193,6 +212,7 @@ function auditMerge(entries) {
   entries.forEach((end, i) => {
     if (end.method !== 'END') return;
     const node = (end.path.match(/^\/api\/nodes\/([^/]+)\/terminal(\/|$)/) || [])[1];
+    if (!node) return;
     const starts = [`/api/nodes/${node}/terminal/start`, `/api/nodes/${node}/terminal`];
     const start = entries.find((e, k) => k > i && e.method !== 'END' && !endOf.has(e) && (end.command_id
       ? e.command_id === end.command_id
@@ -232,21 +252,29 @@ function auditCommandLine(e) {
 
 // The result as text, for the recent operations list.
 function auditResultText(e) {
-  if (e.result) return e.result + (e.duration_ms ? ` · ${(e.duration_ms / 1000).toFixed(1)} 秒` : '');
   const ended = auditEnded(e);
+  if (ended && e.result) return auditExitText(ended.exit) + ' · ' + e.result + (ended.duration ? ` · ${(ended.duration / 1000).toFixed(1)} 秒` : '');
+  if (e.result) return e.result + (e.duration_ms ? ` · ${(e.duration_ms / 1000).toFixed(1)} 秒` : '');
   if (ended) return auditExitText(ended.exit) + (ended.duration ? ` · ${(ended.duration / 1000).toFixed(1)} 秒` : '');
   if (e.command_id && e.status < 400) return '已开始';
   return (e.status < 400 ? '完成' : `失败（HTTP ${e.status}）`) + (e.duration_ms ? ` · ${(e.duration_ms / 1000).toFixed(1)} 秒` : '');
 }
 
 function auditResultHtml(e) {
+  const ended = auditEnded(e);
+  if (ended && e.result) {
+    const summary = e.result.length > 120 ? e.result.slice(0, 120) + '…' : e.result;
+    return `<span class="tag ${auditExitClass(ended.exit)}">${esc(auditExitText(ended.exit))}</span>${ended.duration ? ` <span class="d-note">${(ended.duration / 1000).toFixed(1)} 秒</span>` : ''}<div class="d-note" title="${esc(e.result)}">${esc(summary)}</div>`;
+  }
   if (e.result) {
     // How a database query went, on its own row.
-    if (e.status < 400) return `<span class="tag ok">${esc(e.result)}</span>`;
+    if (e.status < 400) {
+      const summary = e.result.length > 120 ? e.result.slice(0, 120) + '…' : e.result;
+      return `<span class="tag ok" title="${esc(e.result)}">${esc(summary)}</span>`;
+    }
     const reason = e.result.length > 120 ? e.result.slice(0, 120) + '…' : e.result;
     return `<span class="tag FAIL" title="${esc(e.result)}">HTTP ${e.status}</span><div class="d-note">${esc(reason)}</div>`;
   }
-  const ended = auditEnded(e);
   if (ended) return `<span class="tag ${auditExitClass(ended.exit)}">${esc(auditExitText(ended.exit))}</span>${ended.duration ? ` <span class="d-note">${(ended.duration / 1000).toFixed(1)} 秒</span>` : ''}`;
   if (e.command_id && e.status < 400) return `<span class="tag" title="${esc(auditStartedTitle)}">已开始</span>`;
   return e.status < 400 ? `<span class="tag ok">${e.status}</span>` : `<span class="tag FAIL">${e.status}</span>`;

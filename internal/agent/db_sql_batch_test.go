@@ -9,6 +9,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+
+	"jarpilot/internal/proto"
 )
 
 func TestPrepareSQLBatch(t *testing.T) {
@@ -130,5 +135,82 @@ func TestRunSQLBatchRollsBackOnFailure(t *testing.T) {
 	}
 	if state.value != 1 || len(result["results"].([]map[string]any)) != 2 {
 		t.Fatalf("successful batch: value %d, result %#v", state.value, result)
+	}
+}
+
+func TestPrepareAndRunLargeSQLBatchLimits(t *testing.T) {
+	padding := " /* " + strings.Repeat("p", 820) + " */"
+	var b strings.Builder
+	for i := 0; i < 149; i++ {
+		b.WriteString("UPDATE items SET value=value+1")
+		b.WriteString(padding)
+		b.WriteString(";\n")
+	}
+	b.WriteString("SELECT value FROM items" + padding + ";")
+	script := b.String()
+	if len(script) <= 120<<10 {
+		t.Fatalf("expected script > 120 KiB, got %d", len(script))
+	}
+	statements, err := prepareSQLBatch("mysql", script)
+	if err != nil || len(statements) != 150 {
+		t.Fatalf("prepare 150-statement 120KiB batch: len=%d err=%v", len(statements), err)
+	}
+
+	state := &batchTestState{}
+	db := sql.OpenDB(batchTestConnector{state})
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	result, err := runSQLBatch(context.Background(), db, "mysql", statements)
+	if err != nil {
+		t.Fatalf("run 150-statement batch: %v", err)
+	}
+	if state.value != 149 || len(result["results"].([]map[string]any)) != 150 {
+		t.Fatalf("batch state=%d results=%d", state.value, len(result["results"].([]map[string]any)))
+	}
+
+	tooMany := strings.Repeat("SELECT 1; ", 201)
+	if _, err := prepareSQLBatch("mysql", tooMany); err == nil || !strings.Contains(err.Error(), "2–200") {
+		t.Fatalf("201 statements error = %v, want 2–200 limit", err)
+	}
+
+	oversized := "SELECT '" + strings.Repeat("x", sqlBatchMaxBytes) + "'; SELECT 1;"
+	if _, err := prepareSQLBatch("mysql", oversized); err == nil || !strings.Contains(err.Error(), "1 MiB") {
+		t.Fatalf("oversized (>1 MiB) batch error = %v, want 1 MiB limit", err)
+	}
+}
+
+func TestSQLDriverAndQueryTimeouts(t *testing.T) {
+	conn := proto.DBConn{Type: "mysql", Host: "127.0.0.1", Port: 3306, User: "root", Password: "secret", DBName: "app"}
+
+	defaultCfg, err := mysql.ParseDSN(mysqlDSN(conn, sqlDefaultIOTimeout))
+	if err != nil {
+		t.Fatalf("parse default mysql DSN: %v", err)
+	}
+	if defaultCfg.ReadTimeout != 15*time.Second || defaultCfg.WriteTimeout != 15*time.Second {
+		t.Fatalf("default mysql Read/WriteTimeout = %v/%v, want 15s/15s", defaultCfg.ReadTimeout, defaultCfg.WriteTimeout)
+	}
+
+	singleCfg, err := mysql.ParseDSN(mysqlDSN(conn, sqlSingleIOTimeout))
+	if err != nil {
+		t.Fatalf("parse single-query mysql DSN: %v", err)
+	}
+	if sqlSingleTimeout < 55*time.Second || singleCfg.ReadTimeout < 55*time.Second || singleCfg.WriteTimeout < 55*time.Second || singleCfg.ReadTimeout <= sqlSingleTimeout {
+		t.Fatalf("single SQL timeouts: ctx=%v read=%v write=%v", sqlSingleTimeout, singleCfg.ReadTimeout, singleCfg.WriteTimeout)
+	}
+
+	batchCfg, err := mysql.ParseDSN(mysqlDSN(conn, sqlBatchIOTimeout))
+	if err != nil {
+		t.Fatalf("parse batch mysql DSN: %v", err)
+	}
+	if sqlBatchTimeout < 180*time.Second || batchCfg.ReadTimeout < 180*time.Second || batchCfg.WriteTimeout < 180*time.Second || batchCfg.ReadTimeout <= sqlBatchTimeout {
+		t.Fatalf("batch SQL timeouts: ctx=%v read=%v write=%v", sqlBatchTimeout, batchCfg.ReadTimeout, batchCfg.WriteTimeout)
+	}
+
+	dmConn := proto.DBConn{Type: "dm", Host: "127.0.0.1", Port: 5236, User: "SYSDBA", Password: "p?socketTimeout=15", DBName: "APP"}
+	if got := dmDSNWithTimeout(dmConn, sqlDefaultIOTimeout); !strings.Contains(got, "socketTimeout=15") {
+		t.Fatalf("default dmDSNWithTimeout = %q", got)
+	}
+	if got := dmDSNWithTimeout(dmConn, sqlBatchIOTimeout); !strings.Contains(got, "socketTimeout=190") || (!strings.Contains(got, "p?socketTimeout=15@") && !strings.Contains(got, "p%3FsocketTimeout%3D15@")) {
+		t.Fatalf("batch dmDSNWithTimeout corrupted password or missed socketTimeout=190: %q", got)
 	}
 }

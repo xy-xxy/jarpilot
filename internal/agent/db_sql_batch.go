@@ -11,7 +11,12 @@ import (
 	"jarpilot/internal/proto"
 )
 
-const sqlBatchMaxStatements = 20
+const (
+	sqlBatchMaxStatements = 200
+	sqlBatchMaxBytes      = 1 << 20
+	sqlBatchTimeout       = 180 * time.Second
+	sqlBatchIOTimeout     = 190 * time.Second
+)
 
 // splitSQLStatements separates ordinary SQL statements without treating
 // semicolons inside strings, quoted identifiers, or comments as delimiters.
@@ -184,19 +189,19 @@ func sqlBatchQuery(c proto.DBConn, script string) (result map[string]any, err er
 	if err != nil {
 		return nil, err
 	}
-	db, err := sqlOpen(c)
+	db, err := sqlOpenWithTimeout(c, sqlBatchIOTimeout)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sqlBatchTimeout)
 	defer cancel()
 	return runSQLBatch(ctx, db, c.Type, statements)
 }
 
 func prepareSQLBatch(dialect, script string) ([]string, error) {
-	if len(script) > 65536 {
-		return nil, fmt.Errorf("SQL 脚本不能超过 65536 字节")
+	if len(script) > sqlBatchMaxBytes {
+		return nil, fmt.Errorf("SQL 脚本不能超过 1 MiB")
 	}
 	if strings.Contains(script, "/*!") {
 		return nil, fmt.Errorf("批量事务不接受 MySQL 可执行注释，请单独执行")

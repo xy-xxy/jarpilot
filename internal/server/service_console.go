@@ -59,6 +59,11 @@ func (c *portalTrackedConn) Close() error {
 type portalTrackedListener struct {
 	net.Listener
 	onClose func(net.Conn)
+	// tlsConfig, when set, serves HTTPS. TLS goes around the tracked
+	// connection, so the HTTP server still gets a *tls.Conn and fills in
+	// r.TLS: wrapped the other way, pages behind it looked like plain HTTP,
+	// and their form posts and WebSockets were refused as cross-site.
+	tlsConfig *tls.Config
 }
 
 func (l *portalTrackedListener) Accept() (net.Conn, error) {
@@ -67,8 +72,13 @@ func (l *portalTrackedListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	tracked := &portalTrackedConn{Conn: conn}
-	tracked.onClose = func() { l.onClose(tracked) }
-	return tracked, nil
+	var served net.Conn = tracked
+	if l.tlsConfig != nil {
+		served = tls.Server(tracked, l.tlsConfig)
+	}
+	// Report the connection the HTTP server counted in its ConnState.
+	tracked.onClose = func() { l.onClose(served) }
+	return served, nil
 }
 
 type machineWebPortalView struct {
@@ -700,11 +710,11 @@ func (p *consolePortals) open(nodeID, service string) (int, error) {
 	go func() {
 		var serveErr error
 		if strings.HasPrefix(service, "@web:") {
-			var webListener net.Listener = listener
+			tracked := &portalTrackedListener{Listener: listener, onClose: func(conn net.Conn) { p.webConnState(key, conn, http.StateClosed) }}
 			if p.api.cfg.tlsEnabled() {
-				webListener = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+				tracked.tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 			}
-			serveErr = srv.Serve(&portalTrackedListener{Listener: webListener, onClose: func(conn net.Conn) { p.webConnState(key, conn, http.StateClosed) }})
+			serveErr = srv.Serve(tracked)
 		} else if p.api.cfg.tlsEnabled() {
 			certFile, keyFile := p.api.cfg.tlsFiles()
 			serveErr = srv.ServeTLS(listener, certFile, keyFile)
@@ -747,6 +757,7 @@ func (p *consolePortals) proxy(nodeID, service string) (http.Handler, *http.Tran
 		log.Printf("中间件控制台 %s/%s 转发失败: %v", nodeID, service, err)
 		http.Error(w, "中间件控制台暂不可用", http.StatusBadGateway)
 	}
+	proxy.ModifyResponse = keepRedirectInProxy
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -780,6 +791,70 @@ func (p *consolePortals) proxy(nodeID, service string) (http.Handler, *http.Tran
 		r.Header.Del("X-Forwarded-Host")
 		r.Header.Del("X-Forwarded-Proto")
 		r.Header.Del("Forwarded")
-		proxy.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, withBrowserOrigin(r, p.api.cfg.tlsEnabled()))
 	}), transport
+}
+
+// browserOriginKey carries, on a request a page port received, the scheme
+// and address the browser opened.
+type browserOriginKey struct{}
+
+// withBrowserOrigin records the address the browser opened. secure says the
+// page port serves HTTPS: it does exactly when the Server has a certificate,
+// and r.TLS cannot tell, since a machine web page port wraps its connections
+// to count them.
+func withBrowserOrigin(r *http.Request, secure bool) *http.Request {
+	scheme := "http"
+	if secure || r.TLS != nil {
+		scheme = "https"
+	}
+	return r.WithContext(context.WithValue(r.Context(), browserOriginKey{}, &url.URL{Scheme: scheme, Host: r.Host}))
+}
+
+// keepRedirectInProxy keeps a page's absolute redirects on the address the
+// browser opened, as a reverse proxy does: a redirect to that address, or to
+// the address the request was forwarded to, gets the browser's scheme and
+// address. A middleware or machine web page is reached over plain HTTP under
+// its own name and builds absolute addresses from them. Followed as given,
+// the browser would leave the page port for an address it often cannot
+// reach; and with HTTPS on, the page port speaks only HTTPS and browsers stop
+// a form submission whose redirects go from HTTPS to HTTP, which left the
+// ticket page at "正在打开控制台…".
+func keepRedirectInProxy(resp *http.Response) error {
+	origin, _ := resp.Request.Context().Value(browserOriginKey{}).(*url.URL)
+	location := resp.Header.Get("Location")
+	if origin == nil || location == "" {
+		return nil
+	}
+	u, err := url.Parse(location)
+	if err != nil || u.Host == "" || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) {
+		return nil
+	}
+	target := authority(u.Scheme, u.Host)
+	sameForwarded := target == authority("http", resp.Request.Host)
+	if !sameForwarded && resp.Request.URL != nil && resp.Request.URL.Scheme != "" {
+		sameForwarded = target == authority(resp.Request.URL.Scheme, resp.Request.Host)
+	}
+	if target != authority(origin.Scheme, origin.Host) && !sameForwarded {
+		return nil
+	}
+	if strings.EqualFold(u.Scheme, origin.Scheme) && strings.EqualFold(u.Host, origin.Host) {
+		return nil
+	}
+	u.Scheme, u.Host = origin.Scheme, origin.Host
+	resp.Header.Set("Location", u.String())
+	return nil
+}
+
+// authority is host:port in lower case, with the scheme's default port when
+// none is given.
+func authority(scheme, hostport string) string {
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = strings.Trim(hostport, "[]"), "80"
+		if strings.EqualFold(scheme, "https") {
+			port = "443"
+		}
+	}
+	return strings.ToLower(net.JoinHostPort(host, port))
 }

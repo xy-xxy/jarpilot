@@ -2,7 +2,7 @@
 
 **离线局域网中的 Java 服务部署与运维平台**
 
-📌 当前版本 **0.67.4** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
+📌 当前版本 **0.68.1** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
 
 在一台机器部署控制端，每台目标机器运行一个 Agent。通过浏览器即可管理 JAR、查看日志、分发文件、接管已有 Java 进程和升级程序，无需逐台登录操作。
 
@@ -282,7 +282,7 @@ D:\JarPilot\jarpilot-server\certs\server.key     私钥，PEM 文本，不能设
 
 - 浏览器用 `http://` 打开控制台或登录页，会转到同一地址的 `https://`。
 - 按 `ws://` 接入的 Agent、按 `http://` 添加的下级控制端、调用接口和 MCP 的脚本照常连接，不用逐台改配置；这些连接仍是明文。要加密 Agent 连接，把它的 `server_url` 改成 `wss://`，自签证书再配 `tls_ca_file`。
-- 中间件、Crest 等页面端口只用 HTTPS。
+- 中间件、Crest 等页面端口和网页代理端口只用 HTTPS。这些页面里的网站返回完整的 `http://` 跳转时，控制端会改成当前打开的 `https://` 地址（0.68.1 起；0.67.4 下会停在“正在打开控制台…”）。
 
 HTTP/WS 环境使用 `ws://...`，不放证书。Agent 的 `server_url` 也接受 `host:port`、`http://`、`https://`，会补齐 WS/WSS 地址及 `/ws/agent` 路径。
 
@@ -468,8 +468,8 @@ location / {
 **工作方式**
 
 - 传输方式是 Streamable HTTP，只回 JSON，不建立会话。兼容 MCP 2026-07-28 版本，也兼容 2024-11-05 到 2025-11-25 之间使用 `initialize` 握手的客户端。已用官方 TypeScript SDK 1.32.2 和 1.15.1 实际连接验证。
-- 常用操作有专门的工具：列出机器、列出服务、启动/停止/重启服务、查看日志、执行命令（以及继续读取或中断还在运行的命令）。其余功能用“调用控制端接口”工具调用控制端 HTTP 接口，AI 会先用“查询接口说明”查接口和参数。上传文件用“上传文件”工具，单个最多 16 MiB。
-- 更大的文件（例如几百 MB 的 JAR）：令牌也可以作为 `Authorization: Bearer` 调用控制端 API，用 curl 直接上传，页面上给出了示例。
+- 常用操作有专门的工具：列出机器、列出服务、启动/停止/重启服务、查看日志、执行命令（以及继续读取或中断还在运行的命令）。其余功能用“调用控制端接口”工具调用控制端 HTTP 接口，AI 会先用“查询接口说明”查接口和参数。上传小文件（≤16 MiB）用“上传文件”（`jarpilot_upload`）工具。
+- 更大的文件（例如几十 MB 到几百 MB 的 JAR、JDK/中间件安装包、Linux 离线系统包，最大 2 GiB）：工具列表提供专门的“大文件直接上传提示”（`jarpilot_large_upload`），AI 调用后直接拿到针对目标接口的可执行 `curl` 流式上传命令（含 30 分钟内仅对该上传路径有效的临时凭证 `jpupl_…`，无需在对话中回显长期 MCP 令牌；若误调 `jarpilot_upload` 超限或未传内容也会自动返回该命令）。手工脚本用原 `jpmcp_…` 令牌作为 `Authorization: Bearer` 同样有效。
 - 每个工具的参数和返回、可调用和被禁止的接口、用 curl 直接调用 MCP 的方法、报错和限制，见 [MCP 调用说明](internal/server/mcp_guide.md)。同一份说明在卡片标题行点“调用说明”就能在页面上查看（不需要先开启 MCP 或生成令牌），示例命令里的地址会换成当前控制端的地址。
 
 **权限与安全**
@@ -928,6 +928,16 @@ Crest 运行后，服务列表的“反向代理”行和管理抽屉提供“�
 
 LVM、软 RAID、加密卷、交换分区、根盘、只读盘和带分区表的盘只显示，不提供修改。需要 Agent 0.64.0 且以 root 运行，机器上有 `lsblk`、`wipefs`、`blkid`、`mount`、`findmnt`（util-linux 自带）；仅超级管理员和管理员且有“执行终端命令”权限的账号可用。
 
+### 安装系统包（Linux）
+
+点机器页“机器操作 → 安装系统包”（仅 Linux 机器显示），可在没有内网软件源、也未安装 Docker / Podman 的离线 Linux 机器上批量安装 Chrome / Chromium、LibreOffice、wkhtmltopdf、字体库等系统包及其全量依赖：
+
+1. **在同发行版、同小版本、同架构的最小化联网环境（如官方基础容器）抓取全量依赖包**：RPM 系执行 `dnf download --resolve --alldeps --destdir ./pkgs <包名>` 或 `repotrack -p ./pkgs <包名>`；DEB 系在最小化环境执行 `apt-get update && apt-get install --download-only -y <包名>` 后提取 `/var/cache/apt/archives/*.deb`（勿在已装桌面或大量工具库的完整系统抓取，以免漏掉目标机缺失的底层依赖）。将全部 `.rpm` 或 `.deb` 打包为单个 `.tar.gz`、`.tgz` 或 `.zip`（最大 2 GiB，不可混装 RPM 与 DEB）。
+2. **离线预检与风险确认**：上传后 Agent 校验包头与架构，自动跳过宿主机已安装相同或更高版本的软件包，在完全离线模式下模拟预检依赖关系，列出将新装和将升级的软件包；若涉及 `glibc`/`libc6`、`openssl`、`systemd` 等核心系统基础库升级会显示红色高风险告警。系统包安装**不可自动回滚**，包内脚本以 root 权限执行，需勾选确认后才开始批量安装；关闭抽屉不会中断后台执行，重新打开可继续查看实时输出。
+3. **安装后验活与环境变量**：安装完成后列出实际变更的软件包及包内可执行文件路径（支持一键复制），可在“终端”试跑验活，按需到“机器环境变量”配置程序路径；环境变量仅在服务启动时注入，修改后须重启对应 JAR 服务生效。
+
+需要控制端和目标 Linux Agent 为 0.68.1 或更新版本且 Agent 以 root 运行，机器上有 `rpm`（及可选 `dnf`/`yum`）或 `dpkg` + `dpkg-query`（及可选 `apt-get`）；仅具备“执行终端命令”权限的账号可用（内置为超级管理员和管理员，自定义角色勾选后可用）。
+
 ### 🗄️ Redis / MySQL / PostgreSQL / Oracle / SQL Server / 达梦
 
 在节点页添加连接，点击“查询”进入数据库抽屉，可切换可视化数据管理和命令控制台。数据库连接由该节点 Agent 发起，所以 `127.0.0.1` 指 Agent 本机，可访问只允许本机连接的数据库。新增连接不能覆盖已有同名连接；编辑时默认保留密码，勾选“修改密码”后留空才表示清空。拥有数据库菜单查看权限的账号可查看列表中的实时连通状态并点击“测试”重新探测，不因此获得编辑或 SQL 权限。Redis 支持 ACL 用户名和密码。
@@ -967,7 +977,7 @@ LVM、软 RAID、加密卷、交换分区、根盘、只读盘和带分区表的
 
 具有数据库菜单和“数据库端口代理”操作权限、且获准查看目标机器的账号，可在“数据库连接 → 端口代理”中选择一条已保存连接，填写允许访问的客户端 IP 或 CIDR（如 `192.168.2.30`、`192.168.2.0/24`），点击“开启代理”。控制端在所有网卡上分配随机 TCP 端口，页面显示 `控制端地址:本次端口`，数据库客户端使用该地址和数据库账号连接；Agent 连接到所选配置中的目标主机和端口。可同时开启最多 16 条不同连接，每条最多 64 个客户端，全部代理合计最多 192 个客户端；同一条连接关闭后可重新开启并获得新端口。10 分钟没有传输数据或运行满 2 小时会自动关闭，页面显示两种剩余时间；手动关闭与控制端重启也会立即释放端口，不自动恢复。使用前请放行本次随机端口的控制端防火墙规则。此功能需要新版 Server 与 Agent 且两者控制通道已加密；客户端到控制端的原生 TCP 协议仍由数据库自身负责认证和加密配置。跨盘或多地址重定向的数据库协议需在实际客户端验证。
 
-SQL 控制台可用分号分隔 2–20 条 SQL 语句，按该数据库自己的引号和注释规则拆分（如 MySQL 的 `#` 注释与反斜杠转义、PostgreSQL 的 `$$`、SQL Server 的 `[名称]`）。新版 Agent 会在同一数据库事务中按顺序执行，任意一条失败就回滚之前的语句；成功后逐条显示查询或影响行数。批量事务只接受 SELECT、SHOW、DESCRIBE、EXPLAIN、INSERT、UPDATE、DELETE、MERGE；DDL、显式 COMMIT/ROLLBACK、存储过程和客户端 `DELIMITER` 等需单独执行，避免无法回滚的操作。MySQL 非事务型表（如 MyISAM）不提供数据库级回滚保证；要使用批量事务，应确保相关表使用事务型引擎。0.62.11 起同一网页执行窗口可同时运行最多 64 条独立只读 SQL，结果分别保留；写入和批量事务等待当前窗口的只读查询结束，并在 Agent 上独占该连接。Redis 命令保持原行为。此功能需要更新控制端和目标 Agent。
+SQL 控制台单次命令或脚本最长 1 MiB，可用分号分隔 2–200 条 SQL 语句，按该数据库自己的引号和注释规则拆分（如 MySQL 的 `#` 注释与反斜杠转义、PostgreSQL 的 `$$`、SQL Server 的 `[名称]`）。新版 Agent 会在同一数据库事务中按顺序执行，任意一条失败就回滚之前的语句；成功后逐条显示查询或影响行数。批量事务只接受 SELECT、SHOW、DESCRIBE、EXPLAIN、INSERT、UPDATE、DELETE、MERGE；DDL、显式 COMMIT/ROLLBACK、存储过程和客户端 `DELIMITER` 等需单独执行，避免无法回滚的操作。MySQL 非事务型表（如 MyISAM）不提供数据库级回滚保证；要使用批量事务，应确保相关表使用事务型引擎。0.62.11 起同一网页执行窗口可同时运行最多 64 条独立只读 SQL，结果分别保留；写入和批量事务等待当前窗口的只读查询结束，并在 Agent 上独占该连接。Redis 命令保持原行为。此功能需要更新控制端和目标 Agent。
 
 **达梦 DM8 连接**默认端口为 `5236`，填写用户名和密码；“库/模式”可选填登录后的默认 Schema。连接由目标 Agent 发起，页面支持测试连通性、版本读取和 SQL 控制台的查询与写入；达梦暂未开放可视化表格增删改查，SQL 写入仍受账号权限与页面确认约束。连接测试失败时，原因会直接显示在连接行；不同平台的公开驱动副本对密码特殊字符采用各自兼容的连接串格式。公开 Go 驱动副本被编入离线 Agent：常规平台与 32 位平台使用兼容各自工具链的不同副本；达梦官方说明 Git 托管副本并非官方维护版本。
 
@@ -1268,6 +1278,10 @@ jarpilot-agent svc apply -f /opt/configs/order-api.yaml
 | POST | `/api/nodes/{node}/services/{name}/container` | 更换镜像，`fields` 为 `image`；回到历史镜像用 `type` `history` 和 `history_id` |
 | POST | `/api/nodes/{node}/terminal/start`、`/terminal/stop/{id}` | 执行终端命令 / 停止，JSON `command`、`timeout_seconds`（1–3600） |
 | GET | `/api/nodes/{node}/terminal/output/{id}` | 读取终端输出，`offset` 为上次返回的位置，`wait` 为最多等待秒数（0–20） |
+| GET | `/api/nodes/{node}/system-packages` | Linux 机器系统包环境、包管理器及最近批次状态 |
+| POST | `/api/nodes/{node}/system-packages/preflight` | 上传 `.tar.gz` / `.tgz` / `.zip` 离线系统包归档并模拟预检（multipart，先 `filename` 后 `file`） |
+| POST | `/api/nodes/{node}/system-packages/install`、`cancel` | 确认批量安装或取消待安装暂存，JSON `{"batch_id":"..."}` |
+| GET | `/api/nodes/{node}/system-packages/output` | 读取系统包安装流式输出，查询参数 `batch_id`、`offset`、`wait`（0–20） |
 | POST | `/api/nodes/{node}/jar-preflight` | 用目标机器已有 JAR 与所选 JDK 做版本预检，JSON 服务定义 |
 | POST | `/api/nodes/{node}/services/{name}/files/mkdir` | 在服务文件根目录内创建单层文件夹，JSON `path`（相对路径） |
 | POST | `/api/nodes/{node}/services/{name}/files/move` | 移动普通文件到已有文件夹，JSON `path`、`destination`（空字符串为根目录） |
@@ -1378,8 +1392,8 @@ go1.20.14 mod download
 0.63.0 起依赖源码已用 `go mod vendor` 固化在仓库的 `vendor/` 目录，构建时 Go 自动使用它，离线构建机只需 Go 1.20.14 工具链，不再依赖模块缓存或 gitee/GitHub 镜像是否可用。升级依赖后需重新执行 `go1.20.14 mod vendor` 并一并提交 `vendor/`。构建及打包：
 
 ```bash
-GO=go1.20.14 VERSION=0.67.4 ./build.sh
-GO=go1.20.14 VERSION=0.67.4 ./package.sh
+GO=go1.20.14 VERSION=0.68.1 ./build.sh
+GO=go1.20.14 VERSION=0.68.1 ./package.sh
 ```
 
 `package.sh` 自身会调用 `build.sh`，通常只运行打包命令即可。`GO` 可设为工具链绝对路径。产物为：

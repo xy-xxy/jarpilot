@@ -50,6 +50,8 @@ func TestReadsFollowOperationsGrantedBeyondTheBase(t *testing.T) {
 		switch m.Action {
 		case proto.ActionDiskList:
 			data = `{"supported":true,"volumes":[]}`
+		case proto.ActionSystemPkgInfo:
+			data = `{"supported":true,"os":"linux","arch":"amd64"}`
 		case proto.ActionMachineEnvGet:
 			data = `{"values":{},"revision":"r"}`
 		case proto.ActionReadFileChunk:
@@ -66,12 +68,12 @@ func TestReadsFollowOperationsGrantedBeyondTheBase(t *testing.T) {
 		}()
 		return nil
 	}
-	hub.nodes["n"] = &nodeEntry{conn: conn, info: proto.NodeInfo{ID: "n", OS: "linux", DiskMount: true, MachineEnv: true, SystemTime: true, FileDownload: true, ControlFiles: true}}
+	hub.nodes["n"] = &nodeEntry{conn: conn, info: proto.NodeInfo{ID: "n", OS: "linux", DiskMount: true, SystemPackages: true, MachineEnv: true, SystemTime: true, FileDownload: true, ControlFiles: true}}
 	h := newHandler(hub, cfg, paths, NewDialer(hub, cfg.Token, filepath.Join(paths.Base, "dial.json"), nil), accounts)
 	get := func(user, path string) int {
 		return basicRequest(t, h, http.MethodGet, path, user, "test-password-123", nil).Code
 	}
-	for _, path := range []string{"/api/nodes/n/disks", "/api/nodes/n/machine-env", "/api/nodes/n/system-time"} {
+	for _, path := range []string{"/api/nodes/n/disks", "/api/nodes/n/system-packages", "/api/nodes/n/machine-env", "/api/nodes/n/system-time"} {
 		if code := get("u-granted", path); code == http.StatusForbidden {
 			t.Errorf("granted role refused %s", path)
 		}

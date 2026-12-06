@@ -119,6 +119,21 @@ func buildNodeRoutes() []nodeRoute {
 		{pattern: "disks", method: get, serve: diskRoute(proto.ActionDiskList, 60*time.Second)},
 		{pattern: "disks/dirs", method: post, serve: diskRoute(proto.ActionDiskDirs, 30*time.Second)},
 		{pattern: "disks/mount", method: post, serve: diskRoute(proto.ActionDiskMount, 35*time.Minute)},
+		{pattern: "system-packages", method: get, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleSystemPkgInfo(w, r, nodeID)
+		}},
+		{pattern: "system-packages/preflight", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleSystemPkgPreflight(w, r, nodeID)
+		}},
+		{pattern: "system-packages/install", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleSystemPkgInstall(w, r, nodeID)
+		}},
+		{pattern: "system-packages/output", method: get, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleSystemPkgOutput(w, r, nodeID)
+		}},
+		{pattern: "system-packages/cancel", method: post, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
+			a.handleSystemPkgCancel(w, r, nodeID)
+		}},
 		{pattern: "terminal", serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleTerminalExec(w, r, nodeID)
 		}},

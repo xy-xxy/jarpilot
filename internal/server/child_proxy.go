@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,11 +49,14 @@ func withQuery(uri, extra string) string {
 // answers 401: the browser treats that as its own login expiring.
 func writeChildError(w http.ResponseWriter, state *childState, err error) {
 	var auth *childAuthError
+	var noStaged *childNoStagedUploadError
 	switch {
 	case errors.Is(err, errOperationCancelled):
 		writeErr(w, http.StatusBadRequest, err)
 	case errors.As(err, &auth), errors.Is(err, errChildKeyChanged):
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("%s：%v", childDisplayName(state), err))
+	case errors.As(err, &noStaged):
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("%s版本较旧，%v", childDisplayName(state), err))
 	case errors.Is(err, context.Canceled):
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("%s：请求已中断", childDisplayName(state)))
 	default:
@@ -124,7 +129,6 @@ func (a *apiServer) proxyChildNode(w http.ResponseWriter, r *http.Request, state
 	if !safeMethod(r.Method) && staged == "" {
 		if uploadRequest(r) {
 			request.stream = r.Body
-			defer state.transfer()()
 		} else {
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -141,6 +145,13 @@ func (a *apiServer) proxyChildNode(w http.ResponseWriter, r *http.Request, state
 	if staged != "" && r.Method == http.MethodPost {
 		a.proxyChildStagedUpload(w, r, state, uri, staged)
 		return
+	}
+	if r.Method == http.MethodPost && len(rest) == 1 && rest[0] == "binary-service" && !a.callerHasBothBinaryServiceActions(r) {
+		a.proxyCheckedChildBinaryService(w, r, state, uri)
+		return
+	}
+	if request.stream != nil {
+		defer state.transfer()()
 	}
 	terminalStart := r.Method == http.MethodPost && len(rest) == 2 && rest[0] == "terminal" && rest[1] == "start"
 	consoleKind := childConsoleKind(r, rest)
@@ -332,6 +343,31 @@ func (a *apiServer) proxyChildStagedUpload(w http.ResponseWriter, r *http.Reques
 	}
 	path := filepath.Join(a.paths.UploadsDir(), id)
 	defer os.Remove(path)
+	if isBinaryServiceNodePath(r.URL.Path) {
+		if code, err := a.binaryServiceKindError(r, fields["kind"]); err != nil {
+			writeErr(w, code, err)
+			return
+		}
+	}
+	a.forwardLocalUploadToChild(w, r, state, uri, id, path, size, fields)
+}
+
+func (a *apiServer) proxyCheckedChildBinaryService(w http.ResponseWriter, r *http.Request, state *childState, uri string) {
+	id, _, size, fields, err := a.receiveUpload(w, r, ".bin")
+	if err != nil {
+		writeErr(w, requestErrorStatus(http.StatusBadRequest, err), err)
+		return
+	}
+	path := filepath.Join(a.paths.UploadsDir(), id)
+	defer os.Remove(path)
+	if code, err := a.binaryServiceKindError(r, fields["kind"]); err != nil {
+		writeErr(w, code, err)
+		return
+	}
+	a.forwardLocalUploadToChild(w, r, state, uri, id, path, size, fields)
+}
+
+func (a *apiServer) forwardLocalUploadToChild(w http.ResponseWriter, r *http.Request, state *childState, uri, id, path string, size int64, fields map[string]string) {
 	if a.operations != nil {
 		if !a.operations.completeUpload(r, "文件已接收，正在转发到"+childDisplayName(state)) {
 			writeErr(w, http.StatusBadRequest, errOperationCancelled)
@@ -339,14 +375,21 @@ func (a *apiServer) proxyChildStagedUpload(w http.ResponseWriter, r *http.Reques
 		}
 		a.operations.registerFile(r, id)
 	}
+	var resp *childResponse
 	childUpload, err := a.sendFileToChild(r, state, uri, id, path, size, fields)
-	if err != nil {
-		writeChildError(w, state, err)
-		return
+	var noStaged *childNoStagedUploadError
+	if errors.As(err, &noStaged) && size <= 2<<20 {
+		if a.operationCancelled(r) {
+			err = errOperationCancelled
+		} else {
+			a.operationPhase(r, childDisplayName(state)+"执行中", 0, 0)
+			resp, err = a.postChildMultipart(r, state, uri, path, size, fields)
+		}
+	} else if err == nil {
+		a.operationPhase(r, childDisplayName(state)+"执行中", 0, 0)
+		resp, err = state.client.do(r.Context(), childRequest{method: http.MethodPost, uri: uri,
+			header: http.Header{"X-JarPilot-Staged-Upload": {childUpload}}, body: []byte{}})
 	}
-	a.operationPhase(r, childDisplayName(state)+"执行中", 0, 0)
-	resp, err := state.client.do(r.Context(), childRequest{method: http.MethodPost, uri: uri,
-		header: http.Header{"X-JarPilot-Staged-Upload": {childUpload}}, body: []byte{}})
 	if err != nil {
 		writeChildError(w, state, err)
 		return
@@ -355,6 +398,69 @@ func (a *apiServer) proxyChildStagedUpload(w http.ResponseWriter, r *http.Reques
 		a.refreshChildSoon(state)
 	}
 	writeChildResponse(w, state, resp)
+}
+
+type childNoStagedUploadError struct {
+	msg string
+}
+
+func (e *childNoStagedUploadError) Error() string { return "准备上传失败：" + e.msg }
+
+// postChildMultipart sends a small staged upload as a plain multipart/form-data
+// request when an older child controller (<= 0.67.4) does not yet mark the
+// route as staged-upload capable.
+func (a *apiServer) postChildMultipart(r *http.Request, state *childState, uri, path string, size int64, fields map[string]string) (*childResponse, error) {
+	defer state.transfer()()
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		if key != "file" {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := form.WriteField(key, fields[key]); err != nil {
+			return nil, err
+		}
+	}
+	filename := fields["filename"]
+	if filename == "" {
+		filename = "upload.bin"
+	}
+	part, err := form.CreateFormFile("file", filename)
+	if err != nil {
+		return nil, err
+	}
+	written, err := io.Copy(part, file)
+	if err != nil {
+		return nil, fmt.Errorf("读取暂存文件失败: %w", err)
+	}
+	if written != size {
+		return nil, fmt.Errorf("暂存文件大小不匹配")
+	}
+	if err := form.Close(); err != nil {
+		return nil, err
+	}
+	if !a.transfer.sendLimiter().wait(r.Context().Done(), body.Len()) {
+		return nil, a.transferError(r, r.Context().Err())
+	}
+	resp, err := state.client.do(r.Context(), childRequest{
+		method: http.MethodPost,
+		uri:    uri,
+		header: http.Header{"Content-Type": {form.FormDataContentType()}},
+		body:   body.Bytes(),
+	})
+	if err != nil {
+		return nil, a.transferError(r, err)
+	}
+	return resp, nil
 }
 
 // sendFileToChild uploads a local file to the child's staging area for uri
@@ -379,7 +485,11 @@ func (a *apiServer) sendFileToChild(r *http.Request, state *childState, uri, fil
 		return "", a.transferError(r, err)
 	}
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("准备上传失败：%s", readChildError(resp))
+		msg := readChildError(resp)
+		if resp.StatusCode == http.StatusNotFound && strings.Contains(msg, "不支持分片上传") {
+			return "", &childNoStagedUploadError{msg: msg}
+		}
+		return "", fmt.Errorf("准备上传失败：%s", msg)
 	}
 	var created struct {
 		UploadID  string `json:"upload_id"`

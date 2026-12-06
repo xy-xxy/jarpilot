@@ -7,20 +7,30 @@ const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Con
 if (!browser) throw new Error('Set BROWSER_BIN to Chrome or Chromium');
 
 const setup = `<script>
-window.accountTest = { users: [{ username: 'admin', role: 'admin', all_nodes: true }, { username: 'worker', role: 'operator', all_nodes: false, node_ids: [] }], calls: [], confirmations: [] };
+window.accountTest = {
+  users: [{ username: 'admin', role: 'admin', all_nodes: true }, { username: 'worker', role: 'operator', all_nodes: false, node_ids: [] }],
+  nodes: [{id:'n1',name:'Agent one',online:true,services:[]},{id:'n2',name:'Agent two',online:false,services:[]}],
+  calls: [],
+  confirmations: []
+};
 const response = data => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
 window.confirm = text => { accountTest.confirmations.push(text); return true; };
 window.fetch = async (url, options = {}) => {
   const method = options.method || 'GET', body = typeof options.body === 'string' ? JSON.parse(options.body) : null;
   accountTest.calls.push({ url, method, body });
   if (url === '/api/me') return response({ role: 'admin', username: 'admin' });
-  if (url === '/api/nodes') return response([{id:'n1',name:'Agent one',online:true,services:[]},{id:'n2',name:'Agent two',online:false,services:[]}]);
+  if (url === '/api/nodes') return response(accountTest.nodes);
   if (url === '/api/server/info') return response({ version: '0.42.0', sysinfo: {}, upgrade: { supported: false } });
   if (url === '/api/dial') return response({ endpoints: [] });
   if (url === '/api/users' && method === 'GET') return response({ users: accountTest.users });
   if (url === '/api/users' && method === 'POST') { accountTest.users.push({ username: body.username, role: body.role }); return response({ result: 'created' }); }
   if (url === '/api/users/worker/role' && method === 'POST') { accountTest.users[1].role = body.role; return response({ result: 'changed' }); }
   if (url === '/api/users/worker/nodes' && method === 'PUT') { accountTest.users[1].all_nodes = body.all_nodes; accountTest.users[1].node_ids = body.node_ids; return response({ result: 'ok' }); }
+  if (url === '/api/users/yuliang/nodes' && method === 'PUT') {
+    const u = accountTest.users.find(item => item.username === 'yuliang');
+    u.all_nodes = body.all_nodes; u.node_ids = body.node_ids;
+    return response({ result: 'ok' });
+  }
   if (url === '/api/users/worker/reset' && method === 'POST') return response({ result: 'changed' });
   throw new Error('unexpected API ' + method + ' ' + url);
 };
@@ -70,6 +80,32 @@ const run = `<script>
   resetRow.querySelector('.account-reset-inline input').value = 'new-worker-password-123';
   await resetAccountPassword(resetRow.querySelector('.account-reset-inline button'));
   assert(accountTest.calls.some(call => call.url === '/api/users/worker/reset' && call.body.password === 'new-worker-password-123'), 'password reset request missing');
+
+  // Child controller machine grant + unsynced existing grant preservation/removal + Chinese audit labels
+  accountTest.nodes.push({ id: 'd706c4c4~041af781e516', name: 'child-app-01', ip: '10.20.0.8', online: true, services: [], child: { id: 'd706c4c4', name: '华东下级', path: ['华东下级'], group: '核心组', server_online: true } });
+  accountTest.users.push({ username: 'yuliang', role: 'operator', all_nodes: false, node_ids: ['offline99~deadbeef0001', 'offline99~deadbeef0001'] });
+  await loadAccountUsers();
+  openAccountNodeAccess('yuliang');
+  assert(document.querySelectorAll('.account-node-choice').length === 4, 'expected 3 catalog nodes plus 1 deduplicated unsynced granted node');
+  const childChoice = document.querySelector('.account-node-choice[value="d706c4c4~041af781e516"]');
+  const unsyncedChoice = document.querySelector('.account-node-choice[value="offline99~deadbeef0001"]');
+  assert(childChoice && childChoice.closest('label').textContent.includes('下级 · 华东下级 · 核心组'), 'child controller machine was not rendered');
+  assert(unsyncedChoice && unsyncedChoice.checked && unsyncedChoice.closest('label').textContent.includes('已授权机器（下级暂未同步或已移除）'), 'unsynced granted machine was not rendered as checked');
+  childChoice.checked = true;
+  await saveAccountNodeAccess();
+  const savedYuliang = accountTest.users.find(item => item.username === 'yuliang');
+  assert(savedYuliang.node_ids.includes('d706c4c4~041af781e516') && savedYuliang.node_ids.includes('offline99~deadbeef0001'), 'saving child machine dropped unsynced existing machine grant');
+  openAccountNodeAccess('yuliang');
+  document.querySelector('.account-node-choice[value="offline99~deadbeef0001"]').checked = false;
+  await saveAccountNodeAccess();
+  assert(savedYuliang.node_ids.join(',') === 'd706c4c4~041af781e516', 'unchecking unsynced machine grant did not remove it');
+  assert(auditLabel({ method: 'PUT', path: '/api/users/yuliang/nodes' }) === '修改账号机器权限 yuliang', 'node access audit label');
+  assert(auditLabel({ method: 'PUT', path: '/api/users/foo%bar/nodes' }) === '修改账号机器权限 foo%bar', 'malformed percent sequence in audit path must not throw URIError');
+  assert(auditLabel({ method: 'POST', path: '/api/users/password' }) === '修改本人密码', 'own password audit label');
+  assert(auditLabel({ method: 'DELETE', path: '/api/users/password' }) === 'DELETE /api/users/password', 'DELETE /api/users/password must not be labeled as account deletion');
+  assert(auditLabel({ method: 'POST', path: '/api/users' }) === '创建账号' && auditLabel({ method: 'DELETE', path: '/api/users/yuliang' }) === '删除账号 yuliang', 'user create/delete audit labels');
+  assert(auditLabel({ method: 'POST', path: '/api/roles' }) === '创建角色' && auditLabel({ method: 'PUT', path: '/api/roles/ops_custom' }) === '修改角色权限 ops_custom' && auditLabel({ method: 'DELETE', path: '/api/roles/ops_custom' }) === '删除角色 ops_custom', 'role audit labels');
+
   accountTest.users.push({ username: 'manager1', role: 'manager' });
   myRole = 'manager'; myRoleID = 'manager'; myUsername = 'manager1';
   openAccountDrawer(); await loadAccountUsers();

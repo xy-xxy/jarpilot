@@ -168,6 +168,60 @@ const run = `<script>
   const versions = [...document.querySelectorAll('#batchUpWrap .batch-node-version')];
   const prod = versions.find(item => item.closest('tr').textContent.includes('prod-app')), local = versions.find(item => item.closest('tr').textContent.includes('local-machine'));
   assert(prod && !prod.classList.contains('mismatch') && local && !local.classList.contains('mismatch'), 'child agent judged against this controller version');
+  {
+    const savedNodes = nodes;
+    const winExtras = Array.from({ length: 20 }, (_, idx) => node('win-ok-' + idx, 'win-ok-' + idx, { os: 'windows', arch: 'amd64', version: '0.66.0' }));
+    const localOld = node('win-local-old', 'win-local-old', { os: 'windows', arch: 'amd64', version: '0.65.0' });
+    nodes = [
+      ...savedNodes,
+      node('arm1', 'arm-ok-1', { os: 'linux', arch: 'arm64', version: '0.66.0' }),
+      node('arm2', 'arm-unknown', { os: 'linux', arch: 'arm64', version: '0.64.0', child: child('c1a2b3c4', '生产二区', { owner_version: '' }) }),
+      node('win-ok', 'win-ok', { os: 'windows', arch: 'amd64', version: '0.66.0' }),
+      node('win-child-ok', 'win-child-ok', { os: 'windows', arch: 'amd64', version: '0.65.1', child: child('c1a2b3c4', '生产二区') }),
+      node('win-child-unknown', 'win-child-unknown', { os: 'windows', arch: 'amd64', version: '0.64.0', child: child('c1a2b3c4', '生产二区', { owner_version: '' }) }),
+      localOld,
+      node('win-child-old', 'win-child-old', { os: 'windows', arch: 'amd64', version: '0.64.0', child: child('c1a2b3c4', '生产二区') }),
+      node('win-legacy', 'win-legacy', { os: 'windows', arch: 'amd64', version: '0.20.0', preserve_upgrade: false }),
+      node('win-busy', 'win-busy', { os: 'windows', arch: 'amd64', version: '0.65.0', agent_upgrading: true }),
+      ...winExtras,
+    ];
+    renderBatchUp();
+    const cardOf = plat => [...document.querySelectorAll('#batchUpWrap .batch-platform')].find(card => card.querySelector('.batch-platform-head strong')?.textContent === plat);
+    const linuxCard = cardOf('linux/amd64'), armCard = cardOf('linux/arm64'), winCard = cardOf('windows/amd64');
+    assert(linuxCard && armCard && winCard, 'expected three platform cards');
+    const armMismBtn = armCard.querySelector('.batch-select-mism'), linuxMismBtn = linuxCard.querySelector('.batch-select-mism'), winMismBtn = winCard.querySelector('.batch-select-mism');
+    assert(linuxMismBtn.disabled && armMismBtn.disabled && armMismBtn.title === '该平台没有可升级的版本不一致机器', 'all-matching platform mismatch button should be disabled');
+    assert(!winMismBtn.disabled && winMismBtn.textContent === '选不一致' && winMismBtn.title === '勾选该平台版本不一致的 2 台机器', 'windows mismatch button state/title wrong: ' + winMismBtn.title);
+    assert([...winCard.querySelectorAll('.batch-platform-actions button')].map(b => b.textContent).join(',') === '选不一致,全选,清空', 'platform action buttons order wrong');
+    const winHead = winCard.querySelector('.batch-platform-head');
+    for (const forcedWidth of ['', '340px']) {
+      winCard.style.width = forcedWidth;
+      const cardRect = winCard.getBoundingClientRect(), strongRect = winHead.querySelector('strong').getBoundingClientRect(), actionsRect = winHead.querySelector('.batch-platform-actions').getBoundingClientRect();
+      const btnRects = [...winHead.querySelectorAll('.batch-platform-actions button')].map(b => b.getBoundingClientRect());
+      assert(cardRect.width >= 330 && cardRect.width <= 342 && winHead.scrollWidth <= winHead.clientWidth + 1 && Math.abs(strongRect.top - actionsRect.top) < 6 && btnRects.every(r => Math.abs(r.top - btnRects[0].top) < 2 && r.height < 28) && actionsRect.right <= winHead.getBoundingClientRect().right + 1, '340px windows/amd64 27 台 header overflowed or wrapped: cardW=' + cardRect.width + ' scrollW=' + winHead.scrollWidth + ' clientW=' + winHead.clientWidth + ' strongTop=' + strongRect.top + ' actionsTop=' + actionsRect.top);
+    }
+    winCard.style.width = '';
+    const boxOf = id => [...document.querySelectorAll('#batchUpWrap .bu')].find(b => b.value === id);
+    assert(boxOf('win-legacy').disabled && boxOf('win-busy').disabled, 'legacy or upgrading agent checkbox not disabled');
+    // Select another platform first, verify disabled mismatch button does nothing, then verify active mismatch clears other platform.
+    [...linuxCard.querySelectorAll('.batch-platform-actions button')].find(b => b.textContent === '全选').click();
+    assert(el('batchSelectedCount').textContent === '已选 3 台 · linux/amd64', 'linux select-all count wrong');
+    armMismBtn.click();
+    assert(el('batchSelectedCount').textContent === '已选 3 台 · linux/amd64', 'disabled mismatch button altered selection');
+    winMismBtn.click();
+    assert([...document.querySelectorAll('#batchUpWrap .bu:checked')].map(b => b.value).join(',') === 'win-local-old,win-child-old' && el('batchSelectedCount').textContent === '已选 2 台 · windows/amd64', 'mismatch click did not clear other platform and select mismatched');
+    // Select all on windows/amd64 first, then click 选不一致 to converge to only upgradeable mismatched machines.
+    [...winCard.querySelectorAll('.batch-platform-actions button')].find(b => b.textContent === '全选').click();
+    assert(el('batchSelectedCount').textContent === '已选 25 台 · windows/amd64' && !boxOf('win-legacy').checked && !boxOf('win-busy').checked, 'windows select-all count or disabled state wrong');
+    winMismBtn.click();
+    assert([...document.querySelectorAll('#batchUpWrap .bu:checked')].map(b => b.value).join(',') === 'win-local-old,win-child-old' && !boxOf('win-ok').checked && !boxOf('win-child-ok').checked && !boxOf('win-child-unknown').checked && el('batchSelectedCount').textContent === '已选 2 台 · windows/amd64', 'select-all followed by 选不一致 did not narrow to mismatched upgradeable nodes');
+    // Entering agent_upgrading invalidates signature, disables checkbox, and updates mismatch button count.
+    localOld.agent_upgrading = true;
+    renderBatchUp();
+    assert(boxOf('win-local-old').disabled && !boxOf('win-local-old').checked && cardOf('windows/amd64').querySelector('.batch-select-mism').title === '勾选该平台版本不一致的 1 台机器' && el('batchSelectedCount').textContent === '已选 1 台 · windows/amd64', 'agent_upgrading transition did not refresh batch upgrade card');
+    nodes = savedNodes;
+    renderBatchUp();
+  }
 
   // Machine page of a child machine.
   selNode('c1a2b3c4~n1'); await sleep(0);
@@ -211,6 +265,6 @@ async function runBrowser(page, scenario) {
       const result = await runBrowser(page, scenario);
       if (!result.stdout.includes('data-child-test="PASS"')) { const failure = result.stdout.match(/<pre id="child-test-error">([\s\S]*?)<\/pre>/); throw new Error(scenario + ': ' + (failure ? failure[1] : result.stderr || 'Tests did not finish')); }
     }
-    console.log('PASS: child sections apart from local groups (collapse, search, nested path, group, no local grouping/ordering, no removal while unreachable); home card status/fingerprint/versions; add/edit/remove/re-trust requests; manager read-only; child upgrade only with a child super admin account; batch upgrade names and versions per owning controller; machine page markers; no database port proxy for child machines; literal names.');
+    console.log('PASS: child sections apart from local groups (collapse, search, nested path, group, no local grouping/ordering, no removal while unreachable); home card status/fingerprint/versions; add/edit/remove/re-trust requests; manager read-only; child upgrade only with a child super admin account; batch upgrade names, versions per owning controller, and select-mismatch button; machine page markers; no database port proxy for child machines; literal names.');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

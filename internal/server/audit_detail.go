@@ -20,8 +20,11 @@ import (
 // kept; neither is any output.
 
 const (
-	auditTextLimit    = 4096     // longest string kept, the length of a command
-	auditSQLLimit     = 65536    // longest database command, as the query API takes
+	auditTextLimit = 4096 // longest string kept, the length of a command
+	// Queries over 64 KiB (up to maxDBQueryBytes = 1 MiB) still execute in
+	// full; the audit log caps each recorded SQL/Redis command at 64 KiB and
+	// appends the total byte count so GET /api/audit responses stay bounded.
+	auditSQLLimit     = 65536
 	auditArrayLimit   = 100      // items kept of a list
 	auditQueryLimit   = 2000     // longest query kept
 	auditRequestLimit = 16 << 10 // longest body kept, as JSON

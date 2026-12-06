@@ -14,7 +14,7 @@ function openDBConsole(name, type) {
       <div class="responsive-toolbar" style="margin-bottom:6px"><label>快捷模板 <select id="dbQueryTemplate" onchange="dbApplyQueryTemplate(this.value)">${dbQueryTemplates(type).map((template, index) => `<option value="${index}">${esc(template.name)}</option>`).join('')}</select></label></div>
       <textarea id="dbQ" rows="4" placeholder="${esc(type === 'redis' ? '例如 GET example:key；一次执行一条命令' : ph)}" oninput="dbContext.query=this.value" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){event.preventDefault();runDBQuery()}" style="display:block;width:100%;min-width:0;padding:8px;font-family:ui-monospace,monospace"></textarea>
       ${type === 'redis' ? '' : '<details id="dbQueryHistory"><summary>最近执行的 SQL</summary><div class="d-note">仅保存在此浏览器，不保存查询结果。</div><div id="dbQueryHistoryList" class="command-history-list"></div></details>'}
-      <div class="responsive-toolbar" style="margin-top:8px"><button id="dbQueryRun" class="primary" onclick="runDBQuery()">执行</button>${type === 'redis' ? '' : '<span id="dbReadActive" class="d-note">并行查询 0/64</span>'}<span class="d-note" style="margin:0">${type === 'redis' ? 'Ctrl/⌘+Enter 执行；一次一条命令。' : 'Ctrl/⌘+Enter 执行；只读 SQL 可同时运行最多 64 条；多条 SQL 用分号分隔，同一事务执行，失败全部回滚（最多 20 条）。'}写入或未知命令将确认目标。</span></div><div id="dbResult" style="margin-top:10px"></div></div>` : ''}`;
+      <div class="responsive-toolbar" style="margin-top:8px"><button id="dbQueryRun" class="primary" onclick="runDBQuery()">执行</button>${type === 'redis' ? '' : '<span id="dbReadActive" class="d-note">并行查询 0/64</span>'}<span class="d-note" style="margin:0">${type === 'redis' ? 'Ctrl/⌘+Enter 执行；一次一条命令。' : 'Ctrl/⌘+Enter 执行；只读 SQL 可同时运行最多 64 条；多条 SQL 用分号分隔，同一事务执行，失败全部回滚（最多 200 条）。'}写入或未知命令将确认目标。</span></div><div id="dbResult" style="margin-top:10px"></div></div>` : ''}`;
   renderSQLHistory(context);
   openDrawer('dbDrawer');
   dbRenderIdentity(context);
@@ -198,6 +198,12 @@ function dbInvalidateDataReads(context, invalidateTokens = false) {
   if (dbContextCurrent(context)) { if (context.sql) dbRenderSQLRows(context); if (context.rowEditor) dbUpdateRowControls(context); if (context.redisEditor) dbUpdateRedisControls(context); }
 }
 
+function sqlPreviewText(s, limit = 2000) {
+  if (s.length <= limit) return s;
+  const cut = s.charCodeAt(limit - 1) >= 0xd800 && s.charCodeAt(limit - 1) <= 0xdbff ? limit - 1 : limit;
+  return `${s.slice(0, cut)}…（共 ${s.length} 字符）`;
+}
+
 async function runDBQuery() {
   const context = dbContext;
   // Running a query needs the query operation, not the one that changes data.
@@ -205,6 +211,7 @@ async function runDBQuery() {
   if (!dbTargetMatches(context.target)) { toast('目标连接已变化，请重新打开后重试。', true); return; }
   const q = document.getElementById('dbQ').value.trim();
   if (!q) return;
+  if ((typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(q).length : q.length) > 1048576) { toast('SQL 命令长度不能超过 1 MiB', true); return; }
   if (context.rowEditor && context.rowEditor.busy || context.redisEditor && context.redisEditor.busy) { toast('请等待当前数据操作完成。', true); return; }
   let statements = [q];
   if (context.target.type !== 'redis') {
@@ -212,11 +219,11 @@ async function runDBQuery() {
     if (!statements.length) { toast('请输入 SQL', true); return; }
   }
   const batch = statements.length > 1;
-  if (batch && statements.length > 20) { toast('一次最多执行 20 条 SQL', true); return; }
+  if (batch && statements.length > 200) { toast('一次最多执行 200 条 SQL', true); return; }
   if (batch && !nodes.find(node => node.id === context.target.node)?.sql_batch) { toast('多条 SQL 事务需要先升级目标 Agent', true); return; }
   const mayWrite = statements.some(statement => dbQueryNeedsConfirmation(context.target.type, statement));
   if (context.activeReadQueries && (mayWrite || batch)) { toast('请等待正在执行的只读 SQL 完成，再执行写入或事务', true); return; }
-  if (mayWrite && !confirm(`在 ${context.target.label} 执行以下${context.target.type === 'redis' ? '命令' : batch ? statements.length + ' 条 SQL（同一事务，失败全部回滚）' : 'SQL'}？\n${q}\n命令控制台可以修改数据，请核对目标与条件。`)) return;
+  if (mayWrite && !confirm(`在 ${context.target.label} 执行以下${context.target.type === 'redis' ? '命令' : batch ? statements.length + ' 条 SQL（同一事务，失败全部回滚）' : 'SQL'}？\n${sqlPreviewText(q)}\n命令控制台可以修改数据，请核对目标与条件。`)) return;
   if (!mayWrite && !batch && context.target.type !== 'redis') return runDBReadQuery(context, q);
   dbInvalidateDataReads(context, mayWrite);
   const ticket = ++context.rawTicket, started = performance.now(); dbWriteBusy.add(context.target.key);
@@ -234,7 +241,7 @@ async function runDBQuery() {
       context.rawResults = d.results.map(result => result.columns ? { columns: result.columns, rows: result.rows || [] } : { columns: ['结果'], rows: [[result.text || JSON.stringify(result)]] });
       context.rawResult = context.rawResults.at(-1);
       box.innerHTML = `<div class="d-note">${d.results.length} 条 SQL 已提交 · 耗时 ${elapsed} ms</div>` + d.results.map((result, index) =>
-        `<section class="card" style="margin:8px 0;padding:10px"><strong>第 ${index + 1} 条</strong><pre style="white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0">${esc(statements[index])}</pre><div class="d-note">${result.columns ? context.rawResults[index].rows.length + ' 行' + (result.truncated ? '（结果已截断）' : '') : result.affected !== undefined ? '影响 ' + esc(result.affected) + ' 行' : '执行成功'}</div>${dbResultTools('raw', index)}${result.columns ? dbMatrixHtml(context.rawResults[index]) : textOutputHtml(result.text || JSON.stringify(result))}</section>`).join('');
+        `<section class="card" style="margin:8px 0;padding:10px"><strong>第 ${index + 1} 条</strong><pre style="white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0">${esc(sqlPreviewText(statements[index]))}</pre><div class="d-note">${result.columns ? context.rawResults[index].rows.length + ' 行' + (result.truncated ? '（结果已截断）' : '') : result.affected !== undefined ? '影响 ' + esc(result.affected) + ' 行' : '执行成功'}</div>${dbResultTools('raw', index)}${result.columns ? dbMatrixHtml(context.rawResults[index]) : textOutputHtml(result.text || JSON.stringify(result))}</section>`).join('');
     } else if (d.columns) {
       context.rawResults = [];
       context.rawResult = { columns: d.columns, rows: d.rows || [] };
@@ -255,10 +262,11 @@ async function runDBReadQuery(context, query) {
   if (context.activeReadQueries >= 64) { toast('同时最多执行 64 条只读 SQL', true); return; }
   const box = document.getElementById('dbResult');
   if (!box) return;
+  const heading = esc(sqlPreviewText(query));
   const card = document.createElement('section');
   card.className = 'card';
   card.style.cssText = 'margin:8px 0;padding:10px';
-  card.innerHTML = `<strong>${esc(query)}</strong><div class="d-note">执行中…</div>`;
+  card.innerHTML = `<strong>${heading}</strong><div class="d-note">执行中…</div>`;
   box.prepend(card);
   context.activeReadQueries++;
   const updateCount = () => { if (dbContextCurrent(context)) { const count = document.getElementById('dbReadActive'); if (count) count.textContent = `并行查询 ${context.activeReadQueries}/64`; } };
@@ -273,9 +281,9 @@ async function runDBReadQuery(context, query) {
     const index = context.rawResults.push(data) - 1;
     context.rawResult = data;
     const elapsed = Math.round(performance.now() - started);
-    card.innerHTML = `<strong>${esc(query)}</strong><div class="d-note">${result.columns ? data.rows.length + ' 行' + (result.truncated ? '（结果已截断）' : '') : '执行成功'} · 耗时 ${elapsed} ms</div>${dbResultTools('raw', index)}${result.columns ? dbMatrixHtml(data) : textOutputHtml(result.text || JSON.stringify(result))}`;
+    card.innerHTML = `<strong>${heading}</strong><div class="d-note">${result.columns ? data.rows.length + ' 行' + (result.truncated ? '（结果已截断）' : '') : '执行成功'} · 耗时 ${elapsed} ms</div>${dbResultTools('raw', index)}${result.columns ? dbMatrixHtml(data) : textOutputHtml(result.text || JSON.stringify(result))}`;
   } catch (error) {
-    if (dbContextCurrent(context) && card.isConnected) card.innerHTML = `<strong>${esc(query)}</strong>${textOutputHtml(error.message, true)}`;
+    if (dbContextCurrent(context) && card.isConnected) card.innerHTML = `<strong>${heading}</strong>${textOutputHtml(error.message, true)}`;
   } finally {
     context.activeReadQueries--;
     updateCount();

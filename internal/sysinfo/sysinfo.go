@@ -62,6 +62,32 @@ var systemIdentityCache struct {
 	bits                  int
 }
 
+// SystemIdentity describes the static OS/kernel identity of this machine.
+type SystemIdentity struct {
+	OS            string
+	Arch          string
+	OSName        string
+	OSVersion     string
+	KernelVersion string
+	OSBits        int
+}
+
+// Identity returns the cached OS distribution, version, kernel and bitness
+// without collecting dynamic CPU/disk/network metrics.
+func Identity() SystemIdentity {
+	systemIdentityCache.Do(func() {
+		systemIdentityCache.name, systemIdentityCache.version, systemIdentityCache.kernel, systemIdentityCache.bits = systemIdentity()
+	})
+	return SystemIdentity{
+		OS:            runtime.GOOS,
+		Arch:          runtime.GOARCH,
+		OSName:        systemIdentityCache.name,
+		OSVersion:     systemIdentityCache.version,
+		KernelVersion: systemIdentityCache.kernel,
+		OSBits:        systemIdentityCache.bits,
+	}
+}
+
 func physicalDisks() []PhysicalDisk {
 	physicalDiskCache.Lock()
 	defer physicalDiskCache.Unlock()
@@ -74,17 +100,15 @@ func physicalDisks() []PhysicalDisk {
 
 func Collect(dataDir string) Info {
 	host, _ := os.Hostname()
-	systemIdentityCache.Do(func() {
-		systemIdentityCache.name, systemIdentityCache.version, systemIdentityCache.kernel, systemIdentityCache.bits = systemIdentity()
-	})
+	id := Identity()
 	si := Info{
 		Hostname:      host,
-		OS:            runtime.GOOS,
-		Arch:          runtime.GOARCH,
-		OSName:        systemIdentityCache.name,
-		OSVersion:     systemIdentityCache.version,
-		KernelVersion: systemIdentityCache.kernel,
-		OSBits:        systemIdentityCache.bits,
+		OS:            id.OS,
+		Arch:          id.Arch,
+		OSName:        id.OSName,
+		OSVersion:     id.OSVersion,
+		KernelVersion: id.KernelVersion,
+		OSBits:        id.OSBits,
 		NumCPU:        runtime.NumCPU(),
 		CPUPercent:    -1,
 		UptimeSec:     -1,

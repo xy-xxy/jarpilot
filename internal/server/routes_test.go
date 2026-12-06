@@ -42,7 +42,7 @@ func routeSamplePaths() []string {
 	level2 := []string{"", "app", "upload", "inspect", "query", "cancel", "close", "download", "download-folder", "clear",
 		"console", "logs", "files", "reload", "status", "certs", "x"}
 	level3 := []string{"", "query", "data", "rename", "start", "stop", "restart", "jar", "file", "files", "rollback",
-		"backups", "logs", "console", "webdir", "remote-web", "nacos", "unknown", "x"}
+		"backups", "logs", "console", "webdir", "remote-web", "nacos", "certs", "unknown", "x"}
 	level4 := []string{"", "note", "delete", "clear", "backup", "rollback", "rename", "backups", "read", "write", "mkdir",
 		"move", "download", "link", "x"}
 	level5 := []string{"", "note", "delete", "x"}
@@ -78,7 +78,8 @@ func routeSamplePaths() []string {
 //   - whoever may add machines (developers too) may label them;
 //   - a JAR rollback belongs to "更新与回滚 JAR" as well as to backups;
 //   - the backup taken before a front-end upload belongs to uploading files too;
-//   - the JAR preflight also serves adding and registering JAR services.
+//   - the JAR preflight also serves adding and registering JAR services;
+//   - importing a CRT into a JDK cacerts store uses staged uploads.
 func ownSessionPath(path string) bool { return path == "/api/logout" || path == "/api/users/password" }
 
 func intendedNodeParts(path string) []string {
@@ -111,6 +112,15 @@ func intendedRoleMayMutate(role, method, path string) bool {
 	return legacyRoleMayMutate(role, method, path)
 }
 
+func intendedUploadRequest(r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		if parts := intendedNodeParts(r.URL.Path); len(parts) == 4 && parts[0] != "" && parts[1] == "jdks" && parts[2] != "" && parts[3] == "certs" {
+			return true
+		}
+	}
+	return legacyUploadRequest(r)
+}
+
 func TestRouteTableMatchesLegacyPermissions(t *testing.T) {
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete}
 	roles := []string{"", "admin", "manager", "operator", "developer", "viewer", "custom"}
@@ -132,7 +142,7 @@ func TestRouteTableMatchesLegacyPermissions(t *testing.T) {
 			}
 			r := httptest.NewRequest(method, "http://jarpilot.test/", nil)
 			r.URL.Path = path
-			if got, want := uploadRequest(r), legacyUploadRequest(r); got != want {
+			if got, want := uploadRequest(r), intendedUploadRequest(r); got != want {
 				report("upload(%s %q) = %v, legacy %v", method, path, got, want)
 			}
 			if got, want := routeOpenToAll(method, path), method == http.MethodPost && (path == "/api/operations/mine/cancel" || ownSessionPath(path)); got != want {
@@ -202,4 +212,176 @@ func declaredRoute(path string) bool {
 	}
 	rule, _, _ := lookupRoute(path)
 	return rule != unmatchedRoute
+}
+
+// Every UI call to uploadWithProgress / stagedUploadWithProgress (and helpers
+// wrapping them) sends ?upload_stage=init over HTTP/HTTPS, so every such path
+// must satisfy uploadRequest(POST) == true in the route table.
+func TestUploadRoutesCoverUIUploads(t *testing.T) {
+	scripts, err := filepath.Glob("web/app/*.js")
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("no console scripts found: %v", err)
+	}
+	files := append([]string{"web/index.html"}, scripts...)
+	uploadFns := []string{"stagedUploadWithProgress", "uploadWithProgress", "zipUpload", "sendContainerRequest"}
+	seen := map[string]bool{}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(raw)
+		base := filepath.Base(file)
+		for _, call := range extractCallFirstArgs(src, uploadFns) {
+			if call.arg == "url" && (base == "upload.js" || base == "editor.js" || base == "container-service.js") {
+				continue // wrapper forwarding its caller's url parameter
+			}
+			resolved, ok := resolveUIUploadURL(base, src, call.arg)
+			if !ok || !strings.HasPrefix(resolved, "/api/") {
+				t.Fatalf("%s: could not resolve %s(%s) to an /api/ path (got %q)", base, call.fn, call.arg, resolved)
+			}
+			r := httptest.NewRequest(http.MethodPost, "http://jarpilot.test"+resolved, nil)
+			if !uploadRequest(r) {
+				t.Errorf("%s: %s(%s) -> POST %s has uploadRequest = false, want true", base, call.fn, call.arg, r.URL.Path)
+			}
+			getReq := httptest.NewRequest(http.MethodGet, "http://jarpilot.test"+resolved, nil)
+			if uploadRequest(getReq) {
+				t.Errorf("%s: GET %s has uploadRequest = true, want false", base, getReq.URL.Path)
+			}
+			seen[r.URL.Path] = true
+		}
+	}
+	// Spot-check empty JDK name segment must NOT match jdks/+/certs.
+	emptyJdk := httptest.NewRequest(http.MethodPost, "http://jarpilot.test/api/nodes/n/jdks//certs", nil)
+	if uploadRequest(emptyJdk) {
+		t.Fatal("POST /api/nodes/n/jdks//certs matched uploadRequest with empty JDK name")
+	}
+	if len(seen) < 14 {
+		t.Fatalf("expected at least 14 distinct UI upload endpoints, got %d: %v", len(seen), seen)
+	}
+}
+
+type uiUploadCall struct {
+	fn, arg string
+}
+
+func isJSIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+func extractCallFirstArgs(src string, fnNames []string) []uiUploadCall {
+	var out []uiUploadCall
+	for _, fn := range fnNames {
+		idx := 0
+		for {
+			pos := strings.Index(src[idx:], fn)
+			if pos < 0 {
+				break
+			}
+			start := idx + pos
+			idx = start + len(fn)
+			if start > 0 && isJSIdentByte(src[start-1]) {
+				continue
+			}
+			before := strings.TrimRight(src[:start], " \t")
+			if strings.HasSuffix(before, "function") {
+				continue
+			}
+			cur := idx
+			for cur < len(src) && (src[cur] == ' ' || src[cur] == '\t') {
+				cur++
+			}
+			if cur >= len(src) || src[cur] != '(' {
+				continue
+			}
+			cur++
+			argStart := cur
+			paren, brace := 0, 0
+			var quote byte
+			for cur < len(src) {
+				ch := src[cur]
+				if quote != 0 {
+					if ch == '\\' {
+						cur += 2
+						continue
+					}
+					if quote == '`' && ch == '$' && cur+1 < len(src) && src[cur+1] == '{' {
+						brace++
+						cur += 2
+						continue
+					}
+					if ch == quote && (quote != '`' || brace == 0) {
+						quote = 0
+					} else if quote == '`' && brace > 0 && ch == '{' {
+						brace++
+					} else if quote == '`' && brace > 0 && ch == '}' {
+						brace--
+					}
+					cur++
+					continue
+				}
+				switch ch {
+				case '\'', '"', '`':
+					quote = ch
+				case '(':
+					paren++
+				case ')':
+					if paren == 0 {
+						out = append(out, uiUploadCall{fn: fn, arg: strings.TrimSpace(src[argStart:cur])})
+						cur = len(src)
+						continue
+					}
+					paren--
+				case ',':
+					if paren == 0 {
+						out = append(out, uiUploadCall{fn: fn, arg: strings.TrimSpace(src[argStart:cur])})
+						cur = len(src)
+						continue
+					}
+				}
+				cur++
+			}
+		}
+	}
+	return out
+}
+
+func resolveUIUploadURL(scriptBase, src, expr string) (string, bool) {
+	expr = strings.TrimSpace(expr)
+	if expr == "url" {
+		m := regexp.MustCompile(`const\s+url\s*=\s*([^;]+);`).FindStringSubmatch(src)
+		if len(m) < 2 {
+			return "", false
+		}
+		expr = strings.TrimSpace(m[1])
+	}
+	replacer := strings.NewReplacer(
+		"${nodeBase()}", "/api/nodes/n",
+		"nodeBase()", "'/api/nodes/n'",
+		"machineFilesEndpoint(state)", "'/api/nodes/n/machine-files'",
+		"machineFilesEndpoint()", "'/api/nodes/n/machine-files'",
+		"${base}", "/api/nodes/n/services/app",
+	)
+	expr = replacer.Replace(expr)
+	switch scriptBase {
+	case "proxy.js":
+		expr = strings.ReplaceAll(expr, "${target.base}", "/api/nodes/n/nginx")
+	case "service-update.js":
+		expr = strings.ReplaceAll(expr, "${target.base}", "/api/nodes/n/services/app")
+	}
+	expr = regexp.MustCompile(`\$\{[^}]*\}`).ReplaceAllString(expr, "x")
+	expr = regexp.MustCompile(`encodeURIComponent\([^()]*\)`).ReplaceAllString(expr, "'x'")
+	var joined strings.Builder
+	for _, part := range strings.Split(expr, "+") {
+		p := strings.TrimSpace(part)
+		if len(p) < 2 {
+			return "", false
+		}
+		q := p[0]
+		if (q != '\'' && q != '"' && q != '`') || p[len(p)-1] != q {
+			return "", false
+		}
+		joined.WriteString(p[1 : len(p)-1])
+	}
+	return joined.String(), true
 }

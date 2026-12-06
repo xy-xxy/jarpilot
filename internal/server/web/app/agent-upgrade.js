@@ -15,7 +15,7 @@ function renderBatchUp() {
   if (!canManage()) { w.innerHTML = ''; delete w.dataset.batchSignature; return; }
   const online = nodes.filter(n => n.online);
   const misCount = online.filter(n => nodeExpectedVersion(n) && n.version !== nodeExpectedVersion(n)).length;
-  const signature = JSON.stringify([batchUpOpen, svVersion, online.map(n => [n.id, n.name, n.label, n.os, n.arch, n.version, n.preserve_upgrade, n.child ? [n.child.path, n.child.owner_version] : null])]);
+  const signature = JSON.stringify([batchUpOpen, svVersion, online.map(n => [n.id, n.name, n.label, n.os, n.arch, n.version, n.preserve_upgrade, !!n.agent_upgrading, n.child ? [n.child.path, n.child.owner_version] : null])]);
   if (w.dataset.batchSignature === signature) return;
   const scrollPositions = new Map([...w.querySelectorAll('.batch-node-list')].map(list => [list.dataset.plat, list.scrollTop]));
   const focusedID = w.contains(document.activeElement) && document.activeElement.matches('.bu') ? document.activeElement.value : '';
@@ -30,21 +30,29 @@ function renderBatchUp() {
   // 按平台分组（同一次上传只能推一个平台的二进制）
   const groups = {};
   online.forEach(n => { const k = `${n.os}/${n.arch}`; (groups[k] = groups[k] || []).push(n); });
-  const groupHtml = Object.keys(groups).sort().map(plat => `
+  const groupHtml = Object.keys(groups).sort().map(plat => {
+    const mismCount = groups[plat].filter(n => {
+      const expected = nodeExpectedVersion(n);
+      return expected && n.version !== expected && n.preserve_upgrade && !n.agent_upgrading;
+    }).length;
+    const mismTitle = mismCount ? `勾选该平台版本不一致的 ${mismCount} 台机器` : '该平台没有可升级的版本不一致机器';
+    return `
     <section class="batch-platform">
       <div class="batch-platform-head"><strong>${esc(plat)}</strong><span class="batch-count">${groups[plat].length} 台</span>
-        <span class="batch-platform-actions"><button type="button" onclick="buSelectPlat(${jsArg(plat)},true)">全选</button><button type="button" onclick="buSelectPlat(${jsArg(plat)},false)">清空</button></span>
+        <span class="batch-platform-actions"><button type="button" class="batch-select-mism" onclick="buSelectMism(${jsArg(plat)})" ${mismCount ? '' : 'disabled'} title="${esc(mismTitle)}">选不一致</button><button type="button" onclick="buSelectPlat(${jsArg(plat)},true)">全选</button><button type="button" onclick="buSelectPlat(${jsArg(plat)},false)">清空</button></span>
       </div>
       <div class="batch-node-list" data-plat="${esc(plat)}"><table><thead><tr><th class="batch-select-col"></th><th>机器</th><th class="batch-version-col">Agent 版本</th></tr></thead><tbody>${groups[plat].map(n => {
-        const expected = nodeExpectedVersion(n), mism = expected && n.version !== expected;
+        const expected = nodeExpectedVersion(n), mism = !!(expected && n.version !== expected);
+        const selectable = n.preserve_upgrade && !n.agent_upgrading;
         const display = (n.child ? childPathText(n) + ' / ' : '') + (n.label || n.name);
-        return `<tr class="batch-node-card" title="${esc(display)} · ${esc(n.id)}${n.preserve_upgrade ? '' : ' · 首次迁移需安排维护'}${n.child ? ' · 由下级控制端升级，请选与其同版本的 Agent' : ''}">
-          <td class="batch-select-col"><input type="checkbox" class="bu" aria-label="选择 ${esc(n.label || n.name)}" data-plat="${esc(plat)}" value="${esc(n.id)}" onchange="batchUpNodeChanged(this)" ${n.preserve_upgrade ? (saved.includes(n.id) ? 'checked' : '') : 'disabled'}></td>
+        return `<tr class="batch-node-card" title="${esc(display)} · ${esc(n.id)}${n.preserve_upgrade ? '' : ' · 首次迁移需安排维护'}${n.agent_upgrading ? ' · Agent 正在升级' : ''}${n.child ? ' · 由下级控制端升级，请选与其同版本的 Agent' : ''}">
+          <td class="batch-select-col"><input type="checkbox" class="bu" aria-label="选择 ${esc(n.label || n.name)}" data-plat="${esc(plat)}" data-mismatch="${mism ? '1' : '0'}" value="${esc(n.id)}" onchange="batchUpNodeChanged(this)" ${selectable ? (saved.includes(n.id) ? 'checked' : '') : 'disabled'}></td>
           <td><span class="batch-node-name" title="${esc(display)}">${esc(display)}</span></td>
-          <td><span class="batch-node-version${mism ? ' mismatch' : ''}" title="Agent ${esc(n.version)}${mism ? ' · 与' + (n.child ? '下级' : '') + '控制端版本 ' + esc(expected) + ' 不同' : ''}">${esc(n.version)}${mism ? ' ⚠' : ''}</span></td>
+          <td><span class="batch-node-version${mism ? ' mismatch' : ''}" title="Agent ${esc(n.version)}${mism ? ' · 与' + (n.child ? '下级' : '') + '控制端版本 ' + esc(expected) + ' 不同' : ''}${n.agent_upgrading ? ' · 正在升级' : ''}">${esc(n.version)}${mism ? ' ⚠' : ''}</span></td>
         </tr>`;
       }).join('')}</tbody></table></div>
-    </section>`).join('');
+    </section>`;
+  }).join('');
   w.innerHTML = `<div class="card home-section-card">${head}
     <div class="batch-platform-grid">${groupHtml}</div>
     <div class="batch-up-footer">
@@ -72,7 +80,15 @@ function updateBatchUpSelection() {
 
 function buSelectPlat(plat, on) {
   if (on) document.querySelectorAll('#batchUpWrap .bu').forEach(box => { if (box.dataset.plat !== plat) box.checked = false; });
-  document.querySelectorAll(`.bu[data-plat="${plat}"]`).forEach(cb => { if (!cb.disabled) cb.checked = on; });
+  document.querySelectorAll('#batchUpWrap .bu').forEach(cb => { if (cb.dataset.plat === plat && !cb.disabled) cb.checked = on; });
+  updateBatchUpSelection();
+}
+
+function buSelectMism(plat) {
+  document.querySelectorAll('#batchUpWrap .bu').forEach(box => {
+    if (box.dataset.plat !== plat) box.checked = false;
+    else box.checked = !box.disabled && box.dataset.mismatch === '1';
+  });
   updateBatchUpSelection();
 }
 

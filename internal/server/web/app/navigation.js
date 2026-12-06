@@ -652,6 +652,7 @@ function openDrawer(id) {
   if (id !== 'machineFilesDrawer') machineFilesState = null;
   if (id !== 'machineWebDrawer') machineWebState = null;
   if (id !== 'diskDrawer') diskState = null;
+  if (id !== 'sysPkgDrawer') closeSystemPackagesDrawer();
   if (id !== 'nacosManageDrawer') nacosManageState = null;
   if (id !== 'serviceDrawer') closeServiceDrawer();
   document.querySelectorAll('.drawer.open').forEach(drawer => { if (drawer.id !== id) drawer.classList.remove('open'); });
@@ -699,6 +700,7 @@ function closeDrawers() {
   machineFilesState = null;
   machineWebState = null;
   diskState = null;
+  closeSystemPackagesDrawer();
   document.getElementById('terminalCommand').value = '';
   document.getElementById('terminalOutput').textContent = '';
   document.getElementById('machineEnvText').value = '';

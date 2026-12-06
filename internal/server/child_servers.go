@@ -505,10 +505,32 @@ func (m *childManager) nodes() []json.RawMessage {
 	return out
 }
 
-func (m *childManager) rewriteNodeLocked(state *childState, node map[string]json.RawMessage) (json.RawMessage, bool) {
+// nodeIDs returns the rewritten IDs of all currently known child machines.
+func (m *childManager) nodeIDs() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, id := range m.order {
+		state := m.items[id]
+		if state == nil {
+			continue
+		}
+		for _, node := range state.nodes {
+			if fullID, _, ok := m.childNodeMetaLocked(state, node); ok {
+				out = append(out, fullID)
+			}
+		}
+	}
+	return out
+}
+
+func (m *childManager) childNodeMetaLocked(state *childState, node map[string]json.RawMessage) (string, childNodeInfo, bool) {
 	var childNodeID string
 	if json.Unmarshal(node["id"], &childNodeID) != nil || childNodeID == "" || strings.ContainsAny(childNodeID, "/?#%\\ ") {
-		return nil, false
+		return "", childNodeInfo{}, false
 	}
 	info := childNodeInfo{ID: state.cfg.ID, Name: state.cfg.Name, Path: []string{state.cfg.Name}, ServerOnline: state.online, OwnerVersion: state.version}
 	if state.serverID != "" {
@@ -531,17 +553,25 @@ func (m *childManager) rewriteNodeLocked(state *childState, node map[string]json
 	self := m.id()
 	for _, serverID := range info.Chain {
 		if serverID != "" && serverID == self {
-			return nil, false
+			return "", childNodeInfo{}, false
 		}
 	}
 	if len(info.Path) > 8 {
+		return "", childNodeInfo{}, false
+	}
+	return state.cfg.ID + childNodeSeparator + childNodeID, info, true
+}
+
+func (m *childManager) rewriteNodeLocked(state *childState, node map[string]json.RawMessage) (json.RawMessage, bool) {
+	fullID, info, ok := m.childNodeMetaLocked(state, node)
+	if !ok {
 		return nil, false
 	}
 	copyNode := make(map[string]json.RawMessage, len(node)+1)
 	for key, value := range node {
 		copyNode[key] = value
 	}
-	copyNode["id"], _ = json.Marshal(state.cfg.ID + childNodeSeparator + childNodeID)
+	copyNode["id"], _ = json.Marshal(fullID)
 	copyNode["group_id"] = json.RawMessage(`""`)
 	copyNode["child"], _ = json.Marshal(info)
 	if !state.online {

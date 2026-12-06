@@ -27,6 +27,7 @@ import (
 
 const (
 	maxUploadSize    = 2 << 30          // 2GB
+	maxDBQueryBytes  = 1 << 20          // 1 MiB
 	updateJarTimeout = 10 * time.Minute // non-upload web backup operations
 )
 
@@ -996,7 +997,7 @@ func (a *apiServer) principalOf(r *http.Request) principal {
 		}
 	}
 	if _, bearer := bearerToken(r); bearer {
-		p, _ := a.mcpPrincipal(r)
+		p, _ := a.mcpAPIBearerPrincipal(r)
 		return p
 	}
 	username, password, ok := r.BasicAuth()
@@ -1048,13 +1049,26 @@ func (a *apiServer) auth(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		if p.Role == "" {
+			if _, bearer := bearerToken(r); bearer {
+				_, err := a.mcpAPIBearerPrincipal(r)
+				var scopeErr *mcpUploadScopeError
+				switch {
+				case errors.As(err, &scopeErr):
+					r = withPrincipal(r, scopeErr.who)
+					writeErr(w, http.StatusForbidden, err)
+					a.audit.LogDetail(scopeErr.who.Role, scopeErr.who.Username, r, http.StatusForbidden, 0, captureAuditDetail(r))
+				case errors.Is(err, errMCPDisabled), errors.Is(err, errMCPNotLAN), errors.Is(err, errMCPReadOnly):
+					writeErr(w, http.StatusForbidden, err)
+				default:
+					if basicAttempt {
+						limiter.failure(ip, time.Now())
+					}
+					writeErr(w, http.StatusUnauthorized, err)
+				}
+				return
+			}
 			if basicAttempt {
 				limiter.failure(ip, time.Now())
-			}
-			if _, bearer := bearerToken(r); bearer {
-				_, err := a.mcpPrincipal(r)
-				writeErr(w, http.StatusUnauthorized, err)
-				return
 			}
 			if r.URL.Path == "/" && r.Method == http.MethodGet {
 				http.Redirect(w, r, a.externalPath("/login"), http.StatusSeeOther)
@@ -1471,8 +1485,8 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 			Expected string `json:"expected,omitempty"`
 			Batch    bool   `json:"batch,omitempty"`
 		}
-		if err = decodeDBJSON(r, &q); err != nil || strings.TrimSpace(q.Query) == "" || len(q.Query) > 65536 {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("请输入有效命令，长度不能超过 65536 字节"))
+		if err = decodeDBJSON(r, &q); err != nil || strings.TrimSpace(q.Query) == "" || len(q.Query) > maxDBQueryBytes {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("请输入有效命令，长度不能超过 1 MiB"))
 			return
 		}
 		if developerSQL && (allowedRevision == "" || q.Expected != allowedRevision) {
@@ -1481,7 +1495,7 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 		}
 		action, timeout := proto.ActionDBQuery, 60*time.Second
 		if q.Batch {
-			action, timeout = proto.ActionDBBatch, 120*time.Second
+			action, timeout = proto.ActionDBBatch, 210*time.Second
 		}
 		data, err = a.hub.CallT(nodeID, action, "",
 			proto.DBQueryPayload{Name: parts[2], Query: q.Query, Expected: q.Expected}, timeout)
@@ -1785,6 +1799,41 @@ func packageFilename(name string) bool {
 	return false
 }
 
+func isBinaryServiceNodePath(p string) bool {
+	if !strings.HasPrefix(p, "/api/nodes/") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(strings.TrimPrefix(p, "/api/nodes/"), "/"), "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] == "binary-service"
+}
+
+func (a *apiServer) callerHasBothBinaryServiceActions(r *http.Request) bool {
+	return a.callerHasAction(r, "service.add.cache") && a.callerHasAction(r, "service.add.storage")
+}
+
+func (a *apiServer) binaryServiceKindError(r *http.Request, kind string) (int, error) {
+	switch kind {
+	case "redis", "cdm":
+		if !a.callerHasAction(r, "service.add.cache") {
+			return http.StatusForbidden, fmt.Errorf("当前账号无权部署缓存服务")
+		}
+		return 0, nil
+	case "minio", "rustfs":
+		if !a.callerHasAction(r, "service.add.storage") {
+			return http.StatusForbidden, fmt.Errorf("当前账号无权部署文件服务")
+		}
+		return 0, nil
+	default:
+		if !a.callerHasBothBinaryServiceActions(r) {
+			if kind == "" {
+				return http.StatusForbidden, fmt.Errorf("当前角色仅拥有部分缓存/文件服务部署权限，须在 file 之前提供有效的 kind 字段")
+			}
+			return http.StatusBadRequest, fmt.Errorf("请填写有效的服务类型（redis、cdm、minio 或 rustfs）")
+		}
+		return 0, nil
+	}
+}
+
 // POST /api/nodes/{id}/binary-service: upload one platform executable (or a
 // package containing it) and register Redis, CDM, MinIO or RustFS as a
 // supervised foreground process.
@@ -1807,6 +1856,11 @@ func (a *apiServer) handleBinaryServiceInstall(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer os.Remove(filepath.Join(a.paths.UploadsDir(), id))
+	kind := fields["kind"]
+	if code, err := a.binaryServiceKindError(r, kind); err != nil {
+		writeErr(w, code, err)
+		return
+	}
 	port, portErr := strconv.Atoi(fields["port"])
 	consolePort := 0
 	if fields["console_port"] != "" {
@@ -1816,18 +1870,9 @@ func (a *apiServer) handleBinaryServiceInstall(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	kind := fields["kind"]
 	cache := kind == "redis" || kind == "cdm"
 	if fields["name"] == "" || (!cache && kind != "minio" && kind != "rustfs") || portErr != nil || port < 1 || port > 65535 || size <= 0 || size > 1<<30 {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("请填写有效的服务名、类型、端口并上传不超过 1 GB 的程序文件"))
-		return
-	}
-	need, what := "service.add.storage", "文件服务"
-	if cache {
-		need, what = "service.add.cache", "缓存服务"
-	}
-	if !a.callerHasAction(r, need) {
-		writeErr(w, http.StatusForbidden, fmt.Errorf("当前账号无权部署%s", what))
 		return
 	}
 	if kind == "cdm" && nodeOS != "linux" {

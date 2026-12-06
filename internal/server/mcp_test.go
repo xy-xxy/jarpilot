@@ -1,11 +1,16 @@
 package server
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -758,5 +763,752 @@ func TestMCPGuide(t *testing.T) {
 	s.h.ServeHTTP(rec, r)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("token reading the guide: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMCPDBQueryLargeSQLAndAuditCap(t *testing.T) {
+	s := newMCPTestServer(t)
+	var mu sync.Mutex
+	var receivedQueries []string
+	conn := &agentConn{pending: map[string]chan *proto.Message{}, closeFn: func() {}}
+	conn.writeFn = func(m *proto.Message) error {
+		if m.Action == proto.ActionDBQuery || m.Action == proto.ActionDBBatch {
+			var q proto.DBQueryPayload
+			if err := json.Unmarshal(m.Payload, &q); err == nil {
+				mu.Lock()
+				receivedQueries = append(receivedQueries, q.Query)
+				mu.Unlock()
+			}
+		}
+		go func() {
+			conn.pendingMu.Lock()
+			ch := conn.pending[m.ID]
+			delete(conn.pending, m.ID)
+			conn.pendingMu.Unlock()
+			if ch != nil {
+				ch <- &proto.Message{Type: proto.TypeResp, ID: m.ID, OK: true, Data: json.RawMessage(`{"columns":["id"],"rows":[["1"]],"truncated":false}`)}
+			}
+		}()
+		return nil
+	}
+	s.fixture.hub.mu.Lock()
+	s.fixture.hub.nodes["n1"].conn = conn
+	s.fixture.hub.mu.Unlock()
+
+	token := s.token("数据库助手", "admin", false)
+	refText, isError := s.call(token, "jarpilot_api_reference", map[string]any{"search": "db/{name}/query"})
+	if isError || !strings.Contains(refText, "1 MiB") || !strings.Contains(refText, "2–200") {
+		t.Fatalf("db query reference not updated: %q", refText)
+	}
+
+	largeSQL := "SELECT id FROM orders WHERE note = '" + strings.Repeat("A", 200<<10) + "'"
+	text, isError := s.call(token, "jarpilot_api", map[string]any{
+		"method": "POST",
+		"path":   "/api/nodes/n1/db/main/query",
+		"body":   map[string]any{"query": largeSQL},
+	})
+	if isError || !strings.HasPrefix(text, "HTTP 200") {
+		t.Fatalf("200 KiB SQL via MCP failed: %q", text)
+	}
+	mu.Lock()
+	gotCount := len(receivedQueries)
+	var gotQuery string
+	if gotCount > 0 {
+		gotQuery = receivedQueries[0]
+	}
+	mu.Unlock()
+	if gotCount != 1 || gotQuery != largeSQL {
+		t.Fatalf("agent received %d queries (len=%d, want %d)", gotCount, len(gotQuery), len(largeSQL))
+	}
+
+	// Oversized (> 1 MiB) SQL must return HTTP 400 and never reach the Agent.
+	oversizedSQL := "SELECT '" + strings.Repeat("B", maxDBQueryBytes) + "'"
+	text, isError = s.call(token, "jarpilot_api", map[string]any{
+		"method": "POST",
+		"path":   "/api/nodes/n1/db/main/query",
+		"body":   map[string]any{"query": oversizedSQL},
+	})
+	if !isError || !strings.HasPrefix(text, "HTTP 400") || !strings.Contains(text, "1 MiB") {
+		t.Fatalf("oversized SQL (>1 MiB) response: isError=%v text=%q", isError, text)
+	}
+	mu.Lock()
+	afterOversized := len(receivedQueries)
+	mu.Unlock()
+	if afterOversized != 1 {
+		t.Fatalf("oversized SQL reached agent (%d calls)", afterOversized)
+	}
+
+	// Verify audit entry safely truncates > 64 KiB SQL to auditSQLLimit with total byte suffix.
+	auditResp := basicRequest(t, s.h, http.MethodGet, "/api/audit?n=10", "admin", mcpTestAdmin, nil)
+	var auditOut struct {
+		Entries []AuditEntry `json:"entries"`
+	}
+	if auditResp.Code != http.StatusOK || json.Unmarshal(auditResp.Body.Bytes(), &auditOut) != nil {
+		t.Fatalf("audit: %d %s", auditResp.Code, auditResp.Body.String())
+	}
+	var found200K *AuditEntry
+	wantSuffix := fmt.Sprintf("…（共 %d 字节）", len(largeSQL))
+	for i := range auditOut.Entries {
+		e := &auditOut.Entries[i]
+		if e.Path == "/api/nodes/n1/db/main/query" && e.Status == http.StatusOK {
+			found200K = e
+			break
+		}
+	}
+	if found200K == nil || found200K.Via != "MCP · 数据库助手" {
+		t.Fatalf("missing 200 KiB SQL audit entry in %+v", auditOut.Entries)
+	}
+	if !strings.HasPrefix(found200K.Command, largeSQL[:auditSQLLimit]) || !strings.HasSuffix(found200K.Command, wantSuffix) {
+		t.Fatalf("unexpected truncated audit command (len=%d): prefix=%v suffix=%q",
+			len(found200K.Command), strings.HasPrefix(found200K.Command, largeSQL[:auditSQLLimit]), found200K.Command[len(found200K.Command)-40:])
+	}
+}
+
+func TestMCPLargeUploadToolAndTickets(t *testing.T) {
+	s := newMCPTestServer(t)
+	s.fixture.hub.mu.Lock()
+	s.fixture.hub.nodes["n1"].info.SafeDeploy = true
+	s.fixture.hub.nodes["n1"].info.ControlFiles = true
+	s.fixture.hub.nodes["n1"].info.BackupNotes = true
+	origWrite := s.fixture.hub.nodes["n1"].conn.writeFn
+	conn := s.fixture.hub.nodes["n1"].conn
+	s.fixture.hub.mu.Unlock()
+	conn.writeFn = func(m *proto.Message) error {
+		if m.Action == proto.ActionList {
+			go func() {
+				conn.pendingMu.Lock()
+				ch := conn.pending[m.ID]
+				delete(conn.pending, m.ID)
+				conn.pendingMu.Unlock()
+				if ch != nil {
+					ch <- &proto.Message{Type: proto.TypeResp, ID: m.ID, OK: true, Data: json.RawMessage(`[{"name":"app","state":"running"}]`)}
+				}
+			}()
+			return nil
+		}
+		return origWrite(m)
+	}
+
+	fullToken := s.token("发布助手", "admin", false)
+	readOnlyToken := s.token("只读助手", "admin", true)
+
+	// 1. tools/list shows jarpilot_large_upload to writable tokens and hides it from read-only tokens.
+	hasLargeTool := func(tok string) bool {
+		w := s.post(tok, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "MCP-Protocol-Version", "2025-11-25")
+		for _, tool := range decodeMCP(t, w).Result.Tools {
+			if tool["name"] == "jarpilot_large_upload" {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasLargeTool(fullToken) {
+		t.Fatal("writable token did not see jarpilot_large_upload in tools/list")
+	}
+	if hasLargeTool(readOnlyToken) {
+		t.Fatal("read-only token saw jarpilot_large_upload in tools/list")
+	}
+
+	// Generic template mode (no target path or machine+service).
+	genericText, isError := s.call(fullToken, "jarpilot_large_upload", map[string]any{})
+	if isError || !strings.Contains(genericText, "大文件直接上传") || strings.Contains(genericText, fullToken) || strings.Contains(genericText, "jpupl_") {
+		t.Fatalf("generic large upload output: isError=%v text=%q", isError, genericText)
+	}
+
+	// 2. machine + service mode and explicit path mode: no permanent jpmcp_ leak, fields precede file=@...
+	jarPrompt, isError := s.call(fullToken, "jarpilot_large_upload", map[string]any{
+		"machine":    "app-01",
+		"service":    "app",
+		"local_file": "./target/app.jar",
+		"verify":     true,
+		"fields":     map[string]any{"note": "v2.0"},
+	})
+	if isError {
+		t.Fatalf("jarpilot_large_upload(machine+service) error: %s", jarPrompt)
+	}
+	if strings.Contains(jarPrompt, fullToken) {
+		t.Fatalf("large upload prompt leaked permanent jpmcp_ token: %s", jarPrompt)
+	}
+	if !strings.Contains(jarPrompt, "大文件直接上传") || !strings.Contains(jarPrompt, `"http://ctl.example/api/nodes/n1/services/app/jar?restart=1&verify=1"`) {
+		t.Fatalf("unexpected jar upload prompt URL/header: %s", jarPrompt)
+	}
+	noteIdx := strings.Index(jarPrompt, `-F "note=v2.0"`)
+	fileIdx := strings.Index(jarPrompt, `-F "file=@./target/app.jar"`)
+	if noteIdx < 0 || fileIdx < 0 || noteIdx >= fileIdx {
+		t.Fatalf("form fields must appear before file part: %s", jarPrompt)
+	}
+	ticketRe := regexp.MustCompile(`jpupl_[A-Za-z0-9_-]+`)
+	jarTicket := ticketRe.FindString(jarPrompt)
+	if jarTicket == "" {
+		t.Fatalf("missing jpupl_ ticket in prompt: %s", jarPrompt)
+	}
+
+	filePrompt, isError := s.call(fullToken, "jarpilot_large_upload", map[string]any{
+		"path":       "/api/nodes/n1/services/app/file",
+		"local_file": "application.yml",
+		"fields":     map[string]any{"path": "config/application.yml"},
+	})
+	if isError || !strings.Contains(filePrompt, `"http://ctl.example/api/nodes/n1/services/app/file"`) || strings.Contains(filePrompt, fullToken) {
+		t.Fatalf("jarpilot_large_upload(path) failed: %s", filePrompt)
+	}
+
+	// 3. Direct multipart upload AND chunked staged upload using the minted jpupl_ ticket both succeed and record MCP via.
+	buildMultipart := func(note string, content []byte) (*bytes.Buffer, string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("note", note)
+		fw, _ := mw.CreateFormFile("file", "app.jar")
+		_, _ = fw.Write(content)
+		_ = mw.Close()
+		return &buf, mw.FormDataContentType()
+	}
+	sendBearer := func(method, target, tok, contentType string, body io.Reader, extraHeaders ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://ctl.example"+target, body)
+		r.RemoteAddr = "10.1.2.3:50000"
+		r.Header.Set("Authorization", "Bearer "+tok)
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		for i := 0; i+1 < len(extraHeaders); i += 2 {
+			r.Header.Set(extraHeaders[i], extraHeaders[i+1])
+		}
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, r)
+		return w
+	}
+
+	mpBody, mpType := buildMultipart("direct-curl", []byte("PK\x03\x04fake-jar-bytes"))
+	if w := sendBearer(http.MethodPost, "/api/nodes/n1/services/app/jar?restart=1", jarTicket, mpType, mpBody); w.Code != http.StatusOK {
+		t.Fatalf("multipart upload with jpupl_ ticket failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Staged upload (init -> chunk -> commit) with the same jpupl_ ticket on the same target path.
+	stagedBytes := []byte("PK\x03\x04staged-jar-payload")
+	initW := sendBearer(http.MethodPost, "/api/nodes/n1/services/app/jar?restart=1&upload_stage=init", jarTicket, "application/json",
+		strings.NewReader(fmt.Sprintf(`{"size":%d,"filename":"app.jar","fields":{"note":"staged-curl"}}`, len(stagedBytes))))
+	var initReply struct {
+		UploadID string `json:"upload_id"`
+	}
+	if initW.Code != http.StatusCreated || json.Unmarshal(initW.Body.Bytes(), &initReply) != nil || initReply.UploadID == "" {
+		t.Fatalf("staged upload init with jpupl_ ticket: %d %s", initW.Code, initW.Body.String())
+	}
+	chunkW := sendBearer(http.MethodPost, "/api/nodes/n1/services/app/jar?restart=1&upload_stage=chunk",
+		jarTicket, "application/octet-stream", bytes.NewReader(stagedBytes),
+		"X-JarPilot-Upload-ID", initReply.UploadID, "X-JarPilot-Chunk-Index", "0")
+	if chunkW.Code != http.StatusOK {
+		t.Fatalf("staged upload chunk with jpupl_ ticket: %d %s", chunkW.Code, chunkW.Body.String())
+	}
+	commitW := sendBearer(http.MethodPost, "/api/nodes/n1/services/app/jar?restart=1", jarTicket, "application/json",
+		strings.NewReader("{}"), "X-JarPilot-Staged-Upload", initReply.UploadID)
+	if commitW.Code != http.StatusOK {
+		t.Fatalf("staged upload commit with jpupl_ ticket: %d %s", commitW.Code, commitW.Body.String())
+	}
+
+	auditResp := basicRequest(t, s.h, http.MethodGet, "/api/audit?n=20", "admin", mcpTestAdmin, nil)
+	if !strings.Contains(auditResp.Body.String(), `"via":"MCP · 发布助手"`) {
+		t.Fatalf("upload via jpupl_ ticket missing MCP token attribution in audit: %s", auditResp.Body.String())
+	}
+
+	// 4. Security boundaries: /mcp, non-upload endpoints, other upload paths, unauthorized roles/hidden nodes, and revoked parent token.
+	if w := s.post(jarTicket, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); w.Code != http.StatusUnauthorized {
+		t.Fatalf("jpupl_ ticket accepted on /mcp: %d %s", w.Code, w.Body.String())
+	}
+	if w := sendBearer(http.MethodGet, "/api/nodes", jarTicket, "", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("jpupl_ ticket accepted on GET /api/nodes: %d %s", w.Code, w.Body.String())
+	}
+	if w := sendBearer(http.MethodPost, "/api/nodes/n1/terminal", jarTicket, "application/json", strings.NewReader(`{"command":"id"}`)); w.Code != http.StatusForbidden {
+		t.Fatalf("jpupl_ ticket accepted on terminal endpoint: %d %s", w.Code, w.Body.String())
+	}
+	otherBody, otherType := buildMultipart("other", []byte("x"))
+	if w := sendBearer(http.MethodPost, "/api/nodes/n1/services/app/file", jarTicket, otherType, otherBody); w.Code != http.StatusForbidden {
+		t.Fatalf("jpupl_ ticket accepted on a different upload path: %d %s", w.Code, w.Body.String())
+	}
+
+	// Low-privilege or scoped account checks: must refuse and not mint a ticket.
+	createDev, _ := json.Marshal(map[string]string{"username": "devlim", "role": "developer", "password": "devlim-password-123"})
+	if w := basicRequest(t, s.h, http.MethodPost, "/api/users", "admin", mcpTestAdmin, createDev); w.Code != http.StatusCreated {
+		t.Fatalf("create devlim: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, s.h, http.MethodPut, "/api/users/devlim/nodes", "admin", mcpTestAdmin, []byte(`{"all_nodes":false,"node_ids":["n1"]}`)); w.Code != http.StatusOK {
+		t.Fatalf("grant devlim n1: %d %s", w.Code, w.Body.String())
+	}
+	devToken := s.token("受限开发", "devlim", false)
+	// Developer lacks system-packages (machine.terminal) permission on n1.
+	if msg, isError := s.call(devToken, "jarpilot_large_upload", map[string]any{"path": "/api/nodes/n1/system-packages/preflight"}); !isError || strings.Contains(msg, "jpupl_") {
+		t.Fatalf("developer minted ticket for forbidden system-packages upload: isError=%v msg=%q", isError, msg)
+	}
+	// Developer cannot see hidden node n2.
+	if msg, isError := s.call(devToken, "jarpilot_large_upload", map[string]any{"path": "/api/nodes/n2/services/app/jar"}); !isError || strings.Contains(msg, "jpupl_") {
+		t.Fatalf("scoped account minted ticket for hidden node n2: isError=%v msg=%q", isError, msg)
+	}
+	// Non-upload endpoint rejected.
+	if msg, isError := s.call(fullToken, "jarpilot_large_upload", map[string]any{"path": "/api/nodes/n1/services/app/restart"}); !isError || strings.Contains(msg, "jpupl_") {
+		t.Fatalf("non-upload path minted ticket: isError=%v msg=%q", isError, msg)
+	}
+
+	// 5. jarpilot_upload fallback when content is omitted or exceeds 16 MiB returns ready-to-run curl command.
+	emptyFallback, isError := s.call(fullToken, "jarpilot_upload", map[string]any{
+		"path":     "/api/nodes/n1/services/app/jar?restart=1",
+		"filename": "big-service.jar",
+		"fields":   map[string]any{"note": "missing-body"},
+	})
+	if !isError || !strings.Contains(emptyFallback, "大文件直接上传") || !strings.Contains(emptyFallback, "jpupl_") || !strings.Contains(emptyFallback, "big-service.jar") {
+		t.Fatalf("empty jarpilot_upload did not include curl fallback: %q", emptyFallback)
+	}
+	tooBigB64 := base64.StdEncoding.EncodeToString(make([]byte, maxMCPUpload+16))
+	bigFallback, isError := s.call(fullToken, "jarpilot_upload", map[string]any{
+		"path":           "/api/nodes/n1/services/app/jar?restart=1",
+		"filename":       "huge.jar",
+		"content_base64": tooBigB64,
+	})
+	if !isError || !strings.Contains(bigFallback, "大文件直接上传") || !strings.Contains(bigFallback, "jpupl_") || strings.Contains(bigFallback, fullToken) {
+		t.Fatalf(">16MiB jarpilot_upload did not include safe curl fallback: %q", bigFallback)
+	}
+
+	// 6. Malicious local_file / fields: newlines rejected; $(...), backticks, quotes and @file safely neutralized.
+	if msg, isError := s.call(fullToken, "jarpilot_large_upload", map[string]any{
+		"machine":    "n1",
+		"service":    "app",
+		"local_file": "bad.jar\nrm -rf /",
+	}); !isError {
+		t.Fatalf("newline in local_file accepted: %q", msg)
+	}
+	trickyPrompt, isError := s.call(fullToken, "jarpilot_large_upload", map[string]any{
+		"machine":    "n1",
+		"service":    "app",
+		"local_file": "a$(touch /tmp/pwn)`id`\"';type=text/plain.jar",
+		"fields": map[string]any{
+			"note": "$(whoami) 'quoted' \"dbl\"",
+			"ref":  "@/etc/passwd",
+		},
+	})
+	if isError {
+		t.Fatalf("tricky shell characters should be safely quoted, got error: %s", trickyPrompt)
+	}
+	if !strings.Contains(trickyPrompt, `--form-string 'ref=@/etc/passwd'`) || !strings.Contains(trickyPrompt, `--form-string 'note=$(whoami) '\''quoted'\'' "dbl"'`) {
+		t.Fatalf("unsafe form field quoting in curl output: %s", trickyPrompt)
+	}
+	if !strings.Contains(trickyPrompt, `-F 'file=@"a$(touch /tmp/pwn)`+"`id`"+`\"'\'';type=text/plain.jar"'`) {
+		t.Fatalf("unsafe local_file quoting in curl output: %s", trickyPrompt)
+	}
+
+	// HTTPS PublicURL adds https:// base and self-signed CA hint.
+	s.fixture.api.cfg.PublicURL = "https://192.168.2.2:7700"
+	httpsPrompt, isError := s.call(fullToken, "jarpilot_large_upload", map[string]any{"machine": "n1", "service": "app"})
+	s.fixture.api.cfg.PublicURL = ""
+	if isError || !strings.Contains(httpsPrompt, `"https://192.168.2.2:7700/api/nodes/n1/services/app/jar?restart=1"`) || !strings.Contains(httpsPrompt, "--cacert") {
+		t.Fatalf("HTTPS PublicURL prompt missing https URL or CA hint: %s", httpsPrompt)
+	}
+
+	// Revoking the parent jpmcp_ token immediately invalidates its jpupl_ tickets.
+	views, _ := s.fixture.api.mcp.list()
+	for _, v := range views {
+		if v.Name == "发布助手" {
+			if _, err := s.fixture.api.mcp.delete(v.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	revokedBody, revokedType := buildMultipart("after-revoke", []byte("PK"))
+	if w := sendBearer(http.MethodPost, "/api/nodes/n1/services/app/jar?restart=1", jarTicket, revokedType, revokedBody); w.Code != http.StatusUnauthorized {
+		t.Fatalf("jpupl_ ticket still worked after parent token revocation: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestMCPBinaryServiceKindIsolationOnLocalAndChild(t *testing.T) {
+	child := newChildFixture(t)
+	child.hub.mu.Lock()
+	child.hub.nodes["n1"].info.BinaryServiceInstall = true
+	child.hub.nodes["n1"].info.BinaryPackages = true
+	child.hub.nodes["n1"].info.ControlFiles = true
+	child.hub.mu.Unlock()
+
+	parent, handler, _ := newTestController(t, "parent-admin-password")
+	stop := make(chan struct{})
+	parent.children.start(stop)
+	t.Cleanup(func() { close(stop) })
+
+	localConn := &agentConn{pending: map[string]chan *proto.Message{}, closeFn: func() {}}
+	localConn.writeFn = func(m *proto.Message) error {
+		go func() {
+			localConn.pendingMu.Lock()
+			ch := localConn.pending[m.ID]
+			delete(localConn.pending, m.ID)
+			localConn.pendingMu.Unlock()
+			if ch != nil {
+				data := json.RawMessage(`{"result":"ok"}`)
+				if m.Action == proto.ActionList {
+					data = json.RawMessage(`[{"name":"cache1","state":"running"}]`)
+				}
+				ch <- &proto.Message{Type: proto.TypeResp, ID: m.ID, OK: true, Data: data}
+			}
+		}()
+		return nil
+	}
+	t.Cleanup(parent.hub.registerConn(proto.NodeInfo{
+		ID: "local1", Name: "local-01", OS: "linux", Arch: "amd64",
+		BinaryServiceInstall: true, BinaryPackages: true, ControlFiles: true,
+	}, localConn, "10.0.0.11"))
+
+	addChild, _ := json.Marshal(map[string]string{"name": "下级生产", "url": child.srv.URL, "username": "admin", "password": "child-admin-password"})
+	w := basicRequest(t, handler, http.MethodPost, "/api/children", "admin", "parent-admin-password", addChild)
+	if w.Code != http.StatusOK {
+		t.Fatalf("add child: %d %s", w.Code, w.Body.String())
+	}
+	var childView childServerView
+	if err := json.Unmarshal(w.Body.Bytes(), &childView); err != nil {
+		t.Fatal(err)
+	}
+	waitChildNodes(t, handler, "admin", "parent-admin-password", 3)
+	childNodeID := childView.ID + childNodeSeparator + "n1"
+
+	// Create custom role granting ONLY service.add.cache (no service.add.storage).
+	roleBody, _ := json.Marshal(roleDefinition{
+		ID:      "cache_only",
+		Name:    "仅缓存服务",
+		Base:    "viewer",
+		Menus:   []string{"machines", "services"},
+		Actions: []string{"service.add.cache"},
+	})
+	if got := basicRequest(t, handler, http.MethodPost, "/api/roles", "admin", "parent-admin-password", roleBody); got.Code != http.StatusOK {
+		t.Fatalf("create cache_only role: %d %s", got.Code, got.Body.String())
+	}
+	userBody, _ := json.Marshal(map[string]string{"username": "cache_user", "role": "cache_only", "password": "cache-password-123"})
+	if got := basicRequest(t, handler, http.MethodPost, "/api/users", "admin", "parent-admin-password", userBody); got.Code != http.StatusCreated {
+		t.Fatalf("create cache_user: %d %s", got.Code, got.Body.String())
+	}
+	if got := basicRequest(t, handler, http.MethodPut, "/api/users/cache_user/nodes", "admin", "parent-admin-password", []byte(`{"all_nodes":true}`)); got.Code != http.StatusOK {
+		t.Fatalf("grant cache_user all nodes: %d %s", got.Code, got.Body.String())
+	}
+
+	s := &mcpTestServer{t: t, h: handler}
+	if got := basicRequest(t, handler, http.MethodPut, "/api/mcp", "admin", "parent-admin-password", []byte(`{"enabled":true,"lan_only":true}`)); got.Code != http.StatusOK {
+		t.Fatalf("enable mcp: %d %s", got.Code, got.Body.String())
+	}
+	tokReq, _ := json.Marshal(map[string]any{"name": "缓存助手", "username": "cache_user", "read_only": false})
+	tokW := basicRequest(t, handler, http.MethodPost, "/api/mcp/tokens", "admin", "parent-admin-password", tokReq)
+	var tokOut struct {
+		Token string `json:"token"`
+	}
+	if tokW.Code != http.StatusCreated || json.Unmarshal(tokW.Body.Bytes(), &tokOut) != nil {
+		t.Fatalf("issue cache_user token: %d %s", tokW.Code, tokW.Body.String())
+	}
+	cacheToken := tokOut.Token
+	ticketRe := regexp.MustCompile(`jpupl_[A-Za-z0-9_-]+`)
+
+	// 1. jarpilot_large_upload with kind=minio must be rejected without minting any jpupl_ ticket.
+	for _, targetPath := range []string{"/api/nodes/local1/binary-service", "/api/nodes/" + childNodeID + "/binary-service"} {
+		msg, isError := s.call(cacheToken, "jarpilot_large_upload", map[string]any{
+			"path":   targetPath,
+			"fields": map[string]any{"kind": "minio", "name": "store1", "port": "9000", "console_port": "9001"},
+		})
+		if !isError || strings.Contains(msg, "jpupl_") || !strings.Contains(msg, "无权部署文件服务") {
+			t.Fatalf("cache_only minted ticket for minio on %s: isError=%v msg=%q", targetPath, isError, msg)
+		}
+	}
+
+	// 2. jarpilot_large_upload with kind=redis succeeds for both local and child nodes.
+	localPrompt, isError := s.call(cacheToken, "jarpilot_large_upload", map[string]any{
+		"path":   "/api/nodes/local1/binary-service",
+		"fields": map[string]any{"kind": "redis", "name": "cache1", "port": "6379"},
+	})
+	if isError {
+		t.Fatalf("local redis large upload failed: %s", localPrompt)
+	}
+	localTicket := ticketRe.FindString(localPrompt)
+
+	childPrompt, isError := s.call(cacheToken, "jarpilot_large_upload", map[string]any{
+		"path":   "/api/nodes/" + childNodeID + "/binary-service",
+		"fields": map[string]any{"kind": "redis", "name": "cache1", "port": "6379"},
+	})
+	if isError {
+		t.Fatalf("child redis large upload failed: %s", childPrompt)
+	}
+	childTicket := ticketRe.FindString(childPrompt)
+
+	send := func(target, bearer, contentType string, body io.Reader, extra ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "http://parent.example"+target, body)
+		r.RemoteAddr = "10.1.2.3:50000"
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		for i := 0; i+1 < len(extra); i += 2 {
+			r.Header.Set(extra[i], extra[i+1])
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		return rec
+	}
+	makeBinaryMP := func(fields map[string]string, afterFile map[string]string) (*bytes.Buffer, string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for k, v := range fields {
+			_ = mw.WriteField(k, v)
+		}
+		fw, _ := mw.CreateFormFile("file", "svc-bin")
+		_, _ = fw.Write([]byte("\x7fELFfake-binary"))
+		for k, v := range afterFile {
+			_ = mw.WriteField(k, v)
+		}
+		_ = mw.Close()
+		return &buf, mw.FormDataContentType()
+	}
+
+	// 3. Reusing the valid redis jpupl_ ticket to upload kind=minio (or smuggling kind after file) must fail with 403 on BOTH local and child nodes!
+	beforeChildActions := len(child.seen())
+	for _, tc := range []struct {
+		label, path, ticket string
+	}{
+		{"local", "/api/nodes/local1/binary-service", localTicket},
+		{"child", "/api/nodes/" + childNodeID + "/binary-service", childTicket},
+	} {
+		// Direct multipart with kind=minio before file -> 403
+		mp, ct := makeBinaryMP(map[string]string{"name": "s1", "kind": "minio", "port": "9000", "console_port": "9001"}, nil)
+		if got := send(tc.path, tc.ticket, ct, mp); got.Code != http.StatusForbidden {
+			t.Fatalf("%s direct multipart kind=minio: %d %s", tc.label, got.Code, got.Body.String())
+		}
+		// Smuggling kind=minio AFTER file part -> 403
+		mpSmuggle, ctSmuggle := makeBinaryMP(map[string]string{"name": "s1", "port": "9000", "console_port": "9001"}, map[string]string{"kind": "minio"})
+		if got := send(tc.path, tc.ticket, ctSmuggle, mpSmuggle); got.Code != http.StatusForbidden {
+			t.Fatalf("%s smuggled kind=minio after file: %d %s", tc.label, got.Code, got.Body.String())
+		}
+		// Staged upload init with kind=minio -> 403
+		stagedMinio := `{"size":16,"filename":"minio","fields":{"name":"s1","kind":"minio","port":"9000","console_port":"9001"}}`
+		if got := send(tc.path+"?upload_stage=init", tc.ticket, "application/json", strings.NewReader(stagedMinio)); got.Code != http.StatusForbidden {
+			t.Fatalf("%s staged init kind=minio: %d %s", tc.label, got.Code, got.Body.String())
+		}
+	}
+	for _, act := range child.seen()[beforeChildActions:] {
+		if strings.Contains(act, proto.ActionBinaryServiceInstall) {
+			t.Fatalf("forbidden minio install reached child agent: %v", child.seen()[beforeChildActions:])
+		}
+	}
+
+	// Allowed kind=redis succeeds via both direct multipart and staged upload on child node.
+	mpRedis, ctRedis := makeBinaryMP(map[string]string{"name": "cache1", "kind": "redis", "port": "6379"}, nil)
+	if got := send("/api/nodes/"+childNodeID+"/binary-service", childTicket, ctRedis, mpRedis); got.Code != http.StatusOK {
+		t.Fatalf("child direct multipart kind=redis failed: %d %s", got.Code, got.Body.String())
+	}
+	payload := []byte("\x7fELFredis-server")
+	initRedis := fmt.Sprintf(`{"size":%d,"filename":"redis-server","fields":{"name":"cache2","kind":"redis","port":"6380"}}`, len(payload))
+	initRec := send("/api/nodes/"+childNodeID+"/binary-service?upload_stage=init", childTicket, "application/json", strings.NewReader(initRedis))
+	var initOut struct {
+		UploadID string `json:"upload_id"`
+	}
+	if initRec.Code != http.StatusCreated || json.Unmarshal(initRec.Body.Bytes(), &initOut) != nil {
+		t.Fatalf("child staged init kind=redis: %d %s", initRec.Code, initRec.Body.String())
+	}
+	if chunkRec := send("/api/nodes/"+childNodeID+"/binary-service?upload_stage=chunk", childTicket, "application/octet-stream", bytes.NewReader(payload),
+		"X-JarPilot-Upload-ID", initOut.UploadID, "X-JarPilot-Chunk-Index", "0"); chunkRec.Code != http.StatusOK {
+		t.Fatalf("child staged chunk kind=redis: %d %s", chunkRec.Code, chunkRec.Body.String())
+	}
+	if commitRec := send("/api/nodes/"+childNodeID+"/binary-service", childTicket, "application/json", strings.NewReader("{}"),
+		"X-JarPilot-Staged-Upload", initOut.UploadID); commitRec.Code != http.StatusOK {
+		t.Fatalf("child staged commit kind=redis: %d %s", commitRec.Code, commitRec.Body.String())
+	}
+}
+
+func TestMCPUploadTicketRateLimitAndScopeIsolation(t *testing.T) {
+	s := newMCPTestServer(t)
+	s.fixture.hub.mu.Lock()
+	s.fixture.hub.nodes["n1"].info.SafeDeploy = true
+	s.fixture.hub.nodes["n1"].info.ControlFiles = true
+	origWrite := s.fixture.hub.nodes["n1"].conn.writeFn
+	conn := s.fixture.hub.nodes["n1"].conn
+	s.fixture.hub.mu.Unlock()
+	conn.writeFn = func(m *proto.Message) error {
+		if m.Action == proto.ActionList {
+			go func() {
+				conn.pendingMu.Lock()
+				ch := conn.pending[m.ID]
+				delete(conn.pending, m.ID)
+				conn.pendingMu.Unlock()
+				if ch != nil {
+					ch <- &proto.Message{Type: proto.TypeResp, ID: m.ID, OK: true, Data: json.RawMessage(`[{"name":"app","state":"running"}]`)}
+				}
+			}()
+			return nil
+		}
+		return origWrite(m)
+	}
+
+	token := s.token("限流测试", "admin", false)
+	prompt, isError := s.call(token, "jarpilot_large_upload", map[string]any{"machine": "n1", "service": "app"})
+	if isError {
+		t.Fatal(prompt)
+	}
+	jarTicket := regexp.MustCompile(`jpupl_[A-Za-z0-9_-]+`).FindString(prompt)
+
+	doFrom := func(remote, method, path, tok, contentType string, body io.Reader) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://ctl.example"+path, body)
+		r.RemoteAddr = remote
+		r.Header.Set("Authorization", "Bearer "+tok)
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. 8 forged jpupl_ attempts trigger 401 and lock out the 9th attempt with 429 Too Many Requests.
+	for i := 0; i < authFailureLimit; i++ {
+		w := doFrom("10.9.0.1:4000", http.MethodPost, "/api/nodes/n1/services/app/jar", fmt.Sprintf("jpupl_forged_%d", i), "", nil)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: got %d, want 401", i+1, w.Code)
+		}
+	}
+	if w := doFrom("10.9.0.1:4000", http.MethodPost, "/api/nodes/n1/services/app/jar", jarTicket, "", nil); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("9th attempt after 8 forged tickets: got %d, want 429", w.Code)
+	}
+
+	// 2. Valid jpupl_ hitting wrong paths (> authFailureLimit times) returns 403 without tripping the brute-force limiter.
+	for i := 0; i < authFailureLimit+4; i++ {
+		w := doFrom("10.9.0.2:4000", http.MethodGet, "/api/nodes", jarTicket, "", nil)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("wrong-path attempt %d: got %d, want 403", i+1, w.Code)
+		}
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "app.jar")
+	_, _ = fw.Write([]byte("PK\x03\x04ok"))
+	_ = mw.Close()
+	if w := doFrom("10.9.0.2:4000", http.MethodPost, "/api/nodes/n1/services/app/jar", jarTicket, mw.FormDataContentType(), &buf); w.Code != http.StatusOK {
+		t.Fatalf("valid upload after >8 scope-refused calls failed: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestMCPUploadTicketDynamicLifecycleAndSamePathGet(t *testing.T) {
+	s := newMCPTestServer(t)
+	s.fixture.hub.mu.Lock()
+	s.fixture.hub.nodes["n1"].info.SafeDeploy = true
+	s.fixture.hub.nodes["n1"].info.ControlFiles = true
+	origWrite := s.fixture.hub.nodes["n1"].conn.writeFn
+	conn := s.fixture.hub.nodes["n1"].conn
+	s.fixture.hub.mu.Unlock()
+	conn.writeFn = func(m *proto.Message) error {
+		if m.Action == proto.ActionList {
+			go func() {
+				conn.pendingMu.Lock()
+				ch := conn.pending[m.ID]
+				delete(conn.pending, m.ID)
+				conn.pendingMu.Unlock()
+				if ch != nil {
+					ch <- &proto.Message{Type: proto.TypeResp, ID: m.ID, OK: true, Data: json.RawMessage(`[{"name":"app","state":"running"}]`)}
+				}
+			}()
+			return nil
+		}
+		return origWrite(m)
+	}
+
+	// P2-2: Ticket expiration is capped by parent token's ExpiresAt when shorter than 30m.
+	now := time.Now().UTC().Truncate(time.Second)
+	_, shortView, err := s.fixture.api.mcp.create("短效父令牌", "admin", "admin", false, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortExp := now.Add(90 * time.Second)
+	s.fixture.api.mcp.mu.Lock()
+	for i := range s.fixture.api.mcp.file.Tokens {
+		if s.fixture.api.mcp.file.Tokens[i].ID == shortView.ID {
+			s.fixture.api.mcp.file.Tokens[i].ExpiresAt = &shortExp
+		}
+	}
+	s.fixture.api.mcp.mu.Unlock()
+	_, ticketExp, err := s.fixture.api.mcp.issueUploadTicket(shortView.ID, "/api/nodes/n1/jdks", now)
+	if err != nil || !ticketExp.Equal(shortExp) {
+		t.Fatalf("ticket expiration = %v (err=%v), want capped at parent %v", ticketExp, err, shortExp)
+	}
+
+	// P2-1: 64 KiB container request field allowed, IPv6 host brackets preserved, URI brackets escaped for curl globbing.
+	adminToken := s.token("管理助手", "admin", false)
+	s.fixture.api.cfg.PublicURL = "http://[::1]:7700"
+	largeReqJSON := `{"name":"c1","padding":"` + strings.Repeat("x", 10000) + `"}`
+	containerPrompt, isError := s.call(adminToken, "jarpilot_large_upload", map[string]any{
+		"path":   "/api/nodes/n1/containers?tag=[v1]",
+		"fields": map[string]any{"request": largeReqJSON},
+	})
+	s.fixture.api.cfg.PublicURL = ""
+	if isError || !strings.Contains(containerPrompt, `"http://[::1]:7700/api/nodes/n1/containers?tag=%5Bv1%5D"`) {
+		t.Fatalf("IPv6 host or curl globbing escape failed: isError=%v prompt=%q", isError, containerPrompt)
+	}
+
+	// Same-path GET interception: /api/nodes/n1/jdks supports both GET and POST(upload), but jpupl_ only permits POST.
+	jdkPrompt, isError := s.call(adminToken, "jarpilot_large_upload", map[string]any{"path": "/api/nodes/n1/jdks"})
+	if isError {
+		t.Fatal(jdkPrompt)
+	}
+	jdkTicket := regexp.MustCompile(`jpupl_[A-Za-z0-9_-]+`).FindString(jdkPrompt)
+	getReq := httptest.NewRequest(http.MethodGet, "http://ctl.example/api/nodes/n1/jdks", nil)
+	getReq.RemoteAddr = "10.1.2.3:50000"
+	getReq.Header.Set("Authorization", "Bearer "+jdkTicket)
+	getW := httptest.NewRecorder()
+	s.h.ServeHTTP(getW, getReq)
+	if getW.Code != http.StatusForbidden {
+		t.Fatalf("GET on upload path with jpupl_ ticket: got %d, want 403 (%s)", getW.Code, getW.Body.String())
+	}
+
+	// Create operator account, grant n1, mint jpupl_, and exercise dynamic state changes.
+	createOps, _ := json.Marshal(map[string]string{"username": "ops_dyn", "role": "operator", "password": "ops-dyn-password-123"})
+	if w := basicRequest(t, s.h, http.MethodPost, "/api/users", "admin", mcpTestAdmin, createOps); w.Code != http.StatusCreated {
+		t.Fatalf("create ops_dyn: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, s.h, http.MethodPut, "/api/users/ops_dyn/nodes", "admin", mcpTestAdmin, []byte(`{"all_nodes":false,"node_ids":["n1"]}`)); w.Code != http.StatusOK {
+		t.Fatalf("grant ops_dyn n1: %d %s", w.Code, w.Body.String())
+	}
+	opsToken := s.token("动态运维", "ops_dyn", false)
+	opsPrompt, isError := s.call(opsToken, "jarpilot_large_upload", map[string]any{"machine": "n1", "service": "app"})
+	if isError {
+		t.Fatal(opsPrompt)
+	}
+	opsTicket := regexp.MustCompile(`jpupl_[A-Za-z0-9_-]+`).FindString(opsPrompt)
+
+	uploadJar := func(remote string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, _ := mw.CreateFormFile("file", "app.jar")
+		_, _ = fw.Write([]byte("PK\x03\x04jar"))
+		_ = mw.Close()
+		r := httptest.NewRequest(http.MethodPost, "http://ctl.example/api/nodes/n1/services/app/jar", &buf)
+		r.RemoteAddr = remote
+		r.Header.Set("Authorization", "Bearer "+opsTicket)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, r)
+		return w
+	}
+
+	// Non-LAN client rejected when LANOnly=true.
+	if w := uploadJar("203.0.113.55:9000"); w.Code != http.StatusForbidden {
+		t.Fatalf("non-LAN jpupl_ upload: got %d, want 403", w.Code)
+	}
+	// Turning MCP off rejects existing jpupl_ immediately.
+	s.settings(false, true)
+	if w := uploadJar("10.1.2.3:9000"); w.Code != http.StatusForbidden {
+		t.Fatalf("MCP disabled jpupl_ upload: got %d, want 403", w.Code)
+	}
+	s.settings(true, true)
+	if w := uploadJar("10.1.2.3:9000"); w.Code != http.StatusOK {
+		t.Fatalf("re-enabled MCP jpupl_ upload: got %d %s", w.Code, w.Body.String())
+	}
+	// Revoking node n1 visibility from ops_dyn rejects with 404.
+	if w := basicRequest(t, s.h, http.MethodPut, "/api/users/ops_dyn/nodes", "admin", mcpTestAdmin, []byte(`{"all_nodes":false,"node_ids":[]}`)); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	if w := uploadJar("10.1.2.3:9000"); w.Code != http.StatusNotFound {
+		t.Fatalf("revoked node access jpupl_ upload: got %d, want 404", w.Code)
+	}
+	// Restore node access, then downgrade ops_dyn role to viewer -> 403.
+	if w := basicRequest(t, s.h, http.MethodPut, "/api/users/ops_dyn/nodes", "admin", mcpTestAdmin, []byte(`{"all_nodes":false,"node_ids":["n1"]}`)); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	if w := basicRequest(t, s.h, http.MethodPost, "/api/users/ops_dyn/role", "admin", mcpTestAdmin, []byte(`{"role":"viewer"}`)); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	if w := uploadJar("10.1.2.3:9000"); w.Code != http.StatusForbidden {
+		t.Fatalf("downgraded viewer jpupl_ upload: got %d, want 403", w.Code)
 	}
 }

@@ -366,12 +366,20 @@ function openAccountNodeAccess(username) {
   document.getElementById('accountAllNodes').checked = !!user.all_nodes;
   document.getElementById('accountNodeSearch').value = '';
   const selected = new Set(user.node_ids || []);
+  const knownIds = new Set(accountNodeCatalog.map(n => n.id));
   const groupNames = new Map(accountNodeGroups.map(group => [group.id, group.name]));
-  document.getElementById('accountNodeChoices').innerHTML = accountNodeCatalog.length ? accountNodeCatalog.map(n => {
-    const name = n.label || n.name || n.id, group = n.child ? '下级 · ' + n.child.path.join(' / ') + (n.child.group ? ' · ' + n.child.group : '') : n.group_id ? groupNames.get(n.group_id) || n.group_id : '根目录', meta = [n.ip || n.id, n.online ? '在线' : '离线'].join(' · ');
+  const catalogChoices = accountNodeCatalog.map(n => {
+    const name = n.label || n.name || n.id, group = n.child ? '下级 · ' + (n.child.path || [n.child.name || n.child.id]).join(' / ') + (n.child.group ? ' · ' + n.child.group : '') : n.group_id ? groupNames.get(n.group_id) || n.group_id : '根目录', meta = [n.ip || n.id, n.online ? '在线' : '离线'].join(' · ');
     const search = [name, n.name, n.ip, n.id, group].filter(Boolean).join(' ').toLocaleLowerCase();
     return `<label class="node-access-item" data-search="${esc(search)}" title="${esc(name)} · ${esc(group)} · ${esc(meta)}"><input class="account-node-choice" type="checkbox" value="${esc(n.id)}" onchange="updateAccountNodeCount()" ${selected.has(n.id) ? 'checked' : ''}><span class="node-access-copy"><span class="node-access-name">${esc(name)}</span><span class="node-access-meta"><span class="node-access-group">${esc(group)}</span> · ${esc(meta)}</span></span></label>`;
-  }).join('') : '<div class="d-note">暂无已登记机器</div>';
+  });
+  const missingChoices = (user.node_ids || []).filter(id => id && !knownIds.has(id) && knownIds.add(id)).map(id => {
+    const group = '已授权机器（下级暂未同步或已移除）', meta = id;
+    const search = [id, group].join(' ').toLocaleLowerCase();
+    return `<label class="node-access-item" data-search="${esc(search)}" title="${esc(id)} · ${esc(group)}"><input class="account-node-choice" type="checkbox" value="${esc(id)}" onchange="updateAccountNodeCount()" checked><span class="node-access-copy"><span class="node-access-name">${esc(id)}</span><span class="node-access-meta"><span class="node-access-group">${esc(group)}</span> · ${esc(meta)}</span></span></label>`;
+  });
+  const allChoices = catalogChoices.concat(missingChoices);
+  document.getElementById('accountNodeChoices').innerHTML = allChoices.length ? allChoices.join('') : '<div class="d-note">暂无已登记机器</div>';
   accountAllNodesChanged();
   filterAccountNodeChoices();
   const panel = document.getElementById('accountNodeAccess');

@@ -36,6 +36,10 @@ func (a *apiServer) childAccessError(ctx context.Context, r *http.Request, state
 		if !canManage(role) {
 			return forbidden("仅超级管理员或管理员可管理磁盘")
 		}
+	case "system-packages":
+		if !a.mayRunTerminal(r) {
+			return forbidden("仅超级管理员或管理员可执行终端命令")
+		}
 	case "terminal":
 		if !a.mayRunTerminal(r) {
 			return forbidden("仅超级管理员或管理员可执行终端命令")
@@ -70,6 +74,13 @@ func (a *apiServer) childAccessError(ctx context.Context, r *http.Request, state
 	case "containers":
 		if !a.mayDeployContainers(r) {
 			return forbidden("当前账号无权部署容器")
+		}
+	case "binary-service":
+		// Per-kind checks ("service.add.cache" vs "service.add.storage") run
+		// against fields["kind"] in proxyCheckedChildBinaryService and
+		// proxyChildStagedUpload once multipart/staged fields are parsed.
+		if post && !a.callerHasAction(r, "service.add.cache") && !a.callerHasAction(r, "service.add.storage") {
+			return forbidden("当前账号无权部署缓存或文件服务")
 		}
 	case "jdks":
 		if post && seg(2) == "certs" && !canManage(role) {

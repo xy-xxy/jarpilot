@@ -194,6 +194,12 @@ func (a *apiServer) handleUser(w http.ResponseWriter, r *http.Request) {
 		for _, node := range a.hub.Nodes() {
 			known[node.ID] = true
 		}
+		for _, id := range a.children.nodeIDs() {
+			known[id] = true
+		}
+		for _, id := range a.accounts.nodeIDs(parts[0]) {
+			known[id] = true
+		}
 		for _, id := range in.NodeIDs {
 			if !known[id] {
 				writeErr(w, http.StatusBadRequest, fmt.Errorf("机器 %q 不存在", id))

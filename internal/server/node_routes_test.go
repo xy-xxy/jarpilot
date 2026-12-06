@@ -28,9 +28,10 @@ func TestNodeRouteTableMatchesLegacyDispatch(t *testing.T) {
 		"download-folder", "upload", "system-time", "machine-env", "remote-web", "nacos", "console", "group", "label", "reboot",
 		"cancel", "sysinfo", "nginx", "existing-service", "db", "tomcat", "binary-service", "jdks", "agent", "jar-preflight",
 		"agentlog", "export", "clear", "logs", "start", "stop", "restart", "jar", "file", "files", "backups", "delete", "note",
-		"webdir", "rollback", "backup", "rename", "read", "mkdir", "move", "write", "remove-plan", "disks", "dirs", "mount", "database", "output", "containers", "container", "install"}
+		"webdir", "rollback", "backup", "rename", "read", "mkdir", "move", "write", "remove-plan", "disks", "dirs", "mount", "system-packages", "preflight", "database", "output", "containers", "container", "install"}
 	// Endpoints added since: the former chain answered 404.
 	added := map[string]bool{"services/*/remove-plan|GET": true, "disks|GET": true, "disks/dirs|POST": true, "disks/mount|POST": true,
+		"system-packages|GET": true, "system-packages/preflight|POST": true, "system-packages/install|POST": true, "system-packages/output|GET": true, "system-packages/cancel|POST": true,
 		"services/+/nacos/database|": true, "nacos/database|": true,
 		"terminal/start|POST": true, "terminal/output/+|GET": true, "terminal/stop/+|POST": true,
 		"containers|GET": true, "containers|POST": true, "services/+/container|POST": true,

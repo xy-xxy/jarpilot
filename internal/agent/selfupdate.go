@@ -52,6 +52,9 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 	if c.mgr.UpgradeInProgress() {
 		return nil, fmt.Errorf("Agent 已在交接进程，请等待重新上线")
 	}
+	if c.sysPkgInstalling() {
+		return nil, fmt.Errorf("当前正在安装系统包，请等待安装完成后再升级 Agent")
+	}
 	if err := c.mgr.BeginUpgradePending(); err != nil {
 		return nil, err
 	}

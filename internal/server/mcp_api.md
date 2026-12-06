@@ -1,11 +1,11 @@
-# JarPilot HTTP API reference (for `jarpilot_api` and `jarpilot_upload`)
+# JarPilot HTTP API reference (for `jarpilot_api`, `jarpilot_upload` and `jarpilot_large_upload`)
 
 Items marked `(unverified)` were not confirmed in code; check the response before relying on them.
 
 ## Conventions
 
 - **Base path**: every path below starts with `/api/`. When the server runs with a `base_path`, it prefixes all paths. Send only the path, like `/api/nodes`.
-- **Auth**: requests run as the account the MCP token is bound to, with that account's role, operation permissions and visible machines; a read-only token may only GET (and the POST endpoints that only read). Outside MCP, the same token works as `Authorization: Bearer <token>` on these endpoints, e.g. for large uploads with curl: `curl -H "Authorization: Bearer <token>" -F "note=..." -F "file=@app.jar" "http://<server>/api/nodes/<id>/services/<name>/jar?restart=1"`.
+- **Auth**: requests run as the account the MCP token is bound to, with that account's role, operation permissions and visible machines; a read-only token may only GET (and the POST endpoints that only read). Outside MCP, the same `jpmcp_…` token—or a 30-minute, single-path `jpupl_…` ticket minted by `jarpilot_large_upload`—works as `Authorization: Bearer <token>` on upload endpoints (up to 2 GiB, including staged chunked uploads), e.g. `curl -H "Authorization: Bearer <token>" -F "note=..." -F "file=@app.jar" "http://<server>/api/nodes/<id>/services/<name>/jar?restart=1"`.
 - **Bodies**: JSON (`Content-Type: application/json`) unless the entry says **multipart**. Ordinary bodies are limited to 4 MiB. Upload endpoints (marked `upload`) stream up to 2 GiB. Many handlers decode with `DisallowUnknownFields`, so send only the listed fields. A body must be one JSON object with nothing after it.
 - **Multipart uploads**: send the form fields **before** the `file` part. The server reads fields until it reaches the part named `file`, and ignores everything after it. Each text field is limited to 4096 bytes (`request`: 64 KiB, `license`: 64 KiB). If no `filename` field is sent, the server takes the file part's filename. Several handlers pick the format from the filename extension (`.zip`, `.tar.gz`, `.tgz`, `.gz`, `.rpm`, `.jar`), so pass a correct filename. Chunked ("staged") upload is an alternative; see the appendix.
 - **Responses**: JSON. Agent replies are passed through unchanged. Success bodies are often `{"result":"ok"}` (or `created`, `updated`, `installed`, `changed`, `deleted`, `saved`).
@@ -23,7 +23,7 @@ Items marked `(unverified)` were not confirmed in code; check the response befor
 - **Node IDs**: local machines have 12 lowercase hex characters (Agent `node_id`). Child-server machines appear in `GET /api/nodes` as `<childID>~<childNodeID>`, where childID is 8 hex characters, and can nest (`a~b~node`). They use exactly the same `/api/nodes/{id}/...` endpoints, and the parent forwards them to the child, which applies its stored account's permissions. Exceptions: `POST /api/nodes/{child~id}/group` → 409, and only endpoints this server itself knows are forwarded.
 - **Names in paths**: service names match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`. Escape every path segment with `encodeURIComponent` (the UI does). The server splits the decoded path on `/`, so names containing `/` cannot be addressed. JDK, DB-connection, and role names are path segments too.
 - **Service scope** (file APIs): `""` = the service base directory (the JAR's directory or `workdir`). `web` / `web:N` = the Nth entry of `web_dirs`, where `web` means the first. Paths inside a scope are relative. Machine files use absolute paths.
-- **Capability flags**: `GET /api/nodes` returns per-machine booleans such as `safe_deploy`, `terminal_stream`, `machine_files`, `containers`, `disk_mount`, `nacos_install`, `binary_service_install`, `web_backups`, `backup_notes`, `db_data`, and `file_download`. If the needed flag is false, the endpoint answers 400 or 409 with a message to upgrade the Agent.
+- **Capability flags**: `GET /api/nodes` returns per-machine booleans such as `safe_deploy`, `terminal_stream`, `machine_files`, `containers`, `disk_mount`, `system_packages`, `nacos_install`, `binary_service_install`, `web_backups`, `backup_notes`, `db_data`, and `file_download`. If the needed flag is false, the endpoint answers 400 or 409 with a message to upgrade the Agent.
 - **Permissions**: each entry lists `act:` (the operation permission that non-GET requests need; `a|b` means either one), `menu:` (needed for GET), and these flags:
   - `admin-only`: only the super admin may mutate.
   - `upload`: the body may be up to 2 GiB.
@@ -37,6 +37,7 @@ Items marked `(unverified)` were not confirmed in code; check the response befor
   - Agent upgrade: the `agent_upgrading` flag in `/api/nodes`.
   - Machine reboot: `GET reboot`.
   - Terminal commands: `terminal/output`.
+  - System package installation: `system-packages/output`.
 - **Not available through MCP** (browser plumbing and HTML proxies):
   - Sign-in and crypto: `/login`, `/api/login`, `/api/logout`, `/api/crypto/key`.
   - Static and agent channels: `/assets/*`, `/ws/agent`, `/api/files/{id}` (Agent token only).
@@ -374,6 +375,28 @@ All disk endpoints require `mgr` (even GET), act machine.terminal, and the `disk
   - `persist` takes no mount_point.
 - Response `{device, mount_point, fstype, uuid, formatted?, persistent?, warning?}`.
 
+## System packages (Linux)
+
+All system-package endpoints require `mgr` (even GET), act machine.terminal, and the `system_packages` capability. Installing packages requires a Linux Agent running as root; installation is irreversible.
+
+`GET /api/nodes/{id}/system-packages`: target Linux environment, package managers, and current/last batch state.
+- Response `{supported, reason?, os, arch, machine_arch?, os_name?, os_version?, kernel_version?, package_family?:"rpm"|"deb", managers?:[…], batch?:SystemPkgBatchView}`.
+- SystemPkgBatchView: `{batch_id, state:"preflight_ready|installing|succeeded|failed", archive_name, format:"rpm|deb", tool, total_packages, new_packages?:[SystemPkgItem], upgrade_packages?:[SystemPkgItem], core_warnings?:[…], preflight_output?, expires_at?, started_at?, finished_at?, error?, changed_packages?:[SystemPkgItem], executables?:[…], output_offset?}`.
+
+`POST /api/nodes/{id}/system-packages/preflight`: upload an offline package bundle and run an offline dry-run preflight. **multipart**, upload.
+- Fields: `filename` (`.tar.gz`, `.tgz`, or `.zip`, before `file`), `file` (archive of `.rpm` or `.deb` packages, at most 2 GiB, no mixed formats). Packages already installed on the host at the same or newer version are skipped automatically; nothing is installed during preflight.
+- Response: SystemPkgBatchView (`state:"preflight_ready"`, staged for 30 minutes).
+
+`POST /api/nodes/{id}/system-packages/install`: start asynchronous offline batch installation of a preflighted batch.
+- Body `{batch_id*}`. Holds the node's mutation lock until installation finishes.
+- Response: SystemPkgBatchView (`state:"installing"`).
+
+`GET /api/nodes/{id}/system-packages/output?batch_id=<id>&offset=<int>&wait=<0–20>`: read streamed installation output from `offset` (default 0), waiting up to `wait` seconds (default 0).
+- Response `{batch_id, state, data?, offset, truncated?, done, exit_code, error?, batch?:SystemPkgBatchView}`. `batch` (including `changed_packages` and `executables`) is attached when `done:true`.
+
+`POST /api/nodes/{id}/system-packages/cancel`: discard a staged `preflight_ready` batch and remove its temporary files on the Agent.
+- Body `{batch_id?}` (or empty). Fails with 502 if a batch is already `installing`. Response `{result:"ok"}`.
+
 ## Machine settings, time, reboot
 
 `GET /api/nodes/{id}/machine-env`: Agent-wide environment variables for managed services. Needs `machine_env`; ops.
@@ -412,7 +435,7 @@ All disk endpoints require `mgr` (even GET), act machine.terminal, and the `disk
 
 `DELETE /api/nodes/{id}/jdks/{name}/registration`: unregister an external JDK.
 
-`POST /api/nodes/{id}/jdks/{name}/certs`: import a CA certificate into that JDK's truststore. **multipart**. `mgr`; needs `jdk_cert_import`.
+`POST /api/nodes/{id}/jdks/{name}/certs`: import a CA certificate into that JDK's truststore. **multipart**, upload. `mgr`; needs `jdk_cert_import`.
 - Fields `alias`, `store_password`, `file` (CRT, at most 1 MiB).
 
 ## Reverse proxy (nginx / Crest)
@@ -475,8 +498,8 @@ Connections are stored on the Agent. Types come from the node's `db_types`; Agen
 `GET /api/nodes/{id}/db/{name}/ping?expected=` (or POST `{expected}`): test the connection. Timeout 30 s.
 
 `POST /api/nodes/{id}/db/{name}/query`: run SQL or a Redis command. act database.query.
-- Body `{query* (at most 65536 bytes; SQL, or a Redis command line), expected?, batch?:bool}`. Timeout 60 s; 120 s for batch.
-- SQL SELECT → `{columns, rows, truncated}`. Other SQL → `{affected, text}`. `batch` (multiple statements; needs `sql_batch`) → `{results:[…]}`. Redis → `{text}`.
+- Body `{query* (at most 1 MiB (1048576 bytes); SQL, or a Redis command line), expected?, batch?:bool}`. Timeout 60 s; 210 s for batch.
+- SQL SELECT → `{columns, rows, truncated}` (at most 500 rows). Other SQL → `{affected, text}`. `batch` (2–200 statements in one transaction; needs `sql_batch`) → `{results:[…]}` (at most 500 rows across the batch). Redis → `{text}`.
 
 `GET /api/nodes/{id}/db/{name}/data`: structured reads. Needs `db_data`.
 - Query: `op` = `tables`, `schema`, `rows`, `get`, or `scan`, plus `expected` and the parameters for the op:
@@ -570,7 +593,7 @@ It cannot be cancelled once a single step has been sent to the Agent, nor at all
 `POST /api/users/{username}/reset`: set an account's password. Body `{password}`. Ends that account's sessions.
 
 `PUT /api/users/{username}/nodes`: set which machines an account sees. admin only.
-- Body `{all_nodes:bool, node_ids:[…]}`. IDs must be local machines; child IDs: (unverified).
+- Body `{all_nodes:bool, node_ids:[…]}` (local and child machine IDs, such as `<childID>~<nodeID>`; empty when `all_nodes` is true).
 
 `DELETE /api/users/{username}`: delete an account (not the caller's own).
 

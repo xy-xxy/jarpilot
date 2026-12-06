@@ -98,6 +98,12 @@ func (a *apiServer) handleStagedUpload(w http.ResponseWriter, r *http.Request, p
 		if input.Fields["filename"] == "" {
 			input.Fields["filename"] = input.Filename
 		}
+		if isBinaryServiceNodePath(r.URL.Path) {
+			if code, err := a.binaryServiceKindError(r, input.Fields["kind"]); err != nil {
+				writeErr(w, code, err)
+				return
+			}
+		}
 		var random [8]byte
 		if _, err := rand.Read(random[:]); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)

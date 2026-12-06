@@ -75,7 +75,8 @@ claude mcp add --transport http jarpilot http://控制端IP:7700/mcp --header "A
 | `jarpilot_run_command` | 在机器上执行命令 | — | 执行一条 shell 命令，和网页“终端”相同 |
 | `jarpilot_command_output` | 读取或停止正在执行的命令 | — | 继续读取长时间运行的命令输出，或中断命令 |
 | `jarpilot_api` | 调用控制端接口 | ✓ | 调用任意 `/api/` 接口，网页上的操作都能完成（只读令牌只能查看） |
-| `jarpilot_upload` | 上传文件到控制端接口 | — | 发布 JAR、上传配置文件等，单个文件最多 16 MiB |
+| `jarpilot_upload` | 上传文件到控制端接口 | — | 发布小体积 JAR、上传配置文件等，单个文件最多 16 MiB |
+| `jarpilot_large_upload` | 大文件直接上传提示 | — | 超过 16 MiB 的大文件或本机安装包（最大 2 GiB），生成含 30 分钟单路径临时上传凭证的 `curl` 直传命令 |
 | `jarpilot_api_reference` | 查询控制端接口说明 | ✓ | 查接口路径、参数和返回字段 |
 
 前 6 个工具覆盖最常用的操作，AI 不用查接口就能用。其余功能（部署、配置文件、机器文件、数据库、Nginx、JDK、发布与回退、下级控制端、升级等）通过 `jarpilot_api` 调用，AI 会先用 `jarpilot_api_reference` 查路径和字段。
@@ -255,7 +256,7 @@ Content-Disposition: …（只有下载类接口才有这一行）
 | `fields` | 对象 | 和文件一起提交的表单字段，如 `{"note": "修复登录"}` |
 | `file_field` | 字符串 | 文件字段名，默认 `file` |
 
-- 文件解码后最多 16 MiB。更大的文件用 curl 带同一个令牌直接上传，见第 7 节。
+- 文件解码后最多 16 MiB。超过 16 MiB 的大文件或本机磁盘上的安装包不要转 base64，请调用 `jarpilot_large_upload` 获取带临时上传凭证的 `curl` 直传命令（若误调 `jarpilot_upload` 传入超限内容或未传内容，也会直接返回该 `curl` 命令）。
 - 查询参数直接写在 path 里，例如 `…/jar?restart=1&verify=1`。
 - 表单字段先于文件发送，与网页上传的顺序相同。
 
@@ -270,7 +271,24 @@ Content-Disposition: …（只有下载类接口才有这一行）
 }
 ```
 
-### 3.9 jarpilot_api_reference（查询控制端接口说明）
+### 3.9 jarpilot_large_upload（大文件直接上传提示）
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `machine` | 字符串 | 机器 ID 或唯一名称/备注名；与 `service` 一起传时自动生成发布 JAR 路径 |
+| `service` | 字符串 | 服务名（配合 `machine` 生成 `/api/nodes/{id}/services/{name}/jar`） |
+| `path` | 字符串 | 任意上传接口路径（以 `/api/` 开头，可带查询串），如 `/api/nodes/{id}/jdks`、`/api/nodes/{id}/system-packages/preflight` |
+| `local_file` | 字符串 | 本机待上传文件路径，默认 `app.jar` |
+| `restart` | 布尔 | 发布 JAR 时是否替换后重启（`machine`+`service` 模式默认 `true`） |
+| `verify` | 布尔 | 发布 JAR 时是否等待健康检查并在失败时自动回滚 |
+| `fields` | 对象 | 与文件一起提交的表单字段，生成的 `curl` 中自动排在文件字段之前 |
+| `file_field` | 字符串 | 文件字段名，默认 `file` |
+
+- 用于上传超过 16 MiB 的大文件或本机现成安装包（单个文件最大 2 GiB），避免 AI 读取大文件转 base64。
+- 传入目标路径（或 `machine` + `service`）且当前账号对该路径有上传权限时，签发一个 **30 分钟内仅对该上传接口路径有效** 的临时凭证 `jpupl_…`，返回可直接在本机终端执行的 `curl` 命令（不会回显永久 `jpmcp_…` 令牌明文；用户手里的原 `jpmcp_…` 令牌同样有效）。
+- 不传任何路径参数时，返回常用大文件上传接口一览与标准 `curl` 命令模板。
+
+### 3.10 jarpilot_api_reference（查询控制端接口说明）
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
@@ -279,7 +297,7 @@ Content-Disposition: …（只有下载类接口才有这一行）
 
 不带参数时返回通用约定和章节目录。内容是英文，供 AI 阅读，原文是源码里的 `internal/server/mcp_api.md`，随程序一起编译。
 
-章节：Conventions、Identity、Machines (nodes)、Services、Deployment by service kind、Files of a service、Releases and backups (JAR)、Machine files、Terminal、Disks (Linux)、Machine settings, time, reboot、JDKs、Reverse proxy (nginx / Crest)、Databases、Logs、Monitoring、Operations、Audit、Accounts and roles、Machine groups and order、Dial、Child servers、Agent upgrade、Server info, upgrade, backup, logs、Downloads、Appendix A: ServiceSpec、Appendix B: Staged (chunked) upload。
+章节：Conventions、Identity、Machines (nodes)、Services、Deployment by service kind、Files of a service、Releases and backups (JAR)、Machine files、Terminal、Disks (Linux)、System packages (Linux)、Machine settings, time, reboot、JDKs、Reverse proxy (nginx / Crest)、Databases、Logs、Monitoring、Operations、Audit、Accounts and roles、Machine groups and order、Dial、Child servers、Agent upgrade、Server info, upgrade, backup, logs、Downloads、Appendix A: ServiceSpec、Appendix B: Staged (chunked) upload。
 
 ---
 
@@ -355,6 +373,7 @@ Content-Disposition: …（只有下载类接口才有这一行）
 | `GET …/machine-files/download`、`…/download-folder`；`POST …/machine-files/upload` | 下载文件、整个文件夹打包下载、上传文件 |
 | `POST /api/nodes/{id}/terminal/start`、`GET …/terminal/output/{cmdId}`、`POST …/terminal/stop/{cmdId}` | 执行命令（`jarpilot_run_command` 就是调用这三个接口） |
 | `GET /api/nodes/{id}/disks`、`POST …/disks/dirs`、`…/disks/mount` | Linux 磁盘查看、挂载、格式化 |
+| `GET /api/nodes/{id}/system-packages`、`POST …/preflight`、`POST …/install`、`GET …/output`、`POST …/cancel` | Linux 离线系统包环境查看、上传归档预检、确认批量安装、读取流式输出、取消预检暂存 |
 | `GET/PUT /api/nodes/{id}/machine-env` | 机器级环境变量 |
 | `GET/POST /api/nodes/{id}/system-time` | 查看或设置时间和时区 |
 | `GET/POST /api/nodes/{id}/reboot`、`…/reboot/cancel` | 重启机器（约 1 分钟后）、取消重启 |
@@ -377,7 +396,7 @@ Content-Disposition: …（只有下载类接口才有这一行）
 | `GET /api/nodes/{id}/db` | 数据库连接列表（不含密码） |
 | `POST /api/nodes/{id}/db`、`…/db/{conn}/rename`、`DELETE …/db/{conn}` | 新建、修改、改名、删除连接 |
 | `GET …/db/{conn}/ping` | 测试连接 |
-| `POST …/db/{conn}/query` | 执行 SQL 或 Redis 命令，`{query, expected?, batch?}` |
+| `POST …/db/{conn}/query` | 执行 SQL 或 Redis 命令，`{query, expected?, batch?}`（`query` 最大 1 MiB，`batch` 事务支持 2–200 条 SQL，最多返回 500 行） |
 | `GET/POST …/db/{conn}/data` | 按表浏览、筛选、增删改数据，Redis 键浏览 |
 
 ### 4.8 日志、监控、操作任务
@@ -489,7 +508,7 @@ curl -s $U -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
 
 ## 7. 用令牌直接调用 REST 接口（传大文件）
 
-MCP 令牌也可以作为 `Authorization: Bearer` 直接调用 `/api/` 接口，权限和限制与通过 MCP 调用相同（包括第 5 节）。超过 16 MiB 的文件用这种方式上传：
+MCP 令牌也可以作为 `Authorization: Bearer` 直接调用 `/api/` 接口，权限和限制与通过 MCP 调用相同（包括第 5 节）。超过 16 MiB 的文件（最大 2 GiB）用这种方式上传；AI 助手可直接调用 `jarpilot_large_upload` 生成带 30 分钟单路径临时凭证 `jpupl_…` 的可执行 `curl` 命令（手工脚本用原 `jpmcp_…` 令牌同样有效）：
 
 ```bash
 # 发布 JAR，替换后重启，等健康检查，失败自动回退
@@ -498,7 +517,7 @@ curl -H "Authorization: Bearer $T" -F "note=修复导出超时" -F "file=@yx-adm
 ```
 
 - 表单字段要写在 `file` 前面。
-- 上传接口单个文件最大 2 GiB。慢网或经跳板转发时，可以改用分片上传（每片 2 MiB，可并发、可重试），步骤见接口说明的 Appendix B。
+- 上传接口单个文件最大 2 GiB。慢网或经跳板转发时，可以改用分片上传（每片 512 KiB，可并发、可重试，`jpupl_…` 临时凭证对同一上传路径的分片上传同样有效），步骤见接口说明的 Appendix B。
 - 用 REST 直接调用的操作，在操作记录里同样标注令牌名。
 
 ## 8. 报错说明
@@ -544,13 +563,15 @@ curl -H "Authorization: Bearer $T" -F "note=修复导出超时" -F "file=@yx-adm
 | 项目 | 限制 |
 |---|---|
 | 单个 MCP 请求体 | 24 MiB |
-| `jarpilot_upload` 文件大小 | 解码后 16 MiB |
+| `jarpilot_upload` 文件大小 | 解码后 16 MiB（超限文件用 `jarpilot_large_upload` 生成 `curl` 流式直传，最大 2 GiB） |
+| 大文件临时上传凭证（`jpupl_…`） | 有效期 30 分钟，仅限签发时的单个上传接口路径（不可用于 `/mcp` 或其他路径），最多同时保留 256 个 |
 | 大请求（超过 1 MiB）并发 | 同时处理 2 个，其余排队 |
 | 工具返回的文本 | 1 MiB；日志 512 KiB（保留最后部分）；接口说明每次 256 KiB |
 | `jarpilot_api` 读取接口响应 | 最多 8 MiB，超过后停止读取 |
 | 命令长度 / 超时 / 单次等待 | 4096 字节 / 1–3600 秒（默认 600） / 0–120 秒（默认 30） |
 | 命令输出 | 每次调用 256 KiB；Agent 保留最后 1 MiB；结束后保留 5 分钟 |
 | 每台机器同时运行的命令 | 16 条 |
+| 数据库命令（`db/{conn}/query`） | `query` 最大 1 MiB；批量事务（`batch`）2–200 条 SQL；单次最多返回 500 行 |
 | 日志行数 | 工具最多 5000 行；`jarpilot_api` 直接调用日志接口最多 10000 行 |
 | 批量消息 | 1–32 条 |
 | 令牌数量 / 名称长度 / 有效期 | 最多 100 个 / 40 个字符 / 0（不过期）到 3650 天 |
@@ -565,6 +586,6 @@ AI 经 MCP 做的操作，在首页“操作记录”和“操作任务”（进
 - **只查看的工具调用**：每次调用记一条，例如“[app-01] 列出机器上的服务”。
 - **被拒绝的尝试**：也会记下，结果为 403，例如 AI 想下载控制端备份被拒。
 - **终端命令**：`jarpilot_run_command` 执行的命令全文记在“执行终端命令”这一条里，命令结束时另记退出码、是否超时或被中断和耗时；页面上两者合并成一行，结果列显示退出码。输出不保存。
-- **数据库命令**：经 `jarpilot_api` 执行的 SQL 或 Redis 命令（`POST …/db/{连接}/query`）完整记下，同一条里带执行结果摘要（返回几行、影响几行或失败原因），查到的数据不保存。命令和提交的内容只有超级管理员能看到（表格里的命令和“详情”）。
+- **数据库命令**：经 `jarpilot_api` 执行的 SQL 或 Redis 命令（`POST …/db/{连接}/query`）记下（超过 64 KiB 时保留前 64 KiB 并注明总字节数），同一条里带执行结果摘要（返回几行、影响几行或失败原因），查到的数据不保存。命令和提交的内容只有超级管理员能看到（表格里的命令和“详情”）。
 
 通过 `GET /api/audit` 读取时，MCP 记录的 `via` 字段为 `MCP · 令牌名`，`tool` 字段为工具的中文名；超级管理员读取时还有 `command`（命令全文）、`query`、`request`（提交的内容，密码等已隐藏），命令结束那条的 `method` 为 `END`，`exit` 里是退出码等，和开始那条用相同的 `command_id` 关联。

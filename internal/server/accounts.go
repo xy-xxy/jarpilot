@@ -232,6 +232,16 @@ func (s *accountStore) allNodes(username string) bool {
 	return ok && accountAllNodes(u)
 }
 
+func (s *accountStore) nodeIDs(username string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.users[username]
+	if !ok {
+		return nil
+	}
+	return append([]string(nil), u.NodeIDs...)
+}
+
 func (s *accountStore) setNodeAccess(username string, all bool, ids []string) error {
 	if len(ids) > 1024 {
 		return fmt.Errorf("单个账号最多授权 1024 台机器")

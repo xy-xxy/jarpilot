@@ -51,6 +51,8 @@ type Connector struct {
 	relayTimeouts map[string]time.Duration
 	relayOrders   map[string]*relayOrder
 	terminals     terminalManager
+	sysPkgOnce    sync.Once
+	sysPkg        *sysPkgManager
 	rebootMu      sync.Mutex
 	rebootAt      time.Time
 	rebootTimer   *time.Timer

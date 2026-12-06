@@ -61,6 +61,8 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		fileID, size = p.FileID, p.Size
 	case proto.ContainerUpdatePayload:
 		fileID, size = p.FileID, p.Size
+	case proto.SystemPkgPreflightPayload:
+		fileID, size = p.FileID, p.Size
 	default:
 		return nil, fmt.Errorf("不支持的文件传输类型")
 	}
@@ -139,6 +141,10 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		p.TransferID = transferID
 		payload = p
 	case proto.ContainerUpdatePayload:
+		p.DownloadBaseURL = base
+		p.TransferID = transferID
+		payload = p
+	case proto.SystemPkgPreflightPayload:
 		p.DownloadBaseURL = base
 		p.TransferID = transferID
 		payload = p

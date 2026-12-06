@@ -187,6 +187,8 @@ func buildRouteTable() []routeRule {
 		{node: "terminal/**", action: "machine.terminal"},
 		// Formatting and mounting is as powerful as a root command.
 		{node: "disks/**", action: "machine.terminal"},
+		{node: "system-packages/preflight", action: "machine.terminal", upload: true},
+		{node: "system-packages/**", action: "machine.terminal"},
 		{node: "machine-files/upload", action: "machine.files", upload: true},
 		{node: "machine-files/**", action: "machine.files"},
 		{node: "web-proxy/**", action: "machine.web"},
@@ -205,6 +207,7 @@ func buildRouteTable() []routeRule {
 		{node: "db/*/rename", action: "database.manage", menu: "database", mutators: allow(post(roleDeveloper))},
 		{node: "db/**", action: "database.manage", menu: "database"},
 		{node: "jdks", action: "jdk.manage", menu: "jdk", upload: true},
+		{node: "jdks/+/certs", action: "jdk.manage", menu: "jdk", upload: true},
 		{node: "jdks/**", action: "jdk.manage", menu: "jdk"},
 		{node: "agentlog/**", action: "service.logs", menu: "logs"},
 		// The preflight only inspects a JAR; adding or registering a JAR service runs it too.

@@ -26,12 +26,15 @@ import (
 // handlers, permissions, machine access and audit as the browser.
 
 const (
-	mcpFileName      = "mcp.json"
-	mcpTokenPrefix   = "jpmcp_"
-	maxMCPTokens     = 100
-	mcpUseSaveEvery  = time.Minute // last-use times are written at most this often
-	maxMCPTokenName  = 40
-	mcpTokenLifetime = 10 * 365 * 24 * time.Hour
+	mcpFileName           = "mcp.json"
+	mcpTokenPrefix        = "jpmcp_"
+	mcpUploadTicketPrefix = "jpupl_"
+	mcpUploadTicketTTL    = 30 * time.Minute
+	maxMCPUploadTickets   = 256
+	maxMCPTokens          = 100
+	mcpUseSaveEvery       = time.Minute // last-use times are written at most this often
+	maxMCPTokenName       = 40
+	mcpTokenLifetime      = 10 * 365 * 24 * time.Hour
 )
 
 type mcpSettings struct {
@@ -75,15 +78,23 @@ type mcpFile struct {
 	Tokens   []mcpToken  `json:"tokens"`
 }
 
+type mcpUploadTicket struct {
+	hash          string
+	parentTokenID string
+	targetPath    string
+	expiresAt     time.Time
+}
+
 type mcpStore struct {
 	path string
 	mu   sync.Mutex
 	file mcpFile
 	// loadErr keeps a damaged mcp.json untouched: MCP stays off and nothing
 	// is saved until it is repaired.
-	loadErr  error
-	lastSave time.Time
-	unsaved  bool
+	loadErr       error
+	lastSave      time.Time
+	unsaved       bool
+	uploadTickets []mcpUploadTicket
 }
 
 var (
@@ -238,6 +249,7 @@ func (s *mcpStore) delete(id string) (mcpToken, error) {
 				s.file.Tokens = previous
 				return mcpToken{}, err
 			}
+			s.dropUploadTicketsForParentLocked(id)
 			return t, nil
 		}
 	}
@@ -267,6 +279,17 @@ func (s *mcpStore) revokeMissing(exists func(username string) bool) error {
 		s.file.Tokens = previous
 		return err
 	}
+	validIDs := make(map[string]bool, len(s.file.Tokens))
+	for _, t := range s.file.Tokens {
+		validIDs[t.ID] = true
+	}
+	keptTickets := s.uploadTickets[:0]
+	for _, ut := range s.uploadTickets {
+		if validIDs[ut.parentTokenID] {
+			keptTickets = append(keptTickets, ut)
+		}
+	}
+	s.uploadTickets = keptTickets
 	return nil
 }
 
@@ -335,4 +358,120 @@ func (s *mcpStore) flush() {
 	if s.unsaved {
 		_ = s.saveLocked()
 	}
+}
+
+func (s *mcpStore) dropUploadTicketsForParentLocked(parentID string) {
+	kept := s.uploadTickets[:0]
+	for _, ut := range s.uploadTickets {
+		if ut.parentTokenID != parentID {
+			kept = append(kept, ut)
+		}
+	}
+	s.uploadTickets = kept
+}
+
+func (s *mcpStore) pruneExpiredUploadTicketsLocked(now time.Time) {
+	kept := s.uploadTickets[:0]
+	for _, ut := range s.uploadTickets {
+		if now.Before(ut.expiresAt) {
+			kept = append(kept, ut)
+		}
+	}
+	s.uploadTickets = kept
+}
+
+// issueUploadTicket mints a short-lived, single-path upload credential bound
+// to parentTokenID so curl commands handed to AI models never echo permanent
+// jpmcp_ tokens in clear text.
+func (s *mcpStore) issueUploadTicket(parentTokenID, targetPath string, now time.Time) (string, time.Time, error) {
+	if parentTokenID == "" || !strings.HasPrefix(targetPath, "/api/") {
+		return "", time.Time{}, fmt.Errorf("上传目标路径无效")
+	}
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return "", time.Time{}, err
+	}
+	raw := mcpUploadTicketPrefix + base64.RawURLEncoding.EncodeToString(random)
+	hash := mcpTokenHash(raw)
+	expires := now.Add(mcpUploadTicketTTL)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.brokenLocked(); err != nil {
+		return "", time.Time{}, err
+	}
+	if !s.file.Settings.Enabled {
+		return "", time.Time{}, errMCPDisabled
+	}
+	foundParent := false
+	for _, t := range s.file.Tokens {
+		if t.ID == parentTokenID && !t.expired(now) {
+			if t.ReadOnly {
+				return "", time.Time{}, errors.New("只读 MCP 令牌不能上传文件")
+			}
+			if t.ExpiresAt != nil && t.ExpiresAt.Before(expires) {
+				expires = *t.ExpiresAt
+			}
+			foundParent = true
+			break
+		}
+	}
+	if !foundParent {
+		return "", time.Time{}, errMCPToken
+	}
+	s.pruneExpiredUploadTicketsLocked(now)
+	if len(s.uploadTickets) >= maxMCPUploadTickets {
+		copy(s.uploadTickets, s.uploadTickets[1:])
+		s.uploadTickets = s.uploadTickets[:maxMCPUploadTickets-1]
+	}
+	s.uploadTickets = append(s.uploadTickets, mcpUploadTicket{
+		hash:          hash,
+		parentTokenID: parentTokenID,
+		targetPath:    targetPath,
+		expiresAt:     expires,
+	})
+	return raw, expires, nil
+}
+
+// useUploadTicket validates an unexpired jpupl_ upload ticket and confirms its
+// parent jpmcp_ token is still active.
+func (s *mcpStore) useUploadTicket(ticket, ip string, now time.Time) (mcpUploadTicket, mcpToken, error) {
+	if !strings.HasPrefix(ticket, mcpUploadTicketPrefix) || len(ticket) > 128 {
+		return mcpUploadTicket{}, mcpToken{}, errMCPToken
+	}
+	hash := mcpTokenHash(ticket)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.brokenLocked(); err != nil {
+		return mcpUploadTicket{}, mcpToken{}, err
+	}
+	if !s.file.Settings.Enabled {
+		return mcpUploadTicket{}, mcpToken{}, errMCPDisabled
+	}
+	s.pruneExpiredUploadTicketsLocked(now)
+	var matched *mcpUploadTicket
+	for i := range s.uploadTickets {
+		ut := &s.uploadTickets[i]
+		if subtle.ConstantTimeCompare([]byte(ut.hash), []byte(hash)) == 1 {
+			copyUT := *ut
+			matched = &copyUT
+			break
+		}
+	}
+	if matched == nil {
+		return mcpUploadTicket{}, mcpToken{}, errMCPToken
+	}
+	for i := range s.file.Tokens {
+		t := &s.file.Tokens[i]
+		if t.ID == matched.parentTokenID && !t.expired(now) {
+			used := now.UTC().Truncate(time.Second)
+			t.LastUsedAt, t.LastIP = &used, ip
+			s.unsaved = true
+			if now.Sub(s.lastSave) >= mcpUseSaveEvery {
+				_ = s.saveLocked()
+			}
+			return *matched, *t, nil
+		}
+	}
+	return mcpUploadTicket{}, mcpToken{}, errMCPToken
 }

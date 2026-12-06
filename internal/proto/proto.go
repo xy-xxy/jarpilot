@@ -125,6 +125,11 @@ const (
 	ActionMachinePutFile       = "machine_put_file"
 	ActionMachineArchiveCreate = "machine_archive_create"
 	ActionMachineArchiveDelete = "machine_archive_delete"
+	ActionSystemPkgInfo        = "system_pkg_info"
+	ActionSystemPkgPreflight   = "system_pkg_preflight"
+	ActionSystemPkgInstall     = "system_pkg_install"
+	ActionSystemPkgOutput      = "system_pkg_output"
+	ActionSystemPkgCancel      = "system_pkg_cancel"
 	// agent 自升级：下发新二进制，换血后自动重启
 	ActionAgentUpdate = "agent_update"
 	// 导出该节点全部服务定义
@@ -360,6 +365,7 @@ type NodeInfo struct {
 	NacosDatabase        bool `json:"nacos_database,omitempty"`
 	RemoveFiles          bool `json:"remove_files,omitempty"`
 	DiskMount            bool `json:"disk_mount,omitempty"`
+	SystemPackages       bool `json:"system_packages,omitempty"`
 	ServiceConsole       bool `json:"service_console,omitempty"`
 	CrestConsole         bool `json:"crest_console,omitempty"`
 	JdkCertImport        bool `json:"jdk_cert_import,omitempty"`
@@ -921,4 +927,82 @@ type BackupInfo struct {
 	Size    int64  `json:"size"`
 	ModTime string `json:"mod_time"`
 	Note    string `json:"note,omitempty"`
+}
+
+type SystemPkgPreflightPayload struct {
+	Filename        string `json:"filename"`
+	Size            int64  `json:"size"`
+	FileID          string `json:"file_id,omitempty"`
+	SHA256          string `json:"sha256,omitempty"`
+	DownloadBaseURL string `json:"download_base_url,omitempty"`
+	TransferID      string `json:"transfer_id,omitempty"`
+}
+
+type SystemPkgInstallPayload struct {
+	BatchID string `json:"batch_id"`
+}
+
+type SystemPkgCancelPayload struct {
+	BatchID string `json:"batch_id,omitempty"`
+}
+
+type SystemPkgOutputPayload struct {
+	BatchID string `json:"batch_id"`
+	Offset  int64  `json:"offset"`
+	WaitMS  int    `json:"wait_ms,omitempty"`
+}
+
+type SystemPkgItem struct {
+	Name           string `json:"name"`
+	Version        string `json:"version"`
+	Arch           string `json:"arch,omitempty"`
+	CurrentVersion string `json:"current_version,omitempty"`
+	File           string `json:"file,omitempty"`
+	Core           bool   `json:"core,omitempty"`
+}
+
+type SystemPkgBatchView struct {
+	BatchID         string          `json:"batch_id"`
+	State           string          `json:"state"` // "preflight_ready" | "installing" | "succeeded" | "failed"
+	ArchiveName     string          `json:"archive_name,omitempty"`
+	Format          string          `json:"format,omitempty"` // "rpm" | "deb"
+	Tool            string          `json:"tool,omitempty"`   // "dnf" | "yum" | "rpm" | "apt-get" | "dpkg"
+	TotalPackages   int             `json:"total_packages"`
+	NewPackages     []SystemPkgItem `json:"new_packages,omitempty"`
+	UpgradePackages []SystemPkgItem `json:"upgrade_packages,omitempty"`
+	CoreWarnings    []string        `json:"core_warnings,omitempty"`
+	PreflightOutput string          `json:"preflight_output,omitempty"`
+	ChangedPackages []SystemPkgItem `json:"changed_packages,omitempty"`
+	Executables     []string        `json:"executables,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	StartedAt       string          `json:"started_at,omitempty"`
+	FinishedAt      string          `json:"finished_at,omitempty"`
+	ExpiresAt       string          `json:"expires_at,omitempty"`
+	OutputOffset    int64           `json:"output_offset,omitempty"`
+}
+
+type SystemPkgInfoResult struct {
+	Supported     bool                `json:"supported"`
+	Reason        string              `json:"reason,omitempty"`
+	OS            string              `json:"os"`
+	Arch          string              `json:"arch"`
+	MachineArch   string              `json:"machine_arch,omitempty"` // 如 x86_64 / aarch64
+	OSName        string              `json:"os_name,omitempty"`
+	OSVersion     string              `json:"os_version,omitempty"`
+	KernelVersion string              `json:"kernel_version,omitempty"`
+	PackageFamily string              `json:"package_family,omitempty"` // "rpm" | "deb"
+	Managers      []string            `json:"managers,omitempty"`
+	Batch         *SystemPkgBatchView `json:"batch,omitempty"`
+}
+
+type SystemPkgOutputResult struct {
+	BatchID   string              `json:"batch_id"`
+	State     string              `json:"state"`
+	Data      string              `json:"data"`
+	Offset    int64               `json:"offset"`
+	Truncated bool                `json:"truncated,omitempty"`
+	Done      bool                `json:"done"`
+	ExitCode  int                 `json:"exit_code"`
+	Error     string              `json:"error,omitempty"`
+	Batch     *SystemPkgBatchView `json:"batch,omitempty"`
 }

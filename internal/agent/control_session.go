@@ -21,6 +21,9 @@ type controlSession struct {
 
 // nodeInfo is the registration sent on every control connection.
 func (c *Connector) nodeInfo(controlFiles bool) *proto.NodeInfo {
+	if runtime.GOOS == "linux" && c.paths.Base != "" {
+		_ = c.sysPkgMgr()
+	}
 	host, _ := os.Hostname()
 	name := c.cfg.NodeName
 	if name == "" {
@@ -36,7 +39,7 @@ func (c *Connector) nodeInfo(controlFiles bool) *proto.NodeInfo {
 		BackupDelete: true, BackupNotes: true, DBData: true, DBTypes: dbTypes, SQLBatch: true, MachineReboot: true, RebootControl: true,
 		FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, NginxInstall: true,
 		LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, TomcatInstall: true, NacosManage: true,
-		BinaryServiceInstall: true, BinaryPackages: true, NacosMode: true, NacosDatabase: true, RemoveFiles: true, DiskMount: runtime.GOOS == "linux", ServiceConsole: true, CrestConsole: true, CrestDiscovery: true,
+		BinaryServiceInstall: true, BinaryPackages: true, NacosMode: true, NacosDatabase: true, RemoveFiles: true, DiskMount: runtime.GOOS == "linux", SystemPackages: runtime.GOOS == "linux", ServiceConsole: true, CrestConsole: true, CrestDiscovery: true,
 		JdkCertImport: true, JdkRegister: true, MachineEnv: true, SystemTime: true, TerminalExec: true, TerminalStream: true, Containers: true,
 		MachineFiles: true, MachineFileAdvanced: true, MachineFileMkdir: true, MachineWebProxy: true, RelayPipeline: true,
 	}
@@ -96,6 +99,11 @@ func (c *Connector) serveRequest(s controlSession, m *proto.Message) {
 			downloaders = append(downloaders, s.files.downloadUpgrade)
 		case proto.ActionUpdateJar:
 			downloaders = append(downloaders, s.files.downloadJar)
+		case proto.ActionSystemPkgPreflight:
+			files := s.files
+			downloaders = append(downloaders, func(fileID, dst, wantSHA string, size int64, transferID string) error {
+				return downloadSysPkgControlFile(files, fileID, dst, wantSHA, size, transferID)
+			})
 		default:
 			downloaders = append(downloaders, s.files.download)
 		}

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -512,5 +513,125 @@ func TestRedirectToHTTPSOnlyMovesPages(t *testing.T) {
 	a.cfg = &Config{}
 	if a.redirectToHTTPS(httptest.NewRecorder(), httptest.NewRequest("GET", "http://10.0.0.5:7700/", nil)) {
 		t.Fatal("redirected without a certificate")
+	}
+}
+
+// A middleware or machine web page reached over plain HTTP under its own name
+// answers with absolute redirects; they must stay on the page port the
+// browser opened, with its scheme.
+func TestKeepRedirectInProxy(t *testing.T) {
+	for _, tc := range []struct {
+		name, browser, forwarded, location, want string
+		https                                    bool
+	}{
+		{"middleware names the page port over http", "192.168.2.2:17800", "192.168.2.2:17800", "http://192.168.2.2:17800/console/", "https://192.168.2.2:17800/console/", true},
+		{"query and fragment kept", "192.168.2.2:17800", "192.168.2.2:17800", "http://192.168.2.2:17800/nacos/?a=1#/login", "https://192.168.2.2:17800/nacos/?a=1#/login", true},
+		{"machine web page names itself", "192.168.2.2:17801", "10.0.0.5:8080", "http://10.0.0.5:8080/app/", "https://192.168.2.2:17801/app/", true},
+		{"machine web page on port 80 without a port", "192.168.2.2:17801", "10.0.0.5:80", "http://10.0.0.5/app/", "https://192.168.2.2:17801/app/", true},
+		{"child Server's address through a relay", "192.168.2.2:17863", "child.example:7700", "http://child.example:7700/ui/", "https://192.168.2.2:17863/ui/", true},
+		{"HTTPS child Server on default port 443", "192.168.2.2:17863", "https://child.example", "https://child.example/ui/", "https://192.168.2.2:17863/ui/", true},
+		{"HTTPS child Server on default port 443 opened over plain HTTP", "192.168.2.2:17863", "https://child.example", "https://child.example/ui/?x=1", "http://192.168.2.2:17863/ui/?x=1", false},
+		{"plain HTTP port 80 upstream does not rewrite port 443 redirect", "192.168.2.2:17801", "http://10.0.0.5", "https://10.0.0.5/other", "https://10.0.0.5/other", true},
+		{"plain HTTP keeps http, but stays on the page port", "192.168.2.2:17801", "10.0.0.5:8080", "http://10.0.0.5:8080/app/", "http://192.168.2.2:17801/app/", false},
+		{"already right", "192.168.2.2:17800", "192.168.2.2:17800", "https://192.168.2.2:17800/x", "https://192.168.2.2:17800/x", true},
+		{"relative redirect untouched", "192.168.2.2:17800", "192.168.2.2:17800", "/console/", "/console/", true},
+		{"another site untouched", "192.168.2.2:17800", "192.168.2.2:17800", "http://login.example.com/sso", "http://login.example.com/sso", true},
+		{"another port of the same machine untouched", "192.168.2.2:17800", "10.0.0.5:8080", "http://10.0.0.5:9090/x", "http://10.0.0.5:9090/x", true},
+		{"not a web address", "192.168.2.2:17800", "192.168.2.2:17800", "ftp://192.168.2.2:17800/x", "ftp://192.168.2.2:17800/x", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// As a machine web page port sees it: HTTPS, but r.TLS unset.
+			in := httptest.NewRequest(http.MethodGet, "http://"+tc.browser+"/", nil)
+			marked := withBrowserOrigin(in, tc.https)
+			out := marked.Clone(marked.Context())
+			if strings.HasPrefix(tc.forwarded, "http://") || strings.HasPrefix(tc.forwarded, "https://") {
+				fwd, err := url.Parse(tc.forwarded)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out.URL.Scheme = fwd.Scheme
+				out.URL.Host = fwd.Host
+				out.Host = fwd.Host
+			} else {
+				out.Host = tc.forwarded
+			}
+			resp := &http.Response{Request: out, Header: http.Header{"Location": {tc.location}}}
+			if err := keepRedirectInProxy(resp); err != nil {
+				t.Fatal(err)
+			}
+			if got := resp.Header.Get("Location"); got != tc.want {
+				t.Fatalf("Location %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// Responses of requests that did not come through a page port, and
+	// responses without a redirect, are left alone.
+	resp := &http.Response{Request: httptest.NewRequest(http.MethodGet, "http://x/", nil), Header: http.Header{"Location": {"http://x/y"}}}
+	if keepRedirectInProxy(resp); resp.Header.Get("Location") != "http://x/y" {
+		t.Fatal("rewrote a redirect without a browser origin")
+	}
+}
+
+// A machine web page port counts its connections by wrapping them. With
+// HTTPS on, the HTTP server must still see TLS, or pages behind it look like
+// plain HTTP and their own form posts and WebSockets are refused as
+// cross-site; and a closed connection must be reported as the one counted.
+func TestMachineWebPortKeepsTLSVisibleAndCountsConnections(t *testing.T) {
+	now := time.Now()
+	certPEM, keyPEM := testServerPair(t, now.Add(-time.Hour), now.Add(time.Hour))
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := make(chan net.Conn, 4)
+	closed := make(chan net.Conn, 4)
+	listener := &portalTrackedListener{Listener: raw, tlsConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		onClose: func(conn net.Conn) { closed <- conn }}
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS != nil && requestOriginAllowed(r, nil) {
+				_, _ = io.WriteString(w, "https, same site")
+			}
+		}),
+		ConnState: func(conn net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				counted <- conn
+			}
+		},
+	}
+	go func() { _ = srv.Serve(listener) }()
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, DisableKeepAlives: true}}
+	addr := raw.Addr().String()
+	req, _ := http.NewRequest(http.MethodPost, "https://"+addr+"/submit", strings.NewReader("a=1"))
+	req.Header.Set("Origin", "https://"+addr)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "https, same site" {
+		t.Fatalf("page port: %q", body)
+	}
+	var first net.Conn
+	select {
+	case first = <-counted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection not counted")
+	}
+	select {
+	case gone := <-closed:
+		if gone != first {
+			t.Fatalf("closed %T is not the counted %T", gone, first)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("closing was not reported")
 	}
 }

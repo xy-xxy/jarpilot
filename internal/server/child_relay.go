@@ -128,6 +128,7 @@ func (relay *childRelay) issueTicket(session string) (string, error) {
 }
 
 func (relay *childRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = withBrowserOrigin(r, relay.api.cfg.tlsEnabled()) // for keepRedirectInProxy
 	relay.mu.Lock()
 	relay.active++
 	relay.lastUsed = time.Now()
@@ -341,7 +342,12 @@ func (a *apiServer) childRelayFor(state *childState, target *url.URL, fullID, ki
 			r.Header.Del("Sec-Fetch-Site")
 		}
 	}
-	proxy.ModifyResponse = relay.rememberCookies
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if err := relay.rememberCookies(resp); err != nil {
+			return err
+		}
+		return keepRedirectInProxy(resp)
+	}
 	proxy.Transport = state.client.http.Transport
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		message := "下级控制端页面不可达: " + err.Error()

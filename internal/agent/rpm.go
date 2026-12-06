@@ -22,7 +22,13 @@ import (
 // the Agent does not have to run as root. Package scripts are never executed.
 const (
 	rpmLeadSize        = 96
+	rpmTagName         = 1000
+	rpmTagVersion      = 1001
+	rpmTagRelease      = 1002
+	rpmTagEpoch        = 1003
+	rpmTagSource       = 1018
 	rpmTagArch         = 1022
+	rpmTagSourceRPM    = 1044
 	rpmTagPayloadComp  = 1125
 	rpmMaxIndexEntries = 1 << 16
 	rpmMaxHeaderBytes  = 64 << 20
@@ -45,42 +51,137 @@ type rpmInfo struct {
 	payload    int64 // offset of the compressed cpio archive
 }
 
-// readRPMHeader reads one header section and returns its string tags.
-func readRPMHeader(r io.Reader) (map[uint32]string, int64, error) {
+type rpmHeaderData struct {
+	strings map[uint32]string
+	ints    map[uint32]uint32
+	present map[uint32]bool
+}
+
+type rpmPackageMeta struct {
+	Name     string
+	Version  string
+	RawVer   string
+	Release  string
+	Epoch    uint32
+	HasEpoch bool
+	Arch     string
+	Source   bool
+}
+
+func readRPMHeaderData(r io.Reader) (rpmHeaderData, int64, error) {
 	var fixed [16]byte
 	if _, err := io.ReadFull(r, fixed[:]); err != nil {
-		return nil, 0, err
+		return rpmHeaderData{}, 0, err
 	}
 	if !bytes.Equal(fixed[:4], rpmHeaderMagic) {
-		return nil, 0, fmt.Errorf("RPM 头标识无效")
+		return rpmHeaderData{}, 0, fmt.Errorf("RPM 头标识无效")
 	}
 	entries, size := binary.BigEndian.Uint32(fixed[8:12]), binary.BigEndian.Uint32(fixed[12:16])
 	if entries > rpmMaxIndexEntries || size > rpmMaxHeaderBytes {
-		return nil, 0, fmt.Errorf("RPM 头长度无效")
+		return rpmHeaderData{}, 0, fmt.Errorf("RPM 头长度无效")
 	}
 	index := make([]byte, int(entries)*16)
 	if _, err := io.ReadFull(r, index); err != nil {
-		return nil, 0, err
+		return rpmHeaderData{}, 0, err
 	}
 	data, err := io.ReadAll(io.LimitReader(r, int64(size)))
 	if err != nil {
-		return nil, 0, err
+		return rpmHeaderData{}, 0, err
 	}
 	if len(data) != int(size) {
-		return nil, 0, io.ErrUnexpectedEOF
+		return rpmHeaderData{}, 0, io.ErrUnexpectedEOF
 	}
-	tags := make(map[uint32]string)
+	hdr := rpmHeaderData{
+		strings: make(map[uint32]string),
+		ints:    make(map[uint32]uint32),
+		present: make(map[uint32]bool),
+	}
 	for i := 0; i < len(index); i += 16 {
-		tag, kind, offset := binary.BigEndian.Uint32(index[i:]), binary.BigEndian.Uint32(index[i+4:]), binary.BigEndian.Uint32(index[i+8:])
-		if kind != 6 || offset >= size { // 6 = STRING
-			continue
-		}
-		value := data[offset:]
-		if end := bytes.IndexByte(value, 0); end >= 0 {
-			tags[tag] = string(value[:end])
+		tag := binary.BigEndian.Uint32(index[i:])
+		kind := binary.BigEndian.Uint32(index[i+4:])
+		offset := binary.BigEndian.Uint32(index[i+8:])
+		count := binary.BigEndian.Uint32(index[i+12:])
+		hdr.present[tag] = true
+		switch kind {
+		case 6: // STRING
+			if offset < size {
+				value := data[offset:]
+				if end := bytes.IndexByte(value, 0); end >= 0 {
+					hdr.strings[tag] = string(value[:end])
+				}
+			}
+		case 4: // INT32
+			if count >= 1 && uint64(offset)+4 <= uint64(size) {
+				hdr.ints[tag] = binary.BigEndian.Uint32(data[offset : offset+4])
+			}
+		case 3: // INT16
+			if count >= 1 && uint64(offset)+2 <= uint64(size) {
+				hdr.ints[tag] = uint32(binary.BigEndian.Uint16(data[offset : offset+2]))
+			}
 		}
 	}
-	return tags, 16 + int64(len(index)) + int64(size), nil
+	return hdr, 16 + int64(len(index)) + int64(size), nil
+}
+
+// readRPMHeader reads one header section and returns its string tags.
+func readRPMHeader(r io.Reader) (map[uint32]string, int64, error) {
+	hdr, total, err := readRPMHeaderData(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	return hdr.strings, total, nil
+}
+
+func readRPMPackageMeta(path string) (rpmPackageMeta, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return rpmPackageMeta{}, err
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+	var lead [rpmLeadSize]byte
+	if _, err := io.ReadFull(r, lead[:]); err != nil || !bytes.Equal(lead[:4], rpmLeadMagic) {
+		return rpmPackageMeta{}, fmt.Errorf("不是有效的 RPM 安装包")
+	}
+	leadType := binary.BigEndian.Uint16(lead[6:8])
+	_, sigSize, err := readRPMHeaderData(r)
+	if err != nil {
+		return rpmPackageMeta{}, fmt.Errorf("读取 RPM 签名头失败: %w", err)
+	}
+	padding := (8 - sigSize%8) % 8
+	if _, err := io.CopyN(io.Discard, r, padding); err != nil {
+		return rpmPackageMeta{}, fmt.Errorf("读取 RPM 签名头失败: %w", err)
+	}
+	hdr, _, err := readRPMHeaderData(r)
+	if err != nil {
+		return rpmPackageMeta{}, fmt.Errorf("读取 RPM 包头失败: %w", err)
+	}
+	name := strings.TrimSpace(hdr.strings[rpmTagName])
+	rawVer := strings.TrimSpace(hdr.strings[rpmTagVersion])
+	release := strings.TrimSpace(hdr.strings[rpmTagRelease])
+	arch := strings.TrimSpace(hdr.strings[rpmTagArch])
+	epoch, hasEpoch := hdr.ints[rpmTagEpoch]
+	source := leadType == 1 || strings.EqualFold(arch, "src") || strings.EqualFold(arch, "nosrc") || (!hdr.present[rpmTagSourceRPM] && hdr.present[rpmTagSource])
+	if name == "" || rawVer == "" {
+		return rpmPackageMeta{}, fmt.Errorf("RPM 包头缺少包名或版本信息")
+	}
+	ver := rawVer
+	if release != "" {
+		ver = rawVer + "-" + release
+	}
+	if hasEpoch && epoch > 0 {
+		ver = fmt.Sprintf("%d:%s", epoch, ver)
+	}
+	return rpmPackageMeta{
+		Name:     name,
+		Version:  ver,
+		RawVer:   rawVer,
+		Release:  release,
+		Epoch:    epoch,
+		HasEpoch: hasEpoch,
+		Arch:     arch,
+		Source:   source,
+	}, nil
 }
 
 func readRPMInfo(r io.Reader) (rpmInfo, error) {

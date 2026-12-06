@@ -935,6 +935,19 @@
   .notice-ok { margin: 0 0 10px; padding: 9px 13px; border: 1px solid var(--ok); border-radius: 10px; background: var(--ok-bg); color: var(--ok); font-size: 12.5px; overflow-wrap: anywhere; }
   .notice-bad { margin: 12px 0 4px; padding: 10px 13px; border: 1px solid var(--bad); border-radius: 10px; background: var(--bad-bg); font-size: 12.5px; line-height: 1.6; }
   .notice-bad b { color: var(--bad); }
+  .syspkg-guide { font-size: 12.5px; line-height: 1.65; color: var(--text); }
+  .syspkg-guide p, .syspkg-guide ul { margin: 6px 0 8px; }
+  .syspkg-guide ul { padding-left: 18px; }
+  .syspkg-guide code, .syspkg-code { padding: 1px 5px; border-radius: 5px; background: var(--filebox); border: 1px solid var(--border); font: 12px ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  .syspkg-pkg-table { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
+  .syspkg-pkg-table th, .syspkg-pkg-table td { padding: 6px 8px; font-size: 12px; vertical-align: middle; }
+  .syspkg-pkg-table thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+  .syspkg-pkg-table tr.syspkg-core td { background: var(--bad-bg); }
+  .syspkg-exec-list { display: grid; gap: 6px; margin: 6px 0 10px; max-height: 220px; overflow: auto; }
+  .syspkg-exec-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--filebox); }
+  .syspkg-exec-item code { flex: 1 1 auto; min-width: 0; font: 12px ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  .syspkg-exec-item button { flex: 0 0 auto; margin: 0; padding: 3px 9px; font-size: 12px; }
+  .syspkg-warn-box { margin: 10px 0; padding: 9px 12px; border: 1px solid var(--warn); border-radius: 10px; background: var(--warn-bg); font-size: 12.5px; line-height: 1.6; }
   .form-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .jdk-list { display: grid; gap: 6px; }
   .jdk-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; }
@@ -1414,6 +1427,12 @@
   <div class="d-body" id="diskBody"></div>
 </div>
 
+<div class="drawer" id="sysPkgDrawer" role="dialog" aria-modal="true" aria-labelledby="sysPkgTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'sysPkgDrawer')"></div>
+  <div class="d-head"><strong id="sysPkgTitle">安装系统包</strong><span><button data-icon="↻" onclick="loadSystemPackages()">刷新</button><button onclick="closeDrawers()">关闭</button></span></div>
+  <div class="d-body" id="sysPkgBody"></div>
+</div>
+
 <div class="drawer" id="serviceMetricsDrawer" role="dialog" aria-modal="true" aria-labelledby="serviceMetricsTitle">
   <div class="d-resize" onmousedown="startResize(event, 'serviceMetricsDrawer')"></div>
   <div class="d-head"><strong id="serviceMetricsTitle">受管服务 CPU / 内存趋势</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
@@ -1458,6 +1477,7 @@
 <script src="assets/app/container-service.js"></script>
 <script src="assets/app/machine-info.js"></script>
 <script src="assets/app/disks.js"></script>
+<script src="assets/app/system-packages.js"></script>
 <script src="assets/app/server-info.js"></script>
 <script src="assets/app/dial.js"></script>
 <script src="assets/app/children.js"></script>

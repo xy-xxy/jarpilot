@@ -104,9 +104,11 @@ window.fetch=async(url,options={})=>{
   if(action==='ping'){if(dbTest.holdPing)return new Promise(resolve=>dbTest.pings.push({...request,resolve}));return response({ok:true,latency_ms:2,version:'test'});}
   if(action==='query'){
     if(dbTest.holdQuery)return new Promise(resolve=>dbTest.queries.push({...request,resolve}));
-    if(request.body.batch)return /UPDATE FAIL/.test(request.body.query)
-      ? response({error:'第 2 条 SQL 失败，前 1 条已回滚: test'},502)
-      : response({results:[{affected:1,text:'updated'},{columns:['name'],rows:[['ok']]}]});
+    if(request.body.batch){
+      if(/UPDATE FAIL/.test(request.body.query))return response({error:'第 2 条 SQL 失败，前 1 条已回滚: test'},502);
+      const parts=dbSplitSQL(request.body.query);
+      return response({results:parts.map((stmt,idx)=>idx+1<parts.length?{affected:1,text:'updated'}:{columns:['name'],rows:[['ok']]})});
+    }
     return response(/^\s*UPDATE/i.test(request.body.query)?{affected:1,text:'updated'}:{columns:['=header','text'],rows:[['9007199254740993',' \t=CMD()'],['quote','line\n"quote"']],truncated:false});
   }
   if(action==='data'){
@@ -252,6 +254,30 @@ const run = String.raw`<script>
   change('dbQ',"UPDATE items SET name='a;b'; SELECT name FROM items;");prompts=dbTest.prompts.length;el('dbQueryRun').click();await sleep(0);
   assert(dbTest.prompts.length===prompts+1&&dbTest.calls.filter(call=>call.url.endsWith('/query')).at(-1).body.batch===true
     && el('dbResult').textContent.includes('2 条 SQL 已提交')&&el('dbResult').textContent.includes('第 2 条'),'multi-SQL transaction or per-statement result missing');
+  assert(el('dbConsolePane').textContent.includes('最多 200 条'),'batch hint did not reflect 200-statement limit');
+  const batch150=Array.from({length:149},(_,i)=>'UPDATE items SET name='+i).concat(['SELECT name FROM items']).join('; ');
+  change('dbQ',batch150);el('dbQueryRun').click();await sleep(0);
+  assert(el('dbResult').textContent.includes('150 条 SQL 已提交'),'150-statement batch was blocked or not rendered');
+  const countBefore201=dbTest.calls.filter(call=>call.url.endsWith('/query')).length;
+  change('dbQ',Array.from({length:201},()=>'SELECT 1').join('; '));el('dbQueryRun').click();await sleep(0);
+  assert(dbTest.calls.filter(call=>call.url.endsWith('/query')).length===countBefore201&&el('toast').textContent.includes('一次最多执行 200 条 SQL'),'201-statement batch was not rejected');
+  change('dbQ',"SELECT '"+"a".repeat(1048576)+"'");el('dbQueryRun').click();await sleep(0);
+  assert(dbTest.calls.filter(call=>call.url.endsWith('/query')).length===countBefore201&&el('toast').textContent.includes('SQL 命令长度不能超过 1 MiB'),'oversized (>1 MiB) SQL was not blocked on frontend');
+  const longRead="SELECT '"+"r".repeat(3200)+"' FROM dual";
+  change('dbQ',longRead);el('dbQueryRun').click();await sleep(0);
+  const readHeading=el('dbResult').querySelector('section strong');
+  assert(readHeading&&readHeading.textContent.includes('…（共 '+longRead.length+' 字符）')&&readHeading.textContent.length<2100,'long read SQL heading was not truncated in result card');
+  assert(dbTest.calls.filter(call=>call.url.endsWith('/query')).at(-1).body.query===longRead,'long read SQL body sent to server was truncated');
+  const longBatchStmt="UPDATE items SET name='"+"b".repeat(3200)+"' WHERE id=1";
+  const longBatch=longBatchStmt+'; SELECT name FROM items';
+  change('dbQ',longBatch);el('dbQueryRun').click();await sleep(0);
+  const batchPre=el('dbResult').querySelector('section pre');
+  assert(batchPre&&batchPre.textContent.includes('…（共 '+longBatchStmt.length+' 字符）')&&batchPre.textContent.length<2100,'long batch SQL statement preview was not truncated in result card');
+  assert(dbTest.calls.filter(call=>call.url.endsWith('/query')).at(-1).body.query===longBatch,'long batch SQL body sent to server was truncated');
+  const longWrite="UPDATE items SET name='"+"x".repeat(3500)+"' WHERE id=1";
+  change('dbQ',longWrite);prompts=dbTest.prompts.length;el('dbQueryRun').click();await sleep(0);
+  assert(dbTest.prompts.length===prompts+1&&dbTest.prompts.at(-1).includes('…（共 '+longWrite.length+' 字符）')&&dbTest.prompts.at(-1).length<2200,'long SQL confirm prompt was not safely truncated');
+  assert(dbTest.calls.filter(call=>call.url.endsWith('/query')).at(-1).body.query===longWrite,'long SQL body sent to server was truncated');
   change('dbQ','UPDATE items SET name=1; UPDATE FAIL');el('dbQueryRun').click();await sleep(0);
   assert(el('dbResult').textContent.includes('已回滚'),'failed SQL transaction did not show rollback');
   oldCommandRead.resolve(response(oldCommandRead.data));await readBeforeCommand;

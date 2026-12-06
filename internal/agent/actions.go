@@ -26,6 +26,11 @@ func init() {
 		// machine
 		proto.ActionMachineArchiveCreate: handleMachineArchiveCreate,
 		proto.ActionMachineArchiveDelete: handleMachineArchiveDelete,
+		proto.ActionSystemPkgInfo:        handleSystemPkgInfo,
+		proto.ActionSystemPkgPreflight:   handleSystemPkgPreflight,
+		proto.ActionSystemPkgInstall:     handleSystemPkgInstall,
+		proto.ActionSystemPkgOutput:      handleSystemPkgOutput,
+		proto.ActionSystemPkgCancel:      handleSystemPkgCancel,
 		proto.ActionMachinePutFile:       handleMachinePutFile,
 		proto.ActionMachineFileChunk:     handleMachineFileChunk,
 		proto.ActionMachineFiles:         handleMachineFiles,

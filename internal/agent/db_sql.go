@@ -16,21 +16,50 @@ import (
 )
 
 const (
-	sqlConnTimeout = 8 * time.Second
-	sqlQueryMax    = 500 // 返回行数上限
+	sqlConnTimeout      = 8 * time.Second
+	sqlDefaultIOTimeout = 15 * time.Second
+	sqlSingleTimeout    = 55 * time.Second
+	sqlSingleIOTimeout  = 60 * time.Second
+	sqlQueryMax         = 500 // 返回行数上限
 )
 
+func mysqlDSN(c proto.DBConn, ioTimeout time.Duration) string {
+	if ioTimeout <= 0 {
+		ioTimeout = sqlDefaultIOTimeout
+	}
+	cfg := mysql.NewConfig()
+	cfg.User, cfg.Passwd, cfg.DBName = c.User, c.Password, c.DBName
+	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = sqlConnTimeout, ioTimeout, ioTimeout
+	cfg.Params = map[string]string{"charset": "utf8mb4"}
+	return cfg.FormatDSN()
+}
+
+func dmDSNWithTimeout(c proto.DBConn, ioTimeout time.Duration) string {
+	dsn := dmDSN(c)
+	if ioTimeout <= 0 {
+		ioTimeout = sqlDefaultIOTimeout
+	}
+	sec := int((ioTimeout + time.Second - 1) / time.Second)
+	if q := strings.LastIndexByte(dsn, '?'); q >= 0 {
+		return dsn[:q+1] + strings.Replace(dsn[q+1:], "socketTimeout=15", "socketTimeout="+strconv.Itoa(sec), 1)
+	}
+	return dsn
+}
+
 func sqlOpen(c proto.DBConn) (*sql.DB, error) {
+	return sqlOpenWithTimeout(c, sqlDefaultIOTimeout)
+}
+
+func sqlOpenWithTimeout(c proto.DBConn, ioTimeout time.Duration) (*sql.DB, error) {
+	if ioTimeout <= 0 {
+		ioTimeout = sqlDefaultIOTimeout
+	}
 	var driver, dsn string
 	switch c.Type {
 	case "mysql":
 		driver = "mysql"
-		cfg := mysql.NewConfig()
-		cfg.User, cfg.Passwd, cfg.DBName = c.User, c.Password, c.DBName
-		cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
-		cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = sqlConnTimeout, 15*time.Second, 15*time.Second
-		cfg.Params = map[string]string{"charset": "utf8mb4"}
-		dsn = cfg.FormatDSN()
+		dsn = mysqlDSN(c, ioTimeout)
 	case "oracle":
 		driver = "oracle"
 		dsn = goora.BuildUrl(c.Host, c.Port, c.DBName, c.User, c.Password, nil)
@@ -39,7 +68,7 @@ func sqlOpen(c proto.DBConn) (*sql.DB, error) {
 			return nil, err
 		}
 		driver = "dm"
-		dsn = dmDSN(c)
+		dsn = dmDSNWithTimeout(c, ioTimeout)
 	case "postgresql", "sqlserver":
 		open := newPostgresConnector
 		if c.Type == "sqlserver" {
@@ -130,12 +159,12 @@ func sqlQuery(c proto.DBConn, query string) (result map[string]any, err error) {
 	if query == "" {
 		return nil, fmt.Errorf("请输入 SQL")
 	}
-	db, err := sqlOpen(c)
+	db, err := sqlOpenWithTimeout(c, sqlSingleIOTimeout)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sqlSingleTimeout)
 	defer cancel()
 	return runSQLStatement(ctx, db, c.Type, query, sqlQueryMax)
 }
