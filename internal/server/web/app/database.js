@@ -3,21 +3,40 @@ let dbList = [], dbFor = null, dbStatus = {}, dbAddOpen = false, dbEditName = nu
 let dbProxyPanelOpen = false, dbProxyList = [];
 let dbLoadTicket = 0, dbOpenTicket = 0, dbEditor = null, dbConsoleName = null, dbConsoleType = null, dbContext = null, dbSession = 0;
 const dbPingBusy = new Set(), dbWriteBusy = new Set();
-const DB_PORTS = { redis: 6379, mysql: 3306, postgresql: 5432, oracle: 1521, sqlserver: 1433, dm: 5236 };
+const DB_PORTS = { redis: 6379, mysql: 3306, mariadb: 3306, postgresql: 5432, oracle: 1521, sqlserver: 1433, dm: 5236, sqlite: 0, mongodb: 27017, cache: 1972 };
 
-const DB_TYPE_NAMES = { redis: 'Redis', mysql: 'MySQL', postgresql: 'PostgreSQL', oracle: 'Oracle', sqlserver: 'SQL Server', dm: '达梦 DM8' };
-const DB_NAME_HINTS = { redis: '填库号，默认 0', mysql: '填数据库名', postgresql: '填数据库名，留空为 postgres；可视化数据显示该账号默认模式（通常是 public）里的表', oracle: '填服务名或 SID', sqlserver: '填数据库名，留空为该账号的默认库；命名实例请填它实际监听的端口', dm: '填 Schema，可留空' };
+const DB_TYPE_NAMES = { redis: 'Redis', mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', oracle: 'Oracle', sqlserver: 'SQL Server', dm: '达梦 DM8', sqlite: 'SQLite', mongodb: 'MongoDB', cache: 'InterSystems Caché' };
+const DB_NAME_HINTS = {
+  redis: '填库号，默认 0',
+  mysql: '填数据库名',
+  mariadb: '填数据库名',
+  postgresql: '填数据库名，留空为 postgres；可视化数据显示该账号默认模式（通常是 public）里的表',
+  oracle: '填服务名或 SID',
+  sqlserver: '填数据库名，留空为该账号的默认库；命名实例请填它实际监听的端口',
+  dm: '填 Schema，可留空',
+  sqlite: '填目标机器上已存在的 SQLite 文件绝对路径（如 /opt/app/data.db 或 D:\\app\\data.db），不会自动新建空文件',
+  mongodb: '填数据库名，留空默认 admin',
+  cache: '填 Namespace（如 USER、DHC-APP），可留空；供连通探测与临时端口代理使用'
+};
+const DB_SQL_TYPES = ['mysql', 'mariadb', 'postgresql', 'oracle', 'sqlserver', 'dm', 'sqlite'];
 // Agents older than 0.64.0 do not report their types.
 function dbSupportedTypes(node) { return node && Array.isArray(node.db_types) && node.db_types.length ? node.db_types : ['redis', 'mysql', 'oracle', 'dm']; }
-function dbIsSQL(type) { return type !== 'redis' && Object.keys(DB_TYPE_NAMES).includes(type); }
+function dbIsSQL(type) { return DB_SQL_TYPES.includes(type); }
 function dbTypeName(type) { return DB_TYPE_NAMES[type] || type; }
 function dbAdmin() { return canManage(); }
 function dbCanCheckConnection() { return roleMenuAllowed('database'); }
 function dbCanAddConnection() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
-function dbCanEditConnection() { return dbCanAddConnection(); }
+function dbCanEditConnection(type) {
+  if (type === 'sqlite' && myRole === 'developer') return false;
+  return dbCanAddConnection();
+}
 function dbCanWriteData() { return assignedRoleAction('database.manage', dbAdmin() || myRole === 'developer'); }
-// As the server allows: the developer role runs SQL only, never Redis commands.
-function dbCanRunConsole(type) { return assignedRoleAction('database.query', dbAdmin() || myRole === 'developer') && (myRole !== 'developer' || dbIsSQL(type)); }
+// As the server allows: the developer role runs SQL only, never Redis or MongoDB commands.
+function dbCanRunConsole(type) {
+  if (type === 'cache') return false;
+  if (type === 'sqlite' && nodes.find(item => item.id === selId)?.arch === '386') return false;
+  return assignedRoleAction('database.query', dbAdmin() || myRole === 'developer') && (myRole !== 'developer' || dbIsSQL(type));
+}
 // Removing a connection: the developer role adds and edits connections but may not remove them.
 function dbCanRemoveConnection() { return assignedRoleAction('database.manage', dbAdmin()) && myRole !== 'developer'; }
 function dbCanProxy() { return roleMenuAllowed('database') && assignedRoleAction('database.proxy', myRole === 'admin') && !nodes.find(item => item.id === selId)?.child; }
@@ -90,16 +109,16 @@ function renderDBs() {
     const problem = st && !st.ok ? `<div style="font-size:11px;color:var(--bad);max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(st.error || '')}">${esc(st.error || '连接失败')}</div>` : '';
     return `<tr>
       <td><strong>${esc(c.name)}</strong> <span class="tag ${c.type === 'redis' ? 'ok' : 'running'}" style="font-size:11px">${esc(dbTypeName(c.type))}</span></td>
-      <td class="jar">${esc(c.host)}:${c.port}${c.db_name ? '/' + esc(c.db_name) : ''}</td>
+      <td class="jar">${c.type === 'sqlite' ? esc(c.db_name || '—') : `${esc(c.host)}:${c.port}${c.db_name ? '/' + esc(c.db_name) : ''}`}</td>
       <td>${tag}${ver}${problem}</td>
       <td>
-        <button data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="open" onclick="dbConnectionAction(this)">查询</button>
+        ${c.type === 'cache' ? '<span class="d-note" style="margin:0 6px 0 0">仅探测/代理</span>' : `<button data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="open" onclick="dbConnectionAction(this)">查询</button>`}
         ${dbCanCheckConnection() ? `<button data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="ping" onclick="dbConnectionAction(this)">测试</button>` : ''}
-        ${dbCanEditConnection() ? `<button data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="edit" onclick="dbConnectionAction(this)">编辑</button>` : ''}
+        ${dbCanEditConnection(c.type) ? `<button data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="edit" onclick="dbConnectionAction(this)">编辑</button>` : ''}
         ${dbCanRemoveConnection() ? `<button class="danger" data-db-node="${esc(selId)}" data-db-name="${esc(c.name)}" data-db-action="remove" onclick="dbConnectionAction(this)">删除</button>` : ''}
       </td></tr>`;
   }).join('');
-  document.getElementById('dbConnectionRows').innerHTML = rows ? `<div class="table-scroll"><table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : dbAddOpen ? '' : '<div class="empty-guide"><p>这台机器还没有数据库连接。连接由该机器的 Agent 发起，可访问只允许本机连接的 Redis、MySQL、PostgreSQL、Oracle、SQL Server 和达梦。</p></div>';
+  document.getElementById('dbConnectionRows').innerHTML = rows ? `<div class="table-scroll"><table><thead><tr><th>连接</th><th>地址</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : dbAddOpen ? '' : '<div class="empty-guide"><p>这台机器还没有数据库连接。连接由该机器的 Agent 发起，可访问只允许本机连接的 Redis、MySQL、MariaDB、PostgreSQL、Oracle、SQL Server、达梦、SQLite、MongoDB 和 Caché。</p></div>';
   document.getElementById('dbConnectionForm').hidden = !dbCanAddConnection() || !dbAddOpen;
   const proxyPanel = document.getElementById('dbProxyPanel');
   if (proxyPanel && proxyPanel.hidden !== !dbProxyPanelOpen) { proxyPanel.hidden = !dbProxyPanelOpen; if (dbProxyPanelOpen) renderDBProxyPanel(); }
@@ -118,13 +137,15 @@ function renderDBProxyPanel() {
   if (!panel || !dbProxyPanelOpen) return;
   const previous = document.getElementById('dbProxyConnection')?.value;
   const allowed = document.getElementById('dbProxyAllowed')?.value || '';
+  const proxyConns = dbList.filter(conn => conn.type !== 'sqlite');
+  const sqliteOnly = dbList.length > 0 && !proxyConns.length;
   panel.innerHTML = `<div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0;background:var(--filebox)">
     <strong>临时数据库端口代理</strong><p class="d-note">每条代理使用独立随机端口；10 分钟无数据或运行满 2 小时自动关闭，重启控制端也会关闭。客户端仍需使用数据库账号认证。</p>
-    <div class="form-grid"><div><label>本次代理的已配置连接</label><select id="dbProxyConnection">${dbList.map(conn => `<option value="${esc(conn.name)}">${esc(conn.name)} · ${esc(conn.type)} · ${esc(conn.host)}:${conn.port}</option>`).join('')}</select></div>
+    <div class="form-grid"><div><label>本次代理的已配置连接</label><select id="dbProxyConnection" ${proxyConns.length ? '' : 'disabled'}>${proxyConns.length ? proxyConns.map(conn => `<option value="${esc(conn.name)}">${esc(conn.name)} · ${esc(conn.type)} · ${esc(conn.host)}:${conn.port}</option>`).join('') : sqliteOnly ? '<option value="">SQLite 为本地文件数据库，无网络端口可代理</option>' : ''}</select>${sqliteOnly ? '<div class="f-hint">SQLite 为本地文件无网络端口，不支持开启网络端口代理。</div>' : ''}</div>
     <div><label>允许连接的客户端 IP / 网段（逗号分隔）</label><input id="dbProxyAllowed" placeholder="例如 192.168.2.30,192.168.3.0/24" value="${esc(allowed)}"></div></div>
-    <div class="responsive-toolbar"><button class="primary" type="button" onclick="startDBProxy()" ${dbList.length ? '' : 'disabled'}>开启代理</button><button type="button" onclick="loadDBProxies()">刷新代理</button></div>
+    <div class="responsive-toolbar"><button class="primary" type="button" onclick="startDBProxy()" ${proxyConns.length ? '' : 'disabled'}>开启代理</button><button type="button" onclick="loadDBProxies()">刷新代理</button></div>
     <div id="dbProxyRows" style="margin-top:8px"></div></div>`;
-  if (previous && dbList.some(conn => conn.name === previous)) document.getElementById('dbProxyConnection').value = previous;
+  if (previous && proxyConns.some(conn => conn.name === previous)) document.getElementById('dbProxyConnection').value = previous;
   renderDBProxyRows();
 }
 
@@ -194,42 +215,56 @@ function toggleDBAdd() {
 function closeDBEditor() { if (dbEditor && dbEditor.busy) return; dbAddOpen = false; dbEditName = null; dbEditor = null; renderDBs(); }
 
 function dbAddForm(edit) {
-  const c = edit || { type: 'redis', port: 6379 };
-  const supported = dbSupportedTypes(nodes.find(node => node.id === selId));
-  const types = Object.keys(DB_TYPE_NAMES).filter(type => supported.includes(type) || type === c.type), missing = Object.keys(DB_TYPE_NAMES).filter(type => !types.includes(type));
+  const devNoSQLite = myRole === 'developer';
+  const rawSupported = dbSupportedTypes(nodes.find(node => node.id === selId));
+  const supported = devNoSQLite ? rawSupported.filter(type => type !== 'sqlite') : rawSupported;
+  const defaultType = supported.includes('redis') ? 'redis' : (supported[0] || 'redis');
+  const c = edit || { type: defaultType, port: DB_PORTS[defaultType] ?? 6379 };
+  const isSQLite = c.type === 'sqlite';
+  const types = Object.keys(DB_TYPE_NAMES).filter(type => (!devNoSQLite || type !== 'sqlite') && (supported.includes(type) || type === c.type));
+  const missing = Object.keys(DB_TYPE_NAMES).filter(type => (!devNoSQLite || type !== 'sqlite') && !types.includes(type));
   const typeOption = type => `<option value="${type}" ${c.type === type ? 'selected' : ''}>${DB_TYPE_NAMES[type]}</option>`;
   return `<section class="form-sec"><h3>${edit ? '编辑连接 ' + esc(edit.name) : '添加连接'}</h3><div class="form-grid">
     <div><label for="db_name">连接名 *</label><input id="db_name" value="${esc(c.name || '')}" placeholder="prod-redis"></div>
     <div><label for="db_type">类型</label>
-      <select id="db_type" onchange="dbTypeChanged()">${types.map(typeOption).join('')}</select>${missing.length ? `<div class="f-hint">${missing.map(dbTypeName).join('、')} 需 Agent 0.64.0</div>` : ''}</div>
-    <div><label for="db_host">主机 *</label><input id="db_host" value="${esc(c.host || '127.0.0.1')}"></div>
-    <div><label for="db_port">端口 *</label><input type="number" id="db_port" value="${c.port || 6379}"></div>
-    <div><label for="db_user">用户名</label><input id="db_user" value="${esc(c.user || '')}"></div>
-    <div><label for="db_pass">密码</label><input type="password" id="db_pass" value="" ${edit ? 'disabled' : ''}>
+      <select id="db_type" onchange="dbTypeChanged()">${types.map(typeOption).join('')}</select>${devNoSQLite ? '<div class="f-hint">SQLite 本地文件连接仅限管理员配置</div>' : ''}${missing.length ? `<div class="f-hint">${missing.map(dbTypeName).join('、')} 需升级目标 Agent</div>` : ''}</div>
+    <div id="db_host_wrap" ${isSQLite ? 'hidden' : ''}><label for="db_host">主机 *</label><input id="db_host" value="${esc(isSQLite ? (c.host || '') : (c.host || '127.0.0.1'))}"></div>
+    <div id="db_port_wrap" ${isSQLite ? 'hidden' : ''}><label for="db_port">端口 *</label><input type="number" id="db_port" value="${isSQLite ? 0 : (c.port || DB_PORTS[c.type] || 6379)}"></div>
+    <div id="db_user_wrap" ${isSQLite ? 'hidden' : ''}><label for="db_user">用户名</label><input id="db_user" value="${esc(c.user || '')}"></div>
+    <div id="db_pass_wrap" ${isSQLite ? 'hidden' : ''}><label for="db_pass">密码</label><input type="password" id="db_pass" value="" ${edit ? 'disabled' : ''}>
       ${edit ? '<label style="font-weight:400;font-size:12px;margin-top:4px"><input type="checkbox" id="db_passset" onchange="document.getElementById(\'db_pass\').disabled=!this.checked;document.getElementById(\'db_pass\').value=\'\'"> 修改密码（勾选后输入新密码，留空=清空）</label>' : ''}${edit ? '' : '<div class="f-hint">留空表示无密码</div>'}</div>
-    <div class="f-wide"><label for="db_dbname">库 / 模式</label><input id="db_dbname" value="${esc(c.db_name || '')}"><div id="db_dbname_hint" class="f-hint">${DB_NAME_HINTS[c.type] || ''}</div></div>
+    <div class="f-wide"><label id="db_dbname_label" for="db_dbname">${isSQLite ? '数据库文件绝对路径 *' : '库 / 模式'}</label><input id="db_dbname" value="${esc(c.db_name || '')}"><div id="db_dbname_hint" class="f-hint">${esc(DB_NAME_HINTS[c.type] || '')}</div></div>
   </div>
   <div id="dbConnectionMessage" role="status" class="err-text"></div>
   <div class="responsive-toolbar" style="margin-bottom:10px"><button class="primary" onclick="saveDB()">${edit ? '保存' : '添加'}</button><button onclick="closeDBEditor()">取消</button><span class="d-note" style="margin:0">密码存于该机器的 Agent 数据目录</span></div></section>`;
 }
 
 function dbTypeChanged() {
-  const type = document.getElementById('db_type').value;
-  document.getElementById('db_port').value = DB_PORTS[type];
+  const type = document.getElementById('db_type').value, isSQLite = type === 'sqlite';
+  ['db_host_wrap', 'db_port_wrap', 'db_user_wrap', 'db_pass_wrap'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.hidden = isSQLite;
+  });
+  if (!isSQLite) {
+    const host = document.getElementById('db_host');
+    if (host && !host.value.trim()) host.value = '127.0.0.1';
+  }
+  document.getElementById('db_port').value = DB_PORTS[type] ?? 0;
+  const label = document.getElementById('db_dbname_label');
+  if (label) label.textContent = isSQLite ? '数据库文件绝对路径 *' : '库 / 模式';
   document.getElementById('db_dbname_hint').textContent = DB_NAME_HINTS[type] || '';
 }
 
 function editDB(name) {
-  if (!dbCanEditConnection()) return;
   const c = dbList.find(x => x.name === name);
-  if (!c) return;
+  if (!c || !dbCanEditConnection(c.type)) return;
   dbEditName = name; dbAddOpen = true; dbEditor = { node: selId, target: dbTarget(selId, c), busy: false };
   document.getElementById('dbConnectionForm').innerHTML = dbAddForm(c); renderDBs();
 }
 
 async function saveDB() {
   const editor = dbEditor;
-  if (!editor || editor.busy || editor.node !== selId || (editor.target ? !dbCanEditConnection() : !dbCanAddConnection())) return;
+  if (!editor || editor.busy || editor.node !== selId || (editor.target ? !dbCanEditConnection(editor.target.type) : !dbCanAddConnection())) return;
   if (!nodes.some(node => node.id === editor.node && node.online)) { toast('目标节点已离线。', true); return; }
   if (editor.target && !dbTargetMatches(editor.target)) { toast('连接配置已变化，请重新打开连接设置。', true); return; }
   if (editor.target && dbWriteBusy.has(editor.target.key)) { toast('该连接已有操作正在执行，请稍候。', true); return; }
@@ -239,14 +274,37 @@ async function saveDB() {
   if (dbList.some(conn => conn.name === name && (!editor.target || conn.name !== editor.target.name))) { toast('连接名已存在，请换一个名称。', true); return; }
   const renaming = !!(editor.target && name !== editor.target.name);
   if (renaming && !editor.target.revision) { toast('当前 Agent 不支持安全修改连接名，请先升级 Agent。', true); return; }
-  // 新建：总是按填的密码（空=无密码）；编辑：仅勾选"修改密码"时才改
-  const passSet = dbEditName ? !!(document.getElementById('db_passset') && document.getElementById('db_passset').checked) : true;
-  const body = {
-    name, type: document.getElementById('db_type').value,
+  const type = document.getElementById('db_type').value;
+  if (myRole === 'developer' && type === 'sqlite') { toast('SQLite 本地文件连接仅限管理账号添加或修改', true); return; }
+  const dbName = v('db_dbname');
+  if (type === 'sqlite') {
+    const err = !dbName ? '请填写 SQLite 数据库文件绝对路径'
+      : /[?#]/.test(dbName) ? 'SQLite 文件路径不能包含 ? 或 # 参数字符'
+      : /^(?:\\\\|\/\/)/.test(dbName) ? 'SQLite 文件路径不支持 UNC 网络共享路径，请填写本机绝对路径'
+      : !((dbName.startsWith('/') && dbName.length > 1) || /^[A-Za-z]:[\\/].+/.test(dbName)) ? 'SQLite 文件路径必须为目标机器上的绝对路径'
+      : /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(dbName) ? 'SQLite 文件路径不能包含相对路径段 . 或 ..'
+      : /[\\/]$/.test(dbName) ? 'SQLite 文件路径不能以目录分隔符结尾' : '';
+    if (err) {
+      const msg = document.getElementById('dbConnectionMessage');
+      if (msg) msg.textContent = err;
+      toast(err, true);
+      return;
+    }
+  }
+  // 新建：总是按填的密码（空=无密码）；编辑：仅勾选"修改密码"时才改（SQLite 固定清空账号密码）
+  const passSet = type === 'sqlite' ? true : (dbEditName ? !!(document.getElementById('db_passset') && document.getElementById('db_passset').checked) : true);
+  const body = type === 'sqlite' ? {
+    name, type,
+    host: '', port: 0,
+    user: '', password: '',
+    password_set: passSet,
+    db_name: dbName,
+  } : {
+    name, type,
     host: v('db_host'), port: parseInt(v('db_port'), 10) || 0,
     user: v('db_user'), password: document.getElementById('db_pass').value,
     password_set: passSet,
-    db_name: v('db_dbname'),
+    db_name: dbName,
   };
   if (editor.target && editor.target.revision) body.revision = editor.target.revision;
   if (!editor.target) body.create_only = true;

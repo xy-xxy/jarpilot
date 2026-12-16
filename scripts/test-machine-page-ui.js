@@ -26,7 +26,9 @@ window.mp = { server: { process_mem: 50331648, online_users: 2, online_sessions:
     { name:'vdb', device:'/dev/vdb', type:'disk', size:536870912000, action:'format' },
     { name:'vdc', device:'/dev/vdc', type:'disk', size:107374182400, fstype:'ext4', uuid:'vdc-uuid', action:'mount' },
     { name:'vdd', device:'/dev/vdd', type:'disk', size:107374182400, fstype:'LVM2_member', blocked:'LVM 物理卷，请在机器上管理' },
-    { name:'vde', device:'/dev/vde', type:'disk', size:107374182400, fstype:'xfs', uuid:'vde-uuid', mount_point:'/srv/pics', used:10, available:90, action:'persist' } ] },
+    { name:'vde', device:'/dev/vde', type:'disk', size:107374182400, fstype:'xfs', uuid:'vde-uuid', mount_point:'/srv/pics', used:10, available:90, action:'persist' },
+    { name:'vdf', device:'/dev/vdf', type:'disk', size:214748364800, fstype:'ext4', uuid:'vdf-uuid', mount_point:'/srv/logs', mount_read_only:true, used:20, available:180, persistent:true, actions:['remount','unmount','reformat'] },
+    { name:'vdg', device:'/dev/vdg', type:'disk', size:107374182400, fstype:'xfs', uuid:'vdg-uuid', mount_point:'/opt/agent', used:5, available:95, persistent:true, actions:['remount'] } ] },
   services: [
     { name:'app', label:'<img src=x onerror="window.injected=1">', state:'running', healthy:true, pid:10, mem_rss:1048576, uptime_sec:60, restarts:0, jar:'/agent/apps/app/app.jar', health_target:'8080', web_dirs:[] },
     { name:'broken', state:'failed', last_error:'exit status 1', restarts:9, jar:'/agent/apps/broken/broken.jar' },
@@ -53,7 +55,17 @@ window.fetch = async (url, options = {}) => {
   if (url === '/api/nodes/n1/disks/dirs') return response({ path: body.path, usable: body.path === '/srv/new', dirs: body.path === '/' ? [{ name:'data', path:'/data', usable:true }, { name:'etc', path:'/etc', reason:'不能挂载到系统目录 /etc' }, { name:'opt', path:'/opt', reason:'目录不是空的' }] : [] });
   if (url === '/api/nodes/n1/disks/mount') {
     if (mp.mountError) return response({ error: mp.mountError }, 502);
-    return response({ device: body.device, mount_point: body.mount_point || '/srv/pics', fstype: body.fstype || 'ext4', uuid:'new', formatted: body.action === 'format', persistent: body.action === 'persist' || body.persistent });
+    const vol = mp.disks.volumes.find(v => v.device === body.device);
+    return response({
+      device: body.device,
+      mount_point: body.action === 'unmount' ? '' : (body.mount_point || (vol && vol.mount_point) || '/srv/pics'),
+      previous_point: vol && vol.mount_point || undefined,
+      fstype: body.fstype || (vol && vol.fstype) || 'ext4',
+      uuid: (body.action === 'format' || body.action === 'reformat') ? 'new' : ((vol && vol.uuid) || 'new'),
+      formatted: body.action === 'format' || body.action === 'reformat',
+      unmounted: body.action === 'unmount',
+      persistent: body.action === 'persist' || !!body.persistent
+    });
   }
   const m = url.match(/^\\/api\\/nodes\\/(n\\d)\\/services\\/([^/?]+)(.*)$/);
   if (m) {
@@ -349,6 +361,63 @@ const run = `<script>
   assert(JSON.stringify(posts('/disks/mount').pop().body) === JSON.stringify({ device:'/dev/vdc', size:107374182400, uuid:'vdc-uuid', action:'mount', mount_point:'/backup', persistent:false }), 'mount request is wrong');
   button('vde').click(); await tick(); assert(!el('diskPoint') && item('vde').textContent.includes('vde-uuid'), 'mounted disk asks for a directory'); await submitDisk(); await tick();
   assert(posts('/disks/mount').pop().body.action === 'persist', 'boot mount was not requested');
+  // Mounted data disk on newer Agent: read-only tag, in-place remount, changing directory, unmounting and reformatting.
+  assert(item('vdf').textContent.includes('只读挂载') && button('vdf') && button('vdf').textContent === '重新挂载…', 'mounted data disk does not offer remount');
+  button('vdf').click(); await tick();
+  assert(document.querySelectorAll('[data-disk-mode]').length === 3 && el('diskPoint').value === '/srv/logs' && el('diskPersistent').checked && el('diskResetPoint').hidden && el('diskPointHint').textContent.includes('目录不变') && el('diskSubmit').textContent === '重新挂载 /srv/logs', 'in-place remount defaults are wrong');
+  await submitDisk(); await tick();
+  assert(JSON.stringify(posts('/disks/mount').pop().body) === JSON.stringify({ device:'/dev/vdf', size:214748364800, uuid:'vdf-uuid', action:'remount', mount_point:'/srv/logs', persistent:true }) && el('diskBody').textContent.includes('已在 /srv/logs 重新挂载'), 'in-place remount request or message is wrong');
+  button('vdf').click(); await tick();
+  type('diskPoint', '/data2');
+  assert(!el('diskResetPoint').hidden && el('diskPointHint').textContent.includes('先卸载原目录 /srv/logs') && el('diskSubmit').textContent === '改挂到 /data2', 'changing mount directory did not update hints or submit label');
+  el('diskResetPoint').click(); await tick();
+  assert(el('diskPoint').value === '/srv/logs' && el('diskResetPoint').hidden, 'resetting to original mount point failed');
+  type('diskPoint', '/data2'); el('diskPersistent').click();
+  assert(el('diskPersistHint').textContent.includes('移除'), 'dropping fstab entry is not warned');
+  await submitDisk(); await tick();
+  assert(JSON.stringify(posts('/disks/mount').pop().body) === JSON.stringify({ device:'/dev/vdf', size:214748364800, uuid:'vdf-uuid', action:'remount', mount_point:'/data2', persistent:false }) && el('diskBody').textContent.includes('已从 /srv/logs 改挂到 /data2'), 'move directory request or message is wrong');
+  button('vdf').click(); await tick();
+  document.querySelector('[data-disk-mode="unmount"]').click(); await tick();
+  assert(!el('diskPoint') && el('diskRemoveFstab').checked && el('diskSubmit').textContent === '卸载 /srv/logs' && el('diskSubmit').classList.contains('danger'), 'unmount mode defaults are wrong');
+  await submitDisk(); await tick();
+  assert(JSON.stringify(posts('/disks/mount').pop().body) === JSON.stringify({ device:'/dev/vdf', size:214748364800, uuid:'vdf-uuid', action:'unmount', persistent:false }) && el('diskBody').textContent.includes('已卸载 /srv/logs'), 'unmount with fstab removal is wrong');
+  button('vdf').click(); await tick();
+  document.querySelector('[data-disk-mode="unmount"]').click(); await tick();
+  el('diskRemoveFstab').click(); await submitDisk(); await tick();
+  assert(posts('/disks/mount').pop().body.persistent === true && el('diskBody').textContent.includes('保留 /etc/fstab'), 'unmount keeping fstab is wrong');
+  button('vdf').click(); await tick();
+  document.querySelector('[data-disk-mode="reformat"]').click(); await tick();
+  assert(el('diskPoint').value === '/srv/logs' && el('diskFs').value === 'ext4' && el('diskSubmit').disabled && item('vdf').textContent.includes('将被卸载并重新格式化'), 'reformat mode does not gate on confirmation');
+  const beforeReformat = posts('/disks/mount').length; await submitDisk(); assert(posts('/disks/mount').length === beforeReformat, 'unconfirmed reformat was sent');
+  type('diskConfirm', 'vde'); assert(el('diskSubmit').disabled, 'wrong device name unlocked reformat');
+  type('diskConfirm', 'vdf'); pick('diskFs', 'xfs'); type('diskPoint', '/srv/clean');
+  assert(!el('diskSubmit').disabled && el('diskSubmit').textContent === '卸载并格式化挂载到 /srv/clean', 'confirmed reformat button is wrong');
+  await submitDisk(); await tick();
+  assert(JSON.stringify(posts('/disks/mount').pop().body) === JSON.stringify({ device:'/dev/vdf', size:214748364800, uuid:'vdf-uuid', action:'reformat', mount_point:'/srv/clean', persistent:true, fstype:'xfs', confirm:'vdf' }) && el('diskBody').textContent.includes('已重新格式化为 xfs 并挂载到 /srv/clean'), 'reformat request or message is wrong');
+  // Mode switching (reformat -> unmount -> remount) leaves a clean payload, and nested/trailing-slash/unclean paths disable submit.
+  button('vdf').click(); await tick();
+  document.querySelector('[data-disk-mode="reformat"]').click(); await tick();
+  type('diskConfirm', 'vdf'); pick('diskFs', 'xfs'); type('diskPoint', '/srv/tmp');
+  document.querySelector('[data-disk-mode="unmount"]').click(); await tick();
+  document.querySelector('[data-disk-mode="remount"]').click(); await tick();
+  assert(el('diskPoint').value === '/srv/logs' && !el('diskConfirm') && !el('diskFs'), 'switching back to remount kept stale form fields');
+  for (const bad of ['/srv/logs/sub', '/data/', '/data//sub', '/data/.', '/data/../etc', '/']) {
+    type('diskPoint', bad);
+    assert(el('diskSubmit').disabled, 'unsafe mount path enabled submit: ' + bad);
+  }
+  type('diskPoint', '/data3'); assert(!el('diskSubmit').disabled, 'clean target /data3 remained disabled');
+  await submitDisk(); await tick();
+  assert(JSON.stringify(posts('/disks/mount').pop().body) === JSON.stringify({ device:'/dev/vdf', size:214748364800, uuid:'vdf-uuid', action:'remount', mount_point:'/data3', persistent:true }), 'remount after mode switches leaked stale fields: ' + JSON.stringify(posts('/disks/mount').pop().body));
+  // Restricted mounted disk (e.g. hosting Agent: actions=['remount'] only) hides unmount and reformat modes.
+  button('vdg').click(); await tick();
+  assert([...document.querySelectorAll('[data-disk-mode]')].map(b => b.dataset.diskMode).join() === 'remount', 'restricted disk offered unmount or reformat');
+  // If a volume becomes blocked on refresh after an error, the error stays visible and no undefined button appears.
+  mp.mountError = '该设备存在多层挂载';
+  const vdgObj = mp.disks.volumes.find(v => v.name === 'vdg');
+  delete vdgObj.actions; vdgObj.blocked = '该设备或目录存在多层挂载，请在机器上管理';
+  await submitDisk(); await tick();
+  assert(el('diskError') && el('diskError').textContent.includes('多层挂载') && !el('diskSubmit') && !el('diskBody').textContent.includes('undefined'), 'blocked volume after refresh lost error or rendered undefined button');
+  mp.mountError = '';
   selNode('n2'); await tick(); assert(!el('diskDrawer').classList.contains('open') && diskState === null, 'node switch kept the other machine\\'s disks');
   await pollSysInfo(); await tick(); assert(!document.querySelector('#siData .sit-disk'), 'old Agent offers disks');
   mp.role = 'operator'; myRole = 'operator'; selNode('n1'); await tick(); await pollSysInfo(); await tick();

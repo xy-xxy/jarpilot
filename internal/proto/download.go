@@ -55,6 +55,11 @@ type FileChunk struct {
 	Offset     int64  `json:"offset"`
 	Data       []byte `json:"data"`
 	EOF        bool   `json:"eof"`
+	// Paused: the distribution is held, and no data comes with this reply; ask
+	// for the same offset again after RetryAfterMS. Only Agents that report
+	// NodeInfo.TransferPause are sent such a reply.
+	Paused       bool `json:"paused,omitempty"`
+	RetryAfterMS int  `json:"retry_after_ms,omitempty"`
 }
 
 // NormalizeDownloadBase rejects credentials and URL suffixes that would change

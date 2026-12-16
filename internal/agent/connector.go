@@ -57,6 +57,7 @@ type Connector struct {
 	rebootAt      time.Time
 	rebootTimer   *time.Timer
 	rebootExec    func() error
+	resourceTune  *resourceTuner
 }
 
 func (c *Connector) nginxCfg() *NginxConfig {
@@ -74,7 +75,11 @@ func NewConnector(cfg *AgentConfig, mgr *Manager, paths Paths) (*Connector, erro
 		cfg: cfg, mgr: mgr, paths: paths, nodeID: id,
 		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
 		dbmgr: NewDBManager(paths.Base), rebootExec: executeMachineReboot,
+		resourceTune: newResourceTuner(paths),
 	}
+	// Usage targets end with the Agent; only what a crash left behind is dealt
+	// with here.
+	c.resourceTune.recoverBallast()
 	c.restoreMachineReboot()
 	return c, nil
 }
@@ -153,6 +158,7 @@ func (c *Connector) Run() {
 
 func (c *Connector) Stop() {
 	close(c.stopCh)
+	c.stopResourceTune(resourceTuneStopTimeout)
 	select {
 	case <-c.doneCh:
 	case <-time.After(3 * time.Second):
@@ -246,7 +252,7 @@ func (c *Connector) pushStatus(send func(*proto.Message) error) error {
 var actionsDuringUpgrade = map[string]bool{
 	proto.ActionPing: true, proto.ActionList: true, proto.ActionGet: true, proto.ActionSysInfo: true,
 	proto.ActionLogs: true, proto.ActionMachineRebootStatus: true, proto.ActionMachineRebootCancel: true,
-	proto.ActionMachineEnvGet: true, proto.ActionSystemTimeGet: true,
+	proto.ActionMachineEnvGet: true, proto.ActionSystemTimeGet: true, proto.ActionResourceTuneGet: true,
 	proto.ActionRelayRead: true, proto.ActionRelayWrite: true, proto.ActionRelayClose: true,
 }
 

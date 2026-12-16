@@ -1,6 +1,8 @@
 // ---- 操作任务与操作记录 ----
 let operationState = { active: [], recent: [], upgrade: { state: 'idle' } };
 let operationReadBusy = false, operationReadAt = 0;
+// 暂停 / 继续请求还没有返回的任务：按钮禁用，连点只发一次请求。
+const operationPauseBusy = new Set();
 
 function activeOperationCount() {
   const upgrade = operationState.upgrade || {};
@@ -23,10 +25,12 @@ function renderOperationTasks() {
       : task.total > 0 && task.phase !== '接收上传文件' ? Math.min(99, Math.floor((task.current || 0) / task.total * 100)) : null;
     const bar = percent == null ? '' : `<div><progress value="${percent}" max="100" aria-label="分发总进度 ${percent}%" style="width:150px;max-width:100%;height:9px"></progress> ${percent}%</div>`;
     const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(task.started_at)) / 1000));
+    const pause = !task.cancel_requested && task.pausable
+      ? `<button class="btn-sm" onclick="pauseOperation(${jsArg(task.id)}, ${!task.paused})"${operationPauseBusy.has(task.id) ? ' disabled' : ''}>${task.paused ? '继续分发' : '暂停分发'}</button> ` : '';
     const cancel = task.cancel_requested ? '<span class="d-note">终止已请求</span>' : task.cancellable
       ? `<button class="btn-sm btn-danger" onclick="cancelOperation(${jsArg(task.id)})">终止操作</button>`
       : '<span class="d-note" title="当前步骤已下发，无法安全终止">不可终止</span>';
-    return `<tr><td>${esc(task.username || task.role)}${mcpViaTag(task.via)}</td><td>${esc(auditLabel(task))}</td><td>${esc(task.phase || '执行中')}${esc(step + upload + transfer)}${task.cancel_requested ? ' · 等待当前节点结束' : ''}${bar}</td><td>${esc(concurrency)}</td><td>${elapsed} 秒</td><td>${cancel}</td></tr>`;
+    return `<tr><td>${esc(task.username || task.role)}${mcpViaTag(task.via)}</td><td>${esc(auditLabel(task))}</td><td>${esc(task.phase || '执行中')}${esc(step + upload + transfer)}${task.paused ? ' · 已暂停' : ''}${task.cancel_requested ? ' · 等待当前节点结束' : ''}${bar}</td><td>${esc(concurrency)}</td><td>${elapsed} 秒</td><td>${pause}${cancel}</td></tr>`;
   });
   if (upgrade.id && ['preparing', 'restarting', 'rolling_back'].includes(upgrade.state)) {
     const labels = { preparing: '准备重启', restarting: '正在重启', rolling_back: '正在回滚', succeeded: '已完成', failed: '失败', rolled_back: '已回滚', unknown: '状态未知' };
@@ -50,6 +54,21 @@ async function cancelOperation(id) {
     toast('已请求终止操作');
     await loadOperations(true);
   } catch (e) { toast(e.message, true); await loadOperations(true); }
+}
+
+// 暂停 / 继续向目标机器或下级控制端分发文件；已传到的部分保留。
+async function pauseOperation(id, paused) {
+  if (operationPauseBusy.has(id)) return;
+  operationPauseBusy.add(id);
+  renderOperationTasks();
+  try {
+    await api('POST', `/api/operations/${encodeURIComponent(id)}/pause`, { paused: !!paused });
+    toast(paused ? '已暂停分发' : '已继续分发');
+  } catch (e) { toast(e.message, true); }
+  finally {
+    operationPauseBusy.delete(id);
+    await loadOperations(true);
+  }
 }
 
 async function loadOperations(force = false, periodic = false) {
@@ -98,6 +117,8 @@ function auditLabel(e) {
   if (p === '/api/mcp' && m === 'PUT') return '修改 MCP 接入设置';
   if (p === '/api/server/transfer-limit' && m === 'PUT') return '修改传输限速';
   if (p === '/api/mcp/tokens' && m === 'POST') return '生成 MCP 令牌';
+  if (/^\/api\/mcp\/tokens\/[^/]+$/.test(p) && m === 'PUT') return '修改 MCP 令牌名称';
+  if (/^\/api\/mcp\/tokens\/[^/]+\/reset$/.test(p) && m === 'POST') return '重置 MCP 令牌密钥';
   if (p.startsWith('/api/mcp/tokens/') && m === 'DELETE') return '撤销 MCP 令牌';
   if (p === '/api/users' && m === 'POST') return '创建账号';
   if (p === '/api/users/password' && m === 'POST') return '修改本人密码';
@@ -116,6 +137,7 @@ function auditLabel(e) {
   const childAction = { '/api/children': '添加或修改下级控制端', '/api/children/remove': '移除下级控制端', '/api/children/reconnect': '重新连接下级控制端',
     '/api/children/retrust': '重新信任下级控制端', '/api/children/upgrade': '升级下级控制端' }[p];
   if (childAction && m === 'POST') return childAction;
+  if (p === '/api/dial/edit' && m === 'POST') return '修改拨号地址';
   if (m === 'END') {
     const sysPkgNode = p.match(/^\/api\/nodes\/([^/]+)\/system-packages/);
     if (sysPkgNode) return `[${nodeNameOf(decodeAuditPart(sysPkgNode[1]))}] 系统包安装结束`;
@@ -164,6 +186,7 @@ function auditLabel(e) {
     [/^\/api\/nodes\/([^/]+)\/machine-files\/download(-folder)?$/, () => '下载机器文件'],
     [/^\/api\/nodes\/([^/]+)\/disks\/mount$/, () => '挂载磁盘'],
     [/^\/api\/nodes\/([^/]+)\/disks\/dirs$/, () => '浏览挂载目录'],
+    [/^\/api\/nodes\/([^/]+)\/resource-tune$/, () => '调整资源占用'],
     [/^\/api\/nodes\/([^/]+)\/system-packages\/preflight$/, () => '预检系统安装包'],
     [/^\/api\/nodes\/([^/]+)\/system-packages\/install$/, () => '安装系统包'],
     [/^\/api\/nodes\/([^/]+)\/system-packages\/cancel$/, () => '取消待安装系统包'],

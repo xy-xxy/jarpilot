@@ -86,7 +86,7 @@ function siTile(label, valueHtml, pct, extraClass = '') {
 
 function cpuTile(info) {
   const known = info.cpu_percent != null && info.cpu_percent >= 0;
-  return siTile('CPU', `<span class="cpu-summary"><b>${known ? info.cpu_percent.toFixed(1) + '%' : '-'}</b><span class="lbl">${info.num_cpu} 核</span></span>${cpuLoadLine(info)}${cpuCoreBars(info)}`, null);
+  return siTile(typeof myRole !== 'undefined' && myRole === 'admin' ? '<span data-res-tune="cpu">CPU</span>' : 'CPU', `<span class="cpu-summary"><b>${known ? info.cpu_percent.toFixed(1) + '%' : '-'}</b><span class="lbl">${info.num_cpu} 核</span></span>${cpuLoadLine(info)}${cpuCoreBars(info)}`, null);
 }
 
 // Windows 没有负载指标，旧 Agent 也不上报，这两种情况整行不显示。
@@ -276,6 +276,12 @@ document.addEventListener('click', event => {
   if (event.target.closest('#siData .sit-disk') && !event.target.closest('.sit-link')) openDisks();
 });
 
+// Only the words themselves, and only for the super administrator.
+document.addEventListener('click', event => {
+  const trigger = event.target.closest('#siData [data-res-tune]');
+  if (trigger && myRole === 'admin') openResourceTune(trigger.dataset.resTune);
+});
+
 async function pollSysInfo(periodic = false) {
   const box = document.getElementById('siData');
   if (!box || !selId || !roleMenuAllowed('monitoring') || siBusyNode === selId) return;
@@ -292,7 +298,7 @@ async function pollSysInfo(periodic = false) {
     box.removeAttribute('aria-busy');
     box.innerHTML =
       cpuTile(d) +
-      siTile('内存', memoryMiniView(d), null) +
+      siTile(typeof myRole !== 'undefined' && myRole === 'admin' ? '<span data-res-tune="memory">内存</span>' : '内存', memoryMiniView(d), null) +
       siTile(canManageDisks(n) ? '<button type="button" class="sit-link" data-role-action="machine.terminal" onclick="openDisks()" title="查看磁盘、挂载未使用的盘">物理磁盘 ›</button>' : '物理磁盘', fullestMountLine(d) + physicalDisksInline(d), null, canManageDisks(n) ? 'sit-click sit-disk' : '') +
       machineIOTiles(d, nodeId) + serviceMetricTile(n) +
       siTile('系统信息', systemInfoTile(d), null);

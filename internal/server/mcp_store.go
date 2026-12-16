@@ -98,10 +98,13 @@ type mcpStore struct {
 }
 
 var (
-	errMCPDisabled  = errors.New("MCP 访问未开启，请超级管理员在控制端首页“MCP 接入”里开启")
-	errMCPToken     = errors.New("MCP 令牌无效、已撤销或已过期")
-	errMCPNotLAN    = errors.New("MCP 只允许局域网地址访问。经过反向代理时，请在 server.yaml 的 trusted_proxies 里加入代理地址；确需从其他网络访问时，在“MCP 接入”里取消“仅允许局域网地址”")
-	errMCPTokenFull = fmt.Errorf("MCP 令牌最多 %d 个，请先撤销不用的令牌", maxMCPTokens)
+	errMCPDisabled      = errors.New("MCP 访问未开启，请超级管理员在控制端首页“MCP 接入”里开启")
+	errMCPToken         = errors.New("MCP 令牌无效、已撤销或已过期")
+	errMCPNotLAN        = errors.New("MCP 只允许局域网地址访问。经过反向代理时，请在 server.yaml 的 trusted_proxies 里加入代理地址；确需从其他网络访问时，在“MCP 接入”里取消“仅允许局域网地址”")
+	errMCPTokenFull     = fmt.Errorf("MCP 令牌最多 %d 个，请先撤销不用的令牌", maxMCPTokens)
+	errMCPBadTokenName  = fmt.Errorf("令牌名称不能为空，最多 %d 个字", maxMCPTokenName)
+	errMCPTokenNotFound = errors.New("令牌不存在")
+	errMCPTokenExpired  = errors.New("该令牌已过期，请撤销后重新生成")
 )
 
 func newMCPStore(dataDir string) *mcpStore {
@@ -189,7 +192,7 @@ func (s *mcpStore) list() ([]mcpTokenView, error) {
 
 func validMCPTokenName(name string) error {
 	if name == "" || utf8.RuneCountInString(name) > maxMCPTokenName || strings.IndexFunc(name, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
-		return fmt.Errorf("令牌名称不能为空，最多 %d 个字", maxMCPTokenName)
+		return errMCPBadTokenName
 	}
 	return nil
 }
@@ -235,6 +238,75 @@ func (s *mcpStore) create(name, username, creator string, readOnly bool, lifetim
 	return token, record.view(now), nil
 }
 
+func (s *mcpStore) rename(id, name string) (string, mcpTokenView, error) {
+	name = strings.TrimSpace(name)
+	if err := validMCPTokenName(name); err != nil {
+		return "", mcpTokenView{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.brokenLocked(); err != nil {
+		return "", mcpTokenView{}, err
+	}
+	for i := range s.file.Tokens {
+		if s.file.Tokens[i].ID == id {
+			oldName := s.file.Tokens[i].Name
+			s.file.Tokens[i].Name = name
+			if err := s.saveLocked(); err != nil {
+				s.file.Tokens[i].Name = oldName
+				return "", mcpTokenView{}, err
+			}
+			return oldName, s.file.Tokens[i].view(time.Now()), nil
+		}
+	}
+	return "", mcpTokenView{}, errMCPTokenNotFound
+}
+
+func (s *mcpStore) reset(id, newName string) (string, string, mcpTokenView, error) {
+	newName = strings.TrimSpace(newName)
+	if newName != "" {
+		if err := validMCPTokenName(newName); err != nil {
+			return "", "", mcpTokenView{}, err
+		}
+	}
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return "", "", mcpTokenView{}, err
+	}
+	raw := mcpTokenPrefix + base64.RawURLEncoding.EncodeToString(random)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.brokenLocked(); err != nil {
+		return "", "", mcpTokenView{}, err
+	}
+	now := time.Now()
+	for i := range s.file.Tokens {
+		if s.file.Tokens[i].ID != id {
+			continue
+		}
+		prev := s.file.Tokens[i]
+		if prev.expired(now) {
+			return "", "", mcpTokenView{}, errMCPTokenExpired
+		}
+		updated := prev
+		if newName != "" {
+			updated.Name = newName
+		}
+		updated.Hash = mcpTokenHash(raw)
+		updated.Hint = raw[len(raw)-4:]
+		updated.LastUsedAt = nil
+		updated.LastIP = ""
+		s.file.Tokens[i] = updated
+		if err := s.saveLocked(); err != nil {
+			s.file.Tokens[i] = prev
+			return "", "", mcpTokenView{}, err
+		}
+		s.dropUploadTicketsForParentLocked(id)
+		return raw, prev.Name, updated.view(now), nil
+	}
+	return "", "", mcpTokenView{}, errMCPTokenNotFound
+}
+
 func (s *mcpStore) delete(id string) (mcpToken, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -253,7 +325,7 @@ func (s *mcpStore) delete(id string) (mcpToken, error) {
 			return t, nil
 		}
 	}
-	return mcpToken{}, fmt.Errorf("令牌不存在")
+	return mcpToken{}, errMCPTokenNotFound
 }
 
 // revokeMissing drops tokens whose account no longer exists, so that an
@@ -332,9 +404,9 @@ func (s *mcpStore) use(token, ip string, now time.Time) (mcpToken, error) {
 	return mcpToken{}, errMCPToken
 }
 
-// current returns the token with this ID while MCP is on and it has not
-// expired.
-func (s *mcpStore) current(id string, now time.Time) (mcpToken, error) {
+// current returns the token with this ID while MCP is on, it has not expired,
+// and (when hash is non-empty) its secret has not been rotated.
+func (s *mcpStore) current(id, hash string, now time.Time) (mcpToken, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.brokenLocked(); err != nil {
@@ -345,6 +417,9 @@ func (s *mcpStore) current(id string, now time.Time) (mcpToken, error) {
 	}
 	for _, t := range s.file.Tokens {
 		if t.ID == id && !t.expired(now) {
+			if hash != "" && subtle.ConstantTimeCompare([]byte(t.Hash), []byte(hash)) != 1 {
+				return mcpToken{}, errMCPToken
+			}
 			return t, nil
 		}
 	}

@@ -1,21 +1,38 @@
 // ---- 上传进度条 ----
-function progShow(label, pct, loaded, total) {
+// progShow, progIndet and progStage are for everything that is not a staged
+// upload. Whatever calls them takes the bar, so they first put the two
+// buttons of a staged upload away: the buttons act on that upload, not on
+// what the bar now names (a batch restart, a plain upload). The upload itself
+// goes on, or stays paused, behind it; progHide gives it the bar back.
+// A staged upload draws itself with the progDraw functions and sets its own
+// buttons (render, in stagedUploadWithProgress).
+function progShow(label, pct, loaded, total) { progButtonsAway(); progDrawBytes(label, pct, loaded, total); }
+function progIndet(label) { progButtonsAway(); progDrawIndet(label); }
+function progStage(label, pct, detail, workers = 0, estimated = false) { progButtonsAway(); progDrawStage(label, pct, detail, workers, estimated); }
+
+function progButtonsAway() {
+  document.getElementById('progPause').hidden = true;
+  document.getElementById('progCancel').hidden = true;
+}
+
+function progDrawBytes(label, pct, loaded, total) {
   document.getElementById('prog').style.display = 'block';
   setProgConcurrency(0);
   document.getElementById('progText').textContent = label;
   const fill = document.getElementById('progFill');
-  fill.classList.remove('indet');
+  fill.classList.remove('indet', 'paused');
   fill.style.width = pct + '%';
   document.getElementById('progPct').textContent =
     `${pct}% · ${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`;
 }
 
-function progIndet(label) {
+function progDrawIndet(label) {
   document.getElementById('prog').style.display = 'block';
   setProgConcurrency(0);
   document.getElementById('progText').textContent = label;
   document.getElementById('progPct').textContent = '';
   const fill = document.getElementById('progFill');
+  fill.classList.remove('paused');
   fill.style.width = '30%';
   fill.classList.add('indet');
 }
@@ -27,39 +44,97 @@ function setProgConcurrency(workers, estimated = false) {
   hint.title = workers ? estimated ? '并发路数由旧版 Agent 估算' : '当前传输并发路数' : '';
 }
 
-function progStage(label, pct, detail, workers = 0, estimated = false) {
+function progDrawStage(label, pct, detail, workers = 0, estimated = false) {
   document.getElementById('prog').style.display = 'block';
   setProgConcurrency(workers, estimated);
   document.getElementById('progText').textContent = label;
   const fill = document.getElementById('progFill');
-  fill.classList.remove('indet');
+  fill.classList.remove('indet', 'paused');
   fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
   document.getElementById('progPct').textContent = `${pct}%${detail ? ' · ' + detail : ''}`;
 }
 
-function progHide() { document.getElementById('prog').style.display = 'none'; setProgConcurrency(0); if (!activeStagedUpload) document.getElementById('progCancel').hidden = true; }
+// While a staged upload has not ended the bar is not hidden, whoever asks: it
+// goes back to that upload (the latest, if there are several) as the upload
+// now stands. Without the bar a paused upload would have no button left to
+// continue or end it with.
+function progHide() {
+  if (activeStagedUpload) { activeStagedUpload.restore(); return; }
+  document.getElementById('prog').style.display = 'none'; setProgConcurrency(0);
+  document.getElementById('progCancel').hidden = true; progPauseReset();
+}
 
+// progPauseReset puts the pause button and the bar back as they are when no
+// file is being uploaded.
+function progPauseReset() {
+  const button = document.getElementById('progPause');
+  button.hidden = true; button.disabled = true; button.textContent = '暂停上传';
+  document.getElementById('progFill').classList.remove('paused');
+}
+
+// Every staged upload that has not ended, in the order they began. The last
+// one has the bar and its two buttons (activeStagedUpload); when it ends, the
+// one before it gets them back, whichever of the others ended meanwhile.
+const stagedUploadStack = [];
 let activeStagedUpload = null;
+
+// 暂停上传 / 继续上传：浏览器向控制端分片上传时；暂停分发 / 继续分发：控制端向
+// 目标机器或下级控制端分发时（控制端说可以暂停才有）。
+async function togglePauseCurrentUpload() {
+  const current = activeStagedUpload;
+  if (!current || current.cancelled || current.finished) return;
+  if (current.phase === 'upload') {
+    if (current.paused) current.resume(); else current.pause();
+    return;
+  }
+  if (!current.transferPausable || current.cancelling || current.pausing) return;
+  const paused = !current.transferPaused;
+  // As with ending: the bar may belong to another upload by the time the
+  // answer comes, so the upload draws its own state.
+  current.pausing = true;
+  current.restore();
+  try {
+    await api('POST', '/api/operations/mine/pause', { operation_id:current.pauseOperationID, client_id:current.clientID, paused });
+    current.transferPaused = paused;
+  } catch (error) {
+    // Refused because the user has ended the distribution meanwhile: no failure.
+    if (!current.finished && !current.cancelled && !current.cancelling) toast(`${paused ? '暂停' : '继续'}分发失败：${error.message}`, true);
+  } finally {
+    current.pausing = false;
+    current.pauseChanges++;
+    current.restore();
+  }
+  if (!current.finished && !current.cancelled) await current.poll();
+}
+
 async function cancelCurrentUpload() {
   const current = activeStagedUpload;
-  if (!current || current.cancelled) return;
+  if (!current || current.cancelled || current.cancelling) return;
   if (current.phase === 'transfer') {
     if (!current.operationID) return;
-    document.getElementById('progCancel').disabled = true;
+    // Another upload may take the bar before the answer comes: the upload
+    // draws its own state (restore), and only while the bar is its own.
+    current.cancelling = true;
+    current.restore();
     try {
       await api('POST', '/api/operations/mine/cancel', { operation_id:current.operationID, client_id:current.clientID });
       current.cancelled = true;
-      progIndet(`${current.label}：正在终止分发…`);
     } catch (error) {
-      document.getElementById('progCancel').disabled = false;
       toast('终止分发失败：' + error.message, true);
+    } finally {
+      current.cancelling = false;
+      current.restore();
     }
     return;
   }
+  // A paused upload ends at once: there is no need to continue it first.
   current.cancelled = true;
+  current.paused = false;
+  current.stopKeepAlive();
+  current.chunkController.abort();
   current.controller.abort();
-  document.getElementById('progCancel').disabled = true;
-  progIndet(`${current.label}：正在终止分片上传…`);
+  current.wake();
+  current.restore();
 }
 
 function uploadClientID() {
@@ -179,16 +254,28 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
   const uploadID = created.upload_id, chunkSize = created.chunk_size;
   if (!/^[a-f0-9]{16}\.(jar|bin)$/.test(uploadID || '') || !Number.isInteger(chunkSize) || chunkSize < 64 * 1024 || chunkSize > 2 * 1024 * 1024 || created.chunks !== Math.ceil(file.size / chunkSize)) throw new Error('控制端返回了无效的分片上传参数');
   let next = 0, completed = 0, pollTimer = null, stopped = false;
+  const control = { label, clientID, phase:'upload', cancelled:false, cancelling:false, paused:false, finished:false, operationID:'',
+    transferPausable:false, transferPaused:false, pausing:false, pauseChanges:0, pauseOperationID:'',
+    controller:new AbortController(), chunkController:new AbortController(), pauseWaiters:[], paceWaiters:[], keepAliveTimer:null };
+  // Pausing and ending wake whatever waits: a slice held back by the limit or
+  // by a retry delay, and the workers of a paused upload.
+  control.wake = () => { for (const list of [control.paceWaiters, control.pauseWaiters]) for (const resolve of list.splice(0)) resolve(); };
+  const delay = ms => new Promise(resolve => {
+    const done = () => { clearTimeout(timer); const at = control.paceWaiters.indexOf(done); if (at >= 0) control.paceWaiters.splice(at, 1); resolve(); };
+    const timer = setTimeout(done, ms);
+    control.paceWaiters.push(done);
+  });
+  const waitWhilePaused = async () => { while (control.paused && !control.cancelled && !stopped) await new Promise(resolve => control.pauseWaiters.push(resolve)); };
   // With an upload limit set on the Server, slices leave no faster than it
   // allows. The Server holds to it as well, but a forwarder in front of it
   // could take each slice at full speed first.
-  const rateLimit = Number(created.rate_limit) > 0 ? Number(created.rate_limit) : 0;
+  let rateLimit = Number(created.rate_limit) > 0 ? Number(created.rate_limit) : 0;
   let paceAt = 0;
   const pace = async bytes => {
     if (!rateLimit) return;
     const now = performance.now(), start = Math.max(now, paceAt);
     paceAt = start + bytes / rateLimit * 1000;
-    if (start > now) await new Promise(resolve => setTimeout(resolve, start - now));
+    if (start > now) await delay(start - now);
   };
   const maxWorkers = uploadWorkerLimit(created.chunks);
   let desiredWorkers = Math.min(2, maxWorkers), successCount = 0, windowBytes = 0, windowLatency = 0, minLatency = 0, windowStarted = performance.now(), previousRate = 0;
@@ -214,59 +301,169 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
     else if (!previousRate || rate >= previousRate * 1.05) setWorkers(desiredWorkers * 2);
     previousRate = rate; resetWindow();
   };
-  const control = { label, clientID, phase:'upload', cancelled:false, finished:false, operationID:'', controller:new AbortController() };
-  activeStagedUpload = control;
-  const cancelButton = document.getElementById('progCancel');
-  cancelButton.hidden = false;
-  cancelButton.disabled = false;
-  const progress = () => {
-    const pct = Math.min(99, Math.floor(completed / file.size * 100));
-    progShow(label + '：分片上传到控制端' + (rateLimit ? `（限速 ${transferRateLabel(rateLimit)}）` : ''), pct, completed, file.size);
-    setProgConcurrency(desiredWorkers);
-    if (onProgress) onProgress(completed, file.size);
+  const cancelButton = document.getElementById('progCancel'), pauseButton = document.getElementById('progPause');
+  const percent = () => Math.min(99, Math.floor(completed / file.size * 100));
+  // What the bar shows once the file is on the Server; poll keeps it current.
+  let transferView = () => progDrawIndet(`${label}：文件已传到控制端，正在校验和分发…`);
+  // render draws this upload in the bar, and the two buttons as the upload
+  // now stands: sending, paused, being ended, or distributing to the Agent
+  // (which can be paused too).
+  // Nothing else here touches the bar, and render only does while the bar is
+  // this upload's own. An upload behind a later one (still sending, or just
+  // reaching the Agent) changes nothing on screen; it is drawn again in full
+  // when the bar comes back to it (restore).
+  const render = () => {
+    if (activeStagedUpload !== control) return;
+    if (control.cancelled) progDrawIndet(`${label}：${control.phase === 'transfer' ? '正在终止分发…' : '正在终止分片上传…'}`);
+    else if (control.phase === 'transfer') transferView();
+    else if (control.paused) {
+      progDrawBytes(`${label}：上传已暂停`, percent(), completed, file.size);
+      document.getElementById('progFill').classList.add('paused');
+    } else {
+      progDrawBytes(label + '：分片上传到控制端' + (rateLimit ? `（限速 ${transferRateLabel(rateLimit)}）` : ''), percent(), completed, file.size);
+      setProgConcurrency(desiredWorkers);
+    }
+    // Distribution can be paused and ended while the Server says so
+    // (transferPausable, operationID). Drawn with every slice, so the button's
+    // label is written only when it changes.
+    const sending = control.phase === 'upload' && !control.cancelled && !stopped;
+    const distributing = control.phase === 'transfer' && control.transferPausable && !control.cancelled && !control.cancelling;
+    const pauseLabel = distributing ? (control.transferPaused ? '继续分发' : '暂停分发') : sending && control.paused ? '继续上传' : '暂停上传';
+    pauseButton.hidden = !sending && !distributing; pauseButton.disabled = pauseButton.hidden || control.pausing;
+    if (pauseButton.textContent !== pauseLabel) pauseButton.textContent = pauseLabel;
+    cancelButton.hidden = control.phase === 'transfer' && (!control.operationID || control.cancelled);
+    cancelButton.disabled = control.cancelled || control.cancelling;
   };
+  control.restore = render;
+  // The caller's own card (onProgress) follows the upload whether it has the
+  // bar or not. A slice that got through just as the upload was paused still
+  // counts.
+  const progress = () => {
+    render();
+    if (onProgress) onProgress(completed, file.size, control.paused);
+  };
+  // What a paused upload has sent is kept on the Server for 30 idle minutes;
+  // asking now and then keeps it for as long as the page stays open.
+  const keepAlive = async () => {
+    try {
+      const data = await stagedUploadRequest(uploadStageURL(url, 'keepalive'), new Uint8Array(0), { 'X-JarPilot-Upload-ID':uploadID }, control.controller.signal);
+      // The limit as it is now: changed, or lifted (0) while the upload waited.
+      if (data && data.rate_limit !== undefined && data.rate_limit !== null) {
+        const nextLimit = Number(data.rate_limit);
+        if (Number.isFinite(nextLimit) && nextLimit >= 0) rateLimit = nextLimit;
+      }
+    } catch (_) { /* 保活失败不改变暂停状态；暂存若已过期，继续上传时会报出原因。 */ }
+  };
+  control.stopKeepAlive = () => { if (control.keepAliveTimer) clearInterval(control.keepAliveTimer); control.keepAliveTimer = null; };
+  control.pause = () => {
+    if (control.paused || control.cancelled || control.finished || control.phase !== 'upload' || stopped) return;
+    control.paused = true;
+    // Slices on their way are dropped, so that nothing more is sent from this
+    // moment; they are sent again in full when the upload continues.
+    const inFlight = control.chunkController;
+    control.chunkController = new AbortController();
+    inFlight.abort();
+    for (const resolve of control.paceWaiters.splice(0)) resolve();
+    progress();
+    control.keepAliveTimer = setInterval(keepAlive, stagedUploadWithProgress.keepAliveInterval);
+  };
+  control.resume = () => {
+    if (!control.paused || control.cancelled || control.finished) return;
+    control.paused = false;
+    control.stopKeepAlive();
+    // The time spent paused says nothing about the link.
+    paceAt = 0; resetWindow(); settle = 0;
+    progress();
+    for (const resolve of control.pauseWaiters.splice(0)) resolve();
+  };
+  let polls = 0, polled = 0;
   const poll = async () => {
+    const ticket = ++polls, changes = control.pauseChanges;
     try {
       const data = await api('GET', '/api/operations/mine?client_id=' + clientID);
       const task = (data.active || []).find(item => item.client_id === clientID);
-      if (!task || control.finished || activeStagedUpload !== control) return;
+      // An answer overtaken by a later one is old news.
+      if (!task || control.finished || ticket < polled) return;
+      polled = ticket;
+      control.transferPausable = !!(task.pausable && !task.cancel_requested && task.id);
+      control.pauseOperationID = control.transferPausable ? task.id : '';
+      // Asked before the last pause or continue went through: it does not know of it.
+      if (!control.pausing && changes === control.pauseChanges) control.transferPaused = !!(control.transferPausable && task.paused);
+      // Kept up to date behind another upload too, for when the bar comes back.
       if (task.transfer_total > 0) {
-        const bytes = Math.min(task.transfer_total, task.transfer_bytes || 0);
-        progStage(`${label}：分发到 ${task.transfer_node || '目标机器'} ${Math.floor(bytes / task.transfer_total * 100)}%`, Math.min(99, Math.floor(bytes / task.transfer_total * 100)), `${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}${sendLimitNote(data)}`, task.transfer_workers, task.transfer_workers_estimated);
-      } else if (task.phase && task.phase !== '接收上传文件') progIndet(`${label}：${task.phase}`);
-      control.operationID = task.cancellable && task.transfer_total > 0 && (task.transfer_bytes || 0) < task.transfer_total ? task.id : '';
-      cancelButton.hidden = !control.operationID || control.cancelled;
+        const bytes = Math.min(task.transfer_total, task.transfer_bytes || 0), pct = Math.floor(bytes / task.transfer_total * 100);
+        const detail = `${fmtSize(bytes)} / ${fmtSize(task.transfer_total)}${sendLimitNote(data)}`, node = task.transfer_node || '目标机器';
+        transferView = () => {
+          if (control.transferPaused) drawPausedTransfer(`${label}：分发已暂停（${node} ${pct}%）`, Math.min(99, pct), detail);
+          else progDrawStage(`${label}：分发到 ${node} ${pct}%`, Math.min(99, pct), detail, task.transfer_workers, task.transfer_workers_estimated);
+        };
+        if (onProgress && onProgress.onTransfer) onProgress.onTransfer(bytes, task.transfer_total, control.transferPaused, task.transfer_node || '');
+      } else if (task.phase && task.phase !== '接收上传文件') {
+        // Paused between two machines of a batch: the next one waits.
+        const targets = Math.max(1, task.total || 1), finished = Math.max(0, Math.min(targets, task.current || 0));
+        transferView = () => {
+          if (control.transferPaused) drawPausedTransfer(`${label}：分发已暂停`, Math.min(99, Math.floor(finished / targets * 100)), `已完成 ${finished}/${targets} 台`);
+          else progDrawIndet(`${label}：${task.phase}`);
+        };
+      }
+      control.operationID = task.cancellable && (task.pausable || (task.transfer_total > 0 && (task.transfer_bytes || 0) < task.transfer_total)) ? task.id : '';
+      render();
     } catch (_) { /* 进度读取失败不影响正在执行的部署。 */ }
   };
-  progress();
+  const drawPausedTransfer = (text, pct, detail) => {
+    progDrawStage(text, pct, detail);
+    document.getElementById('progFill').classList.add('paused');
+  };
+  control.poll = poll;
+  stagedUploadStack.push(control);
+  activeStagedUpload = control;
   try {
+    progress();
+    // A worker that fails for good stops the others, paused ones included.
+    const fail = error => { stopped = true; control.wake(); return error; };
     const worker = async workerID => {
       for (;;) {
         if (stopped || next >= created.chunks) return;
-        if (workerID >= desiredWorkers) { await new Promise(resolve => setTimeout(resolve, 50)); continue; }
+        if (control.cancelled) throw fail(new Error('上传已终止'));
+        // A paused worker takes no slice, and waits without a timer.
+        if (control.paused) { await waitWhilePaused(); continue; }
+        // A worker not needed for now looks again shortly; pausing or ending
+        // wakes it at once (delay).
+        if (workerID >= desiredWorkers) { await delay(50); continue; }
         const index = next++;
         if (stopped || index >= created.chunks) return;
-        if (control.cancelled) throw new Error('上传已终止');
         const start = index * chunkSize, end = Math.min(start + chunkSize, file.size);
         const bytes = new Uint8Array(await file.slice(start, end).arrayBuffer());
         let sent = false, latency = 0;
         for (let attempt = 0; attempt < 3; attempt++) {
+          // A slice interrupted by a pause waits here, and is sent again
+          // when the upload continues.
+          await waitWhilePaused();
+          if (control.cancelled) throw fail(new Error('上传已终止'));
+          if (stopped) return;
+          const chunkSignal = control.chunkController.signal;
+          const interrupted = () => !control.cancelled && (control.paused || chunkSignal.aborted);
           try {
             await pace(bytes.length);
             if (control.cancelled) throw new Error('上传已终止');
+            if (stopped) return;
+            if (interrupted()) { attempt--; continue; }
             const started = performance.now();
-            await stagedUploadRequest(uploadStageURL(url, 'chunk'), bytes, { 'Content-Type':'application/octet-stream', 'X-JarPilot-Upload-ID':uploadID, 'X-JarPilot-Chunk-Index':String(index) }, control.controller.signal);
+            await stagedUploadRequest(uploadStageURL(url, 'chunk'), bytes, { 'Content-Type':'application/octet-stream', 'X-JarPilot-Upload-ID':uploadID, 'X-JarPilot-Chunk-Index':String(index) }, chunkSignal);
             latency = performance.now() - started;
             sent = true;
             break;
           } catch (error) {
-            if (control.cancelled) { stopped = true; throw new Error('上传已终止'); }
-            if ((error.status && error.status !== 408 && error.status !== 429 && error.status < 500) || attempt === 2) { stopped = true; throw error; }
+            if (control.cancelled) throw fail(new Error('上传已终止'));
+            // Pausing is not a failure of the link: it uses up no retry and
+            // does not lower the number of slices sent at once.
+            if (interrupted()) { attempt--; continue; }
+            if ((error.status && error.status !== 408 && error.status !== 429 && error.status < 500) || attempt === 2) throw fail(error);
             slowDown(); progress();
-            await new Promise(resolve => setTimeout(resolve, 500 * (1 << attempt)));
+            await delay(500 * (1 << attempt));
           }
         }
-        if (!sent) throw new Error('分片上传失败');
+        if (!sent) throw fail(new Error('分片上传失败'));
         completed += bytes.length;
         recordSuccess(bytes.length, latency);
         progress();
@@ -275,10 +472,12 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
     const results = await Promise.allSettled(Array.from({ length:maxWorkers }, (_, index) => worker(index)));
     const failure = results.find(result => result.status === 'rejected');
     if (failure) throw failure.reason;
+    // Paused as the last slice got through: nothing is deployed until the
+    // upload is continued.
+    await waitWhilePaused();
     if (control.cancelled) throw new Error('上传已终止');
     control.phase = 'transfer';
-    cancelButton.hidden = true;
-    progIndet(`${label}：文件已传到控制端，正在校验和分发…`);
+    render();
     pollTimer = setInterval(poll, 700);
     const deploy = stagedUploadRequest(url, new Uint8Array(0), { 'X-JarPilot-Staged-Upload':uploadID, 'X-JarPilot-Client-Operation':clientID });
     poll();
@@ -287,7 +486,8 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
       if (!error.fromProxy || error.status < 502 || error.status > 504) throw error;
       // The forwarder stopped waiting for the reply; the Server carries on.
       // Follow the operation until it ends rather than report a failure.
-      progIndet(`${label}：转发工具不再等待，控制端仍在处理…`);
+      transferView = () => progDrawIndet(`${label}：转发工具不再等待，控制端仍在处理…`);
+      render();
       const done = await waitOwnOperation(clientID);
       control.forwarderGaveUp = true;
       throw new Error(`转发工具没有等到控制端的结果（HTTP ${error.status}）。${done ? '这次操作在控制端已经结束，请刷新页面确认结果后再决定是否重新上传' : '控制端可能仍在处理，请稍后刷新页面确认结果，不要马上重新上传'}。` +
@@ -295,14 +495,30 @@ async function stagedUploadWithProgress(url, fd, label, onProgress) {
     }
   } catch (error) {
     if (control.forwarderGaveUp) throw error;
+    stopped = true;
+    control.paused = control.transferPausable = control.transferPaused = false;
+    control.stopKeepAlive();
+    render();
     try { await stagedUploadRequest(uploadStageURL(url, 'cancel'), new Uint8Array(0), { 'X-JarPilot-Upload-ID':uploadID }); } catch (_) {}
     throw control.cancelled ? new Error('上传已终止') : error;
   } finally {
     control.finished = true;
+    control.paused = control.transferPausable = control.transferPaused = false;
+    control.stopKeepAlive();
     if (pollTimer) clearInterval(pollTimer);
-    if (activeStagedUpload === control) { activeStagedUpload = null; cancelButton.hidden = true; }
+    // Only this upload leaves the list. The latest of those still running or
+    // paused has the bar and its buttons: as before if this one ended behind
+    // it, handed back if this one had them.
+    const at = stagedUploadStack.indexOf(control);
+    if (at >= 0) stagedUploadStack.splice(at, 1);
+    activeStagedUpload = stagedUploadStack.length ? stagedUploadStack[stagedUploadStack.length - 1] : null;
+    if (activeStagedUpload) activeStagedUpload.restore();
+    else { cancelButton.hidden = true; progPauseReset(); }
   }
 }
+// How often a paused upload asks the Server to keep what it has sent
+// (milliseconds); the Server drops it after 30 idle minutes.
+stagedUploadWithProgress.keepAliveInterval = 5 * 60 * 1000;
 
 // waitOwnOperation polls the account's running operations until the one sent
 // with clientID is gone (true), or answers keep failing for a minute (false).

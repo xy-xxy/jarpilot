@@ -86,6 +86,11 @@ func (a *apiServer) handleStagedUpload(w http.ResponseWriter, r *http.Request, p
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("分片上传参数无效或文件超出 2 GiB 限制"))
 			return
 		}
+		// A backup is refused before its chunks are sent, not after.
+		if r.URL.Path == "/api/server/restore" && input.Size > maxRequestBodySize {
+			writeErr(w, http.StatusBadRequest, errBackupTooLarge)
+			return
+		}
 		for key, value := range input.Fields {
 			if key == "file" || len(key) > 128 || len(value) > uploadFieldLimit(key) || strings.IndexFunc(key, func(c rune) bool { return c < 32 }) >= 0 {
 				writeErr(w, http.StatusBadRequest, fmt.Errorf("上传字段无效"))
@@ -191,6 +196,22 @@ func (a *apiServer) handleStagedUpload(w http.ResponseWriter, r *http.Request, p
 		stage.timer.Reset(stagedIdleTime)
 		a.uploadMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"index": index, "sha256": digest})
+	case "keepalive":
+		// A paused upload sends no chunks; the page asks now and then to keep
+		// what it has sent so far.
+		id := r.Header.Get("X-JarPilot-Upload-ID")
+		a.uploadMu.Lock()
+		stage := a.uploads[id]
+		if stage == nil || stage.target != stagedTarget(r) || stage.owner != stagedOwner(p) {
+			a.uploadMu.Unlock()
+			writeErr(w, http.StatusNotFound, fmt.Errorf("分片上传不存在或已过期"))
+			return
+		}
+		stage.expires = time.Now().Add(stagedIdleTime)
+		stage.timer.Reset(stagedIdleTime)
+		a.uploadMu.Unlock()
+		// The limit may have changed since the upload began.
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rate_limit": a.transfer.uploadLimiter().limit()})
 	case "cancel":
 		id := r.Header.Get("X-JarPilot-Upload-ID")
 		a.uploadMu.Lock()

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jarpilot/internal/proto"
 )
 
 func TestDatabaseProxySessionsRandomPortsAndExpiry(t *testing.T) {
@@ -143,4 +146,45 @@ func TestDatabaseProxyStopReleasesPort(t *testing.T) {
 		t.Fatalf("port not released: %v", err)
 	}
 	listener.Close()
+}
+
+func TestDatabaseProxyRejectsSQLiteConnection(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	hub := NewHub("token", paths.NodesFile())
+	conn := &agentConn{pending: map[string]chan *proto.Message{}}
+	conn.writeFn = func(m *proto.Message) error {
+		conn.pendingMu.Lock()
+		ch := conn.pending[m.ID]
+		delete(conn.pending, m.ID)
+		conn.pendingMu.Unlock()
+		if m.Action == proto.ActionDBList {
+			data, _ := json.Marshal(map[string]any{
+				"conns": []proto.DBConn{{Name: "local-db", Type: "sqlite", DBName: "/var/lib/app.db"}},
+			})
+			ch <- &proto.Message{OK: true, Data: data}
+			return nil
+		}
+		t.Errorf("unexpected Agent action %s for SQLite proxy attempt", m.Action)
+		ch <- &proto.Message{OK: false, Error: "unexpected"}
+		return nil
+	}
+	hub.nodes["n"] = &nodeEntry{
+		info: proto.NodeInfo{ID: "n", Name: "n", EncryptedControl: true},
+		conn: conn,
+	}
+	a := &apiServer{hub: hub, dbProxy: newDatabaseProxyManager(hub)}
+	defer a.dbProxy.Close()
+
+	r := withPrincipal(
+		httptest.NewRequest(http.MethodPost, "/api/db-proxy", strings.NewReader(`{"node_id":"n","connection":"local-db","allowed":["127.0.0.1"]}`)),
+		principal{Role: "admin"},
+	)
+	w := httptest.NewRecorder()
+	a.handleDatabaseProxy(w, r)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "SQLite 是本机文件数据库，不支持开启网络端口代理") {
+		t.Fatalf("SQLite proxy request got %d: %s", w.Code, w.Body.String())
+	}
 }

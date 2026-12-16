@@ -455,3 +455,180 @@ func TestTCPSessionFileTransferWithoutHTTP(t *testing.T) {
 		t.Fatalf("file content mismatch: %v", err)
 	}
 }
+
+// pausedReply is how the Server answers while the distribution is paused.
+func pausedReply(t *testing.T, req *proto.Message, change func(*proto.FileChunk)) *proto.Message {
+	t.Helper()
+	var p proto.FileChunkRequest
+	if err := json.Unmarshal(req.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	chunk := proto.FileChunk{TransferID: p.TransferID, FileID: p.FileID, Offset: p.Offset, Paused: true, RetryAfterMS: 100}
+	if change != nil {
+		change(&chunk)
+	}
+	b, err := json.Marshal(chunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &proto.Message{Type: proto.TypeFileResponse, ID: req.ID, OK: true, Data: b}
+}
+
+// A paused distribution is waited out, for longer than the whole transfer may
+// take: it uses up no retry, leaves the number of requests in flight alone,
+// and every chunk still arrives once.
+func TestControlFilePausedDistributionIsWaitedOut(t *testing.T) {
+	content := make([]byte, 12*proto.FileChunkSize+7)
+	for i := range content {
+		content[i] = byte(i >> 13)
+	}
+	const limit = 600 * time.Millisecond
+	for _, sequential := range []bool{false, true} {
+		var mu sync.Mutex
+		var client *controlFileClient
+		var pausedAt time.Time
+		served, held, workersBefore, workersAfter := map[int64]int{}, 0, 0, 0
+		client = newControlFileClient(func(req *proto.Message) error {
+			var p proto.FileChunkRequest
+			if err := json.Unmarshal(req.Payload, &p); err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(served) == 4 && pausedAt.IsZero() {
+				pausedAt, workersBefore = time.Now(), p.Concurrency
+			}
+			if !pausedAt.IsZero() && time.Since(pausedAt) < limit+300*time.Millisecond {
+				held++
+				client.deliver(pausedReply(t, req, nil))
+				return nil
+			}
+			if !pausedAt.IsZero() && workersAfter == 0 {
+				workersAfter = p.Concurrency
+			}
+			served[p.Offset]++
+			client.deliver(chunkResponse(t, req, content))
+			return nil
+		})
+		dst := filepath.Join(t.TempDir(), "file")
+		var err error
+		if sequential {
+			err = downloadSysPkgControlFile(client, testControlFileID, dst, "", int64(len(content)), "transfer")
+		} else {
+			// No retries at all: a paused reply must not count as one.
+			err = client.downloadWithTimeout(testControlFileID, dst, controlSHA(content), int64(len(content)), "transfer", limit, time.Second, 0)
+		}
+		client.close()
+		if err != nil {
+			t.Fatalf("sequential=%v: %v", sequential, err)
+		}
+		if got, err := os.ReadFile(dst); err != nil || !bytes.Equal(got, content) {
+			t.Fatalf("sequential=%v: file differs: %v", sequential, err)
+		}
+		if len(served) != 13 || held < 3 {
+			t.Fatalf("sequential=%v: %d chunks served, %d requests held", sequential, len(served), held)
+		}
+		for offset, times := range served {
+			if times != 1 {
+				t.Fatalf("sequential=%v: chunk at %d served %d times", sequential, offset, times)
+			}
+		}
+		if workersAfter < workersBefore {
+			t.Fatalf("sequential=%v: the pause lowered the requests in flight from %d to %d", sequential, workersBefore, workersAfter)
+		}
+	}
+}
+
+// Time not spent paused still runs out.
+func TestControlFileTimeLimitCountsActiveTimeOnly(t *testing.T) {
+	started := time.Now()
+	const limit, pause = 400 * time.Millisecond, 600 * time.Millisecond
+	var client *controlFileClient
+	client = newControlFileClient(func(req *proto.Message) error {
+		var p proto.FileChunkRequest
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return err
+		}
+		switch {
+		case time.Since(started) < pause:
+			client.deliver(pausedReply(t, req, nil))
+		case p.Offset == 0:
+			client.deliver(chunkResponse(t, req, make([]byte, 2*proto.FileChunkSize)))
+		} // the second chunk never comes
+		return nil
+	})
+	defer client.close()
+	dst := filepath.Join(t.TempDir(), "file")
+	err := client.downloadWithTimeout(testControlFileID, dst, controlSHA(make([]byte, 2*proto.FileChunkSize)), 2*proto.FileChunkSize, "transfer", limit, time.Minute, 2)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("transfer out of time: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < pause+limit-150*time.Millisecond || elapsed > pause+limit+time.Second {
+		t.Fatalf("a limit of %v, paused for %v, ran out after %v", limit, pause, elapsed)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("partial file was retained: %v", err)
+	}
+}
+
+// Whatever ends the transfer while it is paused ends it at the next request
+// at the latest, and leaves no file behind.
+func TestControlFileEndsWhilePaused(t *testing.T) {
+	content := bytes.Repeat([]byte("x"), 3*proto.FileChunkSize)
+	for _, mode := range []string{"ended", "disconnect", "other transfer", "other file", "other offset"} {
+		t.Run(mode, func(t *testing.T) {
+			var client *controlFileClient
+			var requests int32
+			client = newControlFileClient(func(req *proto.Message) error {
+				n := atomic.AddInt32(&requests, 1)
+				switch {
+				case mode == "ended" && n > 6:
+					client.deliver(&proto.Message{Type: proto.TypeFileResponse, ID: req.ID, Error: "文件传输授权不存在或已过期"})
+				case mode == "disconnect" && n == 2:
+					client.deliver(pausedReply(t, req, func(c *proto.FileChunk) { c.RetryAfterMS = 2000 }))
+					time.AfterFunc(50*time.Millisecond, client.close)
+				default:
+					client.deliver(pausedReply(t, req, func(c *proto.FileChunk) {
+						switch mode {
+						case "disconnect":
+							c.RetryAfterMS = 2000
+						case "other transfer":
+							c.TransferID = "other"
+						case "other file":
+							c.FileID = "ffffffffffffffff.bin"
+						case "other offset":
+							c.Offset++
+						}
+					}))
+				}
+				return nil
+			})
+			defer client.close()
+			dst := filepath.Join(t.TempDir(), "file")
+			started := time.Now()
+			err := client.download(testControlFileID, dst, controlSHA(content), int64(len(content)), "transfer")
+			if err == nil || mode == "ended" && !strings.Contains(err.Error(), "授权") {
+				t.Fatalf("transfer ended while paused returned %v", err)
+			}
+			if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+				t.Fatalf("ended only after %v", elapsed)
+			}
+			if _, err := os.Stat(dst); !os.IsNotExist(err) {
+				t.Fatalf("partial file was retained: %v", err)
+			}
+		})
+	}
+	for ms, want := range map[int]time.Duration{0: 500 * time.Millisecond, -1: 500 * time.Millisecond, 1: 100 * time.Millisecond, 700: 700 * time.Millisecond, 1 << 30: 2 * time.Second} {
+		if got := pausedRetryDelay(ms); got != want {
+			t.Fatalf("retry after %d ms waits %v, want %v", ms, got, want)
+		}
+	}
+}
+
+// The Server tells only Agents that report the capability about a pause.
+func TestAgentReportsTransferPauseWithControlFiles(t *testing.T) {
+	c := testConnector(t, nil)
+	if !c.nodeInfo(true).TransferPause || c.nodeInfo(false).TransferPause {
+		t.Fatal("transfer_pause does not follow control_files")
+	}
+}

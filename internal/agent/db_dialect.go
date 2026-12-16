@@ -21,9 +21,8 @@ import (
 	"jarpilot/internal/proto"
 )
 
-// dbTypes are the connection types this Agent can open. Apart from redis they
-// are also the names Nacos uses for its datasource platforms.
-var dbTypes = []string{"redis", "mysql", "postgresql", "oracle", "sqlserver", "dm"}
+// dbTypes are the connection types this Agent can open.
+var dbTypes = []string{"redis", "mysql", "mariadb", "postgresql", "oracle", "sqlserver", "dm", "sqlite", "mongodb", "cache"}
 
 func validDBType(t string) bool {
 	for _, known := range dbTypes {
@@ -34,15 +33,25 @@ func validDBType(t string) bool {
 	return false
 }
 
-func isSQLType(t string) bool { return t != "redis" && validDBType(t) }
+func isMySQLFamily(t string) bool { return t == "mysql" || t == "mariadb" }
+
+func isSQLType(t string) bool {
+	switch t {
+	case "mysql", "mariadb", "postgresql", "oracle", "sqlserver", "dm", "sqlite":
+		return true
+	}
+	return false
+}
 
 // sqlDataSupported reports whether tables can be browsed and edited.
-func sqlDataSupported(t string) bool { return isSQLType(t) && t != "dm" }
+func sqlDataSupported(t string) bool { return isSQLType(t) }
 
 func dbTypeLabel(t string) string {
 	switch t {
 	case "mysql":
 		return "MySQL"
+	case "mariadb":
+		return "MariaDB"
 	case "postgresql":
 		return "PostgreSQL"
 	case "oracle":
@@ -51,6 +60,12 @@ func dbTypeLabel(t string) string {
 		return "SQL Server"
 	case "dm":
 		return "达梦"
+	case "sqlite":
+		return "SQLite"
+	case "mongodb":
+		return "MongoDB"
+	case "cache":
+		return "InterSystems Caché"
 	}
 	return t
 }
@@ -197,10 +212,23 @@ const standardPrimaryKeyQuery = `SELECT k.COLUMN_NAME FROM INFORMATION_SCHEMA.TA
  JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA=c.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME=c.CONSTRAINT_NAME AND k.TABLE_NAME=c.TABLE_NAME
  WHERE c.TABLE_SCHEMA=%s AND c.TABLE_NAME=%s AND c.CONSTRAINT_TYPE='PRIMARY KEY' ORDER BY k.ORDINAL_POSITION`
 
+const dmColumnsQuery = `SELECT COLUMN_NAME, DATA_TYPE,
+ CASE WHEN DATA_TYPE IN ('DECIMAL','NUMERIC','DEC','NUMBER') AND DATA_PRECISION IS NOT NULL THEN DATA_TYPE||'('||DATA_PRECISION||','||COALESCE(DATA_SCALE,0)||')'
+      WHEN DATA_TYPE IN ('CHAR','CHARACTER','VARCHAR','VARCHAR2','NCHAR','NVARCHAR','NVARCHAR2') AND CHAR_LENGTH>0 THEN DATA_TYPE||'('||CHAR_LENGTH||')'
+      ELSE DATA_TYPE END,
+ NULLABLE, DATA_DEFAULT,
+ CASE WHEN COALESCE(VIRTUAL_COLUMN,'NO')='YES' THEN 'VIRTUAL GENERATED' ELSE '' END,
+ CASE WHEN DATA_TYPE IN ('CHAR','CHARACTER','VARCHAR','VARCHAR2','NCHAR','NVARCHAR','NVARCHAR2') AND CHAR_LENGTH>0 THEN CHAR_LENGTH END
+ FROM ALL_TAB_COLS WHERE OWNER=SYS_CONTEXT('USERENV','CURRENT_SCHEMA') AND TABLE_NAME=? AND COALESCE(HIDDEN_COLUMN,'NO')='NO' ORDER BY COLUMN_ID`
+
+const dmIdentityColumnsQuery = `SELECT sc.NAME FROM SYS.SYSCOLUMNS sc JOIN SYS.SYSOBJECTS so ON so.ID=sc.ID JOIN SYS.SYSOBJECTS sch ON sch.ID=so.SCHID AND sch.TYPE$='SCH' WHERE sch.NAME=SYS_CONTEXT('USERENV','CURRENT_SCHEMA') AND so.NAME=? AND (sc.INFO2 & 1)=1`
+
 func sqlColumnsQuery(dialect string) string {
 	switch dialect {
 	case "oracle":
 		return "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, DATA_DEFAULT, VIRTUAL_COLUMN, CHAR_LENGTH FROM USER_TAB_COLS WHERE TABLE_NAME=:1 AND HIDDEN_COLUMN='NO' ORDER BY COLUMN_ID"
+	case "dm":
+		return dmColumnsQuery
 	case "postgresql":
 		return postgresColumnsQuery
 	case "sqlserver":
@@ -213,6 +241,8 @@ func sqlPrimaryKeyQuery(dialect string) string {
 	switch dialect {
 	case "oracle":
 		return "SELECT cc.COLUMN_NAME FROM USER_CONSTRAINTS c JOIN USER_CONS_COLUMNS cc ON cc.CONSTRAINT_NAME=c.CONSTRAINT_NAME AND cc.TABLE_NAME=c.TABLE_NAME WHERE c.TABLE_NAME=:1 AND c.CONSTRAINT_TYPE='P' AND c.STATUS='ENABLED' AND c.VALIDATED='VALIDATED' ORDER BY cc.POSITION"
+	case "dm":
+		return "SELECT cc.COLUMN_NAME FROM ALL_CONSTRAINTS c JOIN ALL_CONS_COLUMNS cc ON cc.OWNER=c.OWNER AND cc.CONSTRAINT_NAME=c.CONSTRAINT_NAME AND cc.TABLE_NAME=c.TABLE_NAME WHERE c.OWNER=SYS_CONTEXT('USERENV','CURRENT_SCHEMA') AND c.TABLE_NAME=? AND c.CONSTRAINT_TYPE='P' AND c.STATUS='ENABLED' ORDER BY cc.POSITION"
 	case "postgresql":
 		return fmt.Sprintf(standardPrimaryKeyQuery, "current_schema()", "$1")
 	case "sqlserver":
@@ -284,6 +314,47 @@ func sqlServerSelectExpr(column sqlDataColumn, name string) string {
 		return "CONVERT(nvarchar(64), " + name + ", 2)"
 	}
 	return "CONVERT(nvarchar(64), " + name + ")"
+}
+
+func dmColumnKind(t string) string {
+	if strings.Contains(t, "time zone") {
+		return "unsupported"
+	}
+	base := t
+	if i := strings.IndexByte(base, '('); i >= 0 {
+		base = strings.TrimSpace(base[:i])
+	}
+	switch base {
+	case "tinyint", "byte", "smallint", "int", "integer", "bigint":
+		return "integer"
+	case "number", "decimal", "numeric", "dec", "float", "double", "double precision", "real":
+		return "number"
+	case "bit":
+		return "boolean"
+	case "char", "character", "varchar", "varchar2", "nchar", "nvarchar", "nvarchar2":
+		return "text"
+	case "date":
+		return "date"
+	case "time":
+		return "time"
+	case "datetime", "timestamp":
+		return "datetime"
+	}
+	return "unsupported"
+}
+
+func dmSelectExpr(column sqlDataColumn, name string) string {
+	switch column.kind {
+	case "integer", "number", "boolean":
+		return "CAST(" + name + " AS VARCHAR(128))"
+	case "date":
+		return "TO_CHAR(" + name + ", 'YYYY-MM-DD')"
+	case "time":
+		return "TO_CHAR(" + name + ", 'HH24:MI:SS')"
+	case "datetime":
+		return "RTRIM(RTRIM(TO_CHAR(" + name + ", 'YYYY-MM-DD HH24:MI:SS.FF6'), '0'), '.')"
+	}
+	return fmt.Sprintf("SUBSTR(%s, 1, %d)", name, sqlDataCellMax+1)
 }
 
 var sqlServerFloat = regexp.MustCompile(`^-?[0-9]\.[0-9]+e[+-][0-9]{3}$`)

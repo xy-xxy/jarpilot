@@ -24,7 +24,7 @@ const (
 // Quoting differs by database: only MySQL has # comments and backslash escapes
 // in every string, only PostgreSQL has dollar quotes, only SQL Server [names].
 func splitSQLStatements(dialect, script string) ([]string, error) {
-	mysql, postgres, sqlServer := dialect == "mysql", dialect == "postgresql", dialect == "sqlserver"
+	mysql, postgres, sqlServer := isMySQLFamily(dialect), dialect == "postgresql", dialect == "sqlserver"
 	var statements []string
 	var current strings.Builder
 	var quote byte
@@ -214,6 +214,11 @@ func prepareSQLBatch(dialect, script string) ([]string, error) {
 		return nil, fmt.Errorf("批量事务需要 2–%d 条 SQL", sqlBatchMaxStatements)
 	}
 	for i, statement := range statements {
+		if dialect == "sqlite" {
+			if err := validateSQLiteStatement(statement); err != nil {
+				return nil, err
+			}
+		}
 		switch sqlStatementKeyword(statement) {
 		case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "INSERT", "UPDATE", "DELETE", "MERGE":
 		default:

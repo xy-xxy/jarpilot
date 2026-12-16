@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -220,7 +221,48 @@ func ApplyPendingRestore(dataDir string) ([]string, error) {
 	return restored, nil
 }
 
-// GET /api/server/backup  and  POST /api/server/restore (multipart "file")
+var errBackupTooLarge = errors.New("备份文件无效或超过 4 MiB")
+
+// restoreUpload returns the backup a restore request carries: the file the
+// page uploaded in chunks, or a multipart "file".
+func (a *apiServer) restoreUpload(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	if stagedID := r.Header.Get("X-JarPilot-Staged-Upload"); stagedID != "" {
+		id, _, size, _, err := a.takeStagedUpload(r, stagedID, ".bin")
+		if err != nil {
+			return nil, err
+		}
+		stagedPath := filepath.Join(a.paths.UploadsDir(), id)
+		defer os.Remove(stagedPath)
+		if size > maxRequestBodySize {
+			return nil, errBackupTooLarge
+		}
+		data, err := os.ReadFile(stagedPath)
+		if err != nil || int64(len(data)) != size {
+			return nil, errBackupTooLarge
+		}
+		return data, nil
+	}
+	// The route takes uploads, so the request was not held to 4 MiB before
+	// it got here; the form around the file needs a little room of its own.
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize+64<<10)
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return nil, errBackupTooLarge
+		}
+		return nil, fmt.Errorf("请选择备份文件")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxRequestBodySize+1))
+	if err != nil || len(data) > maxRequestBodySize {
+		return nil, errBackupTooLarge
+	}
+	return data, nil
+}
+
+// GET /api/server/backup  and  POST /api/server/restore (multipart "file", or
+// the file uploaded in chunks and named by X-JarPilot-Staged-Upload)
 func (a *apiServer) handleServerBackup(w http.ResponseWriter, r *http.Request) {
 	if a.principalOf(r).Role != "admin" {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅超级管理员可备份或恢复控制端数据"))
@@ -237,15 +279,9 @@ func (a *apiServer) handleServerBackup(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="jarpilot-server-backup-%s.zip"`, time.Now().Format("20060102-150405")))
 		_, _ = w.Write(buf.Bytes())
 	case r.URL.Path == "/api/server/restore" && r.Method == http.MethodPost:
-		file, _, err := r.FormFile("file")
+		data, err := a.restoreUpload(w, r)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("请选择备份文件"))
-			return
-		}
-		defer file.Close()
-		data, err := io.ReadAll(io.LimitReader(file, maxRequestBodySize+1))
-		if err != nil || len(data) > maxRequestBodySize {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("备份文件无效或超过 4 MiB"))
+			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
 		files, err := readServerBackup(data)

@@ -28,10 +28,10 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 	a.hub.mu.Lock()
 	e := a.hub.nodes[nodeID]
 	var conn *agentConn
-	supported := false
+	supported, replyPaused := false, false
 	version := ""
 	if e != nil {
-		conn, supported = e.conn, e.info.ControlFiles
+		conn, supported, replyPaused = e.conn, e.info.ControlFiles, e.info.TransferPause
 		version = e.info.Version
 	}
 	a.hub.mu.Unlock()
@@ -66,9 +66,17 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 	default:
 		return nil, fmt.Errorf("不支持的文件传输类型")
 	}
+	// pause follows the pauses of this operation from here on: what an earlier
+	// machine of the batch spent paused is not this one's.
+	var pause func() (<-chan struct{}, time.Duration)
 	if a.operations != nil {
 		a.operations.startFileTransfer(fileID, a.hub.NodeLabel(nodeID), size)
 		a.operations.estimateFileWorkers(fileID, version, size)
+		_, before := a.operations.filePause(fileID)
+		pause = func() (<-chan struct{}, time.Duration) {
+			resumed, total := a.operations.filePause(fileID)
+			return resumed, total - before
+		}
 	}
 	if supported {
 		var progress func(int64) bool
@@ -82,6 +90,9 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		defer cleanup()
 		if a.operations != nil {
 			conn.setFileWorkerReporter(id, func(workers int) { a.operations.fileWorkers(fileID, workers) })
+			conn.setFilePause(id, replyPaused,
+				func() <-chan struct{} { resumed, _ := pause(); return resumed },
+				func() time.Duration { _, paused := pause(); return paused })
 		}
 		if a.operations != nil {
 			cancelled = make(chan struct{})
@@ -95,16 +106,25 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 			conn.setFileChunkLimit(id, proto.AgentUpgradeChunkSize)
 		}
 	} else {
-		if a.operations != nil {
-			a.operations.finishFileTransfer(fileID)
-		}
 		if conn.localHost != "" {
+			if a.operations != nil {
+				a.operations.finishFileTransfer(fileID)
+			}
 			return nil, fmt.Errorf("该 Agent 不支持正向 TCP 文件传输，请先升级 Agent")
 		}
 		var err error
 		base, err = a.fileDownloadBase()
 		if err != nil {
 			return nil, err
+		}
+		// The Agent fetches the file over HTTP (handleFileDownload), which waits
+		// while the operation is paused and stops when it is ended.
+		if a.operations != nil {
+			cancelled = make(chan struct{})
+			if !a.operations.setFileCancel(fileID, func() { close(cancelled) }) {
+				return nil, errOperationCancelled
+			}
+			defer a.operations.finishFileTransfer(fileID)
 		}
 	}
 	switch p := payload.(type) {
@@ -149,5 +169,5 @@ func (a *apiServer) callFile(nodeID, action, name string, payload any, timeout t
 		p.TransferID = transferID
 		payload = p
 	}
-	return a.hub.callConnCancel(conn, action, name, payload, timeout, cancelled)
+	return a.hub.callConnTransfer(conn, action, name, payload, timeout, cancelled, pause)
 }

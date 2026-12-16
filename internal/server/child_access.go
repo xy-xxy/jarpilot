@@ -33,8 +33,18 @@ func (a *apiServer) childAccessError(ctx context.Context, r *http.Request, state
 	case "group":
 		return http.StatusConflict, fmt.Errorf("下级控制端的机器分组请到下级控制端调整")
 	case "disks":
-		if !canManage(role) {
+		if !canManage(role) || !a.mayRunTerminal(r) {
 			return forbidden("仅超级管理员或管理员可管理磁盘")
+		}
+	case "resource-tune":
+		if p.Role != "admin" {
+			return forbidden(resourceTuneForbidden)
+		}
+		// The child would refuse a lesser stored account too; say why here.
+		if state != nil && state.client != nil {
+			if stored, _ := state.client.account(); stored != "" && stored != "admin" {
+				return forbidden("下级控制端保存的账号不是超级管理员，不能调整资源占用")
+			}
 		}
 	case "system-packages":
 		if !a.mayRunTerminal(r) {
@@ -129,6 +139,22 @@ func (a *apiServer) childDatabaseAccess(ctx context.Context, r *http.Request, st
 	developer := role == "developer" && r.Method == http.MethodPost
 	switch {
 	case developer && len(parts) == 4 && parts[3] == "rename":
+		var input proto.DBConn
+		if err := json.Unmarshal(body, &input); err != nil {
+			return http.StatusBadRequest, fmt.Errorf("连接参数无效: %w", err)
+		}
+		if strings.EqualFold(strings.TrimSpace(input.Type), "sqlite") {
+			return http.StatusForbidden, fmt.Errorf("SQLite 本地文件连接仅限管理账号添加或修改")
+		}
+		conns, err := a.childDatabaseList(ctx, state, childNodeID)
+		if err != nil {
+			return http.StatusBadGateway, err
+		}
+		for _, conn := range conns {
+			if (conn.Name == parts[2] || conn.Name == input.Name) && strings.EqualFold(strings.TrimSpace(conn.Type), "sqlite") {
+				return http.StatusForbidden, fmt.Errorf("SQLite 本地文件连接仅限管理账号添加或修改")
+			}
+		}
 		return 0, nil
 	case developer && len(parts) == 4 && parts[3] == "query":
 		conns, err := a.childDatabaseList(ctx, state, childNodeID)
@@ -155,6 +181,9 @@ func (a *apiServer) childDatabaseAccess(ctx context.Context, r *http.Request, st
 		if err := json.Unmarshal(body, &input); err != nil {
 			return http.StatusBadRequest, fmt.Errorf("连接参数无效: %w", err)
 		}
+		if strings.EqualFold(strings.TrimSpace(input.Type), "sqlite") {
+			return http.StatusForbidden, fmt.Errorf("SQLite 本地文件连接仅限管理账号添加或修改")
+		}
 		conns, err := a.childDatabaseList(ctx, state, childNodeID)
 		if err != nil {
 			return http.StatusBadGateway, err
@@ -165,6 +194,9 @@ func (a *apiServer) childDatabaseAccess(ctx context.Context, r *http.Request, st
 				existing = &conns[i]
 				break
 			}
+		}
+		if existing != nil && strings.EqualFold(strings.TrimSpace(existing.Type), "sqlite") {
+			return http.StatusForbidden, fmt.Errorf("SQLite 本地文件连接仅限管理账号添加或修改")
 		}
 		if input.Revision == "" {
 			if existing != nil {

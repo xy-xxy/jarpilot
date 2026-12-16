@@ -15,7 +15,7 @@ func newDiskTool() (*diskTool, string) {
 	if os.Geteuid() != 0 {
 		return nil, "Agent 不是以 root 运行，无法挂载磁盘"
 	}
-	for _, name := range []string{"lsblk", "wipefs", "blkid", "mount", "findmnt"} {
+	for _, name := range []string{"lsblk", "wipefs", "blkid", "mount", "umount", "findmnt"} {
 		if _, err := exec.LookPath(name); err != nil {
 			return nil, "机器上缺少 " + name + " 命令，无法挂载磁盘"
 		}

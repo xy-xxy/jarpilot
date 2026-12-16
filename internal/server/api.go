@@ -133,11 +133,13 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/operations", a.auth(a.handleOperations))
 	mux.HandleFunc("/api/operations/mine", a.auth(a.handleOwnOperations))
 	mux.HandleFunc("/api/operations/mine/cancel", a.auth(a.handleOwnOperationCancel))
-	mux.HandleFunc("/api/operations/", a.auth(a.handleOperationCancel))
+	mux.HandleFunc("/api/operations/mine/pause", a.auth(a.handleOwnOperationPause))
+	mux.HandleFunc("/api/operations/", a.auth(a.handleOperation))
 	mux.HandleFunc("/api/agents/upgrade", a.auth(a.handleAgentsUpgrade))
 	mux.HandleFunc("/api/dial", a.auth(a.handleDial))
 	mux.HandleFunc("/api/dial/cert", a.auth(a.handleDialCertificate))
 	mux.HandleFunc("/api/dial/remove", a.auth(a.handleDialRemove))
+	mux.HandleFunc("/api/dial/edit", a.auth(a.handleDialEdit))
 	mux.HandleFunc("/api/dial/reconnect", a.auth(a.handleDialReconnect))
 	mux.HandleFunc("/api/dial/legacy", a.auth(a.handleDialLegacy))
 	mux.HandleFunc("/api/dial/reboot", a.auth(a.handleDialReboot))
@@ -210,17 +212,21 @@ func (a *apiServer) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// Older Agents download files over HTTP; the send limit paces them too.
+	if limit := a.transfer.sendLimiter(); limit != nil {
+		w = &limitedResponseWriter{ResponseWriter: w, limit: limit, stop: r.Context().Done()}
+	}
+	// Outside the limit: a paused download waits before it takes any of the
+	// bandwidth that the other transfers share.
 	if a.operations != nil && r.Method == http.MethodGet {
 		// A resumed Agent download continues from its Range offset.
 		var start int64
 		if value := strings.TrimPrefix(r.Header.Get("Range"), "bytes="); strings.HasSuffix(value, "-") {
 			start, _ = strconv.ParseInt(strings.TrimSuffix(value, "-"), 10, 64)
 		}
-		w = &transferResponseWriter{ResponseWriter: w, bytes: start, report: func(bytes int64) { _ = a.operations.fileProgress(id, bytes) }}
-	}
-	// Older Agents download files over HTTP; the send limit paces them too.
-	if limit := a.transfer.sendLimiter(); limit != nil {
-		w = &limitedResponseWriter{ResponseWriter: w, limit: limit, stop: r.Context().Done()}
+		w = &transferResponseWriter{ResponseWriter: w, bytes: start,
+			wait:   func() bool { return a.operations.waitFileUnpaused(r.Context(), id) },
+			report: func(bytes int64) { _ = a.operations.fileProgress(id, bytes) }}
 	}
 	http.ServeFile(w, r, filepath.Join(a.paths.UploadsDir(), id))
 }
@@ -228,10 +234,14 @@ func (a *apiServer) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 type transferResponseWriter struct {
 	http.ResponseWriter
 	bytes  int64
+	wait   func() bool // waits while the distribution is paused; false ends the download
 	report func(int64)
 }
 
 func (w *transferResponseWriter) Write(data []byte) (int, error) {
+	if w.wait != nil && !w.wait() {
+		return 0, errOperationCancelled
+	}
 	n, err := w.ResponseWriter.Write(data)
 	w.bytes += int64(n)
 	if w.report != nil {
@@ -387,7 +397,15 @@ func (a *apiServer) handleAgentsUpgrade(w http.ResponseWriter, r *http.Request) 
 	results := make([]map[string]any, 0, len(targets))
 	blocked := make(map[string]bool)
 	for i, nid := range targets {
-		if a.operations != nil && !a.operations.startBatchStep(r, i == len(targets)-1 && len(childOrder) == 0) {
+		// A jump Agent skipped for the Agent behind it is sent nothing, so a
+		// pause does not hold it back; ending the batch still does.
+		proceed := true
+		if blocked[nid] {
+			proceed = !a.operationCancelled(r)
+		} else if a.operations != nil {
+			proceed = a.operations.startBatchStep(r, i == len(targets)-1 && len(childOrder) == 0)
+		}
+		if !proceed {
 			for _, remaining := range targets[i:] {
 				results = append(results, map[string]any{"node": remaining, "node_name": a.hub.NodeLabel(remaining), "ok": false, "skipped": true, "error": "操作已终止，未开始此节点"})
 			}
@@ -841,7 +859,8 @@ func (a *apiServer) handleJarUpload(w http.ResponseWriter, r *http.Request, node
 	results := make([]map[string]any, 0, len(targets))
 	failed := false
 	for i, nid := range targets {
-		if a.operations != nil && !a.operations.startBatchStep(r, i == len(targets)-1) {
+		// Nothing more is deployed after a failure, so a pause does not hold it back.
+		if !failed && a.operations != nil && !a.operations.startBatchStep(r, i == len(targets)-1) {
 			for _, remaining := range targets[i:] {
 				results = append(results, map[string]any{"node": remaining, "node_name": a.hub.NodeLabel(remaining), "ok": false, "skipped": true, "error": "操作已终止，未开始此节点"})
 			}
@@ -1349,7 +1368,7 @@ func (a *apiServer) rebootAllowed(nodeID string) bool {
 // and types this server does not know stay with the managing roles.
 func sqlConnType(kind string) bool {
 	switch kind {
-	case "mysql", "postgresql", "oracle", "sqlserver", "dm":
+	case "mysql", "mariadb", "postgresql", "oracle", "sqlserver", "dm", "sqlite":
 		return true
 	}
 	return false
@@ -1410,6 +1429,10 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 			return
 		}
 		if developerSet {
+			if strings.EqualFold(strings.TrimSpace(body.Type), "sqlite") {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("SQLite 本地文件连接仅限管理账号添加或修改"))
+				return
+			}
 			list, listErr := a.hub.Call(nodeID, proto.ActionDBList, "", nil)
 			if listErr != nil {
 				writeErr(w, http.StatusBadGateway, fmt.Errorf("读取数据库连接失败: %w", listErr))
@@ -1429,6 +1452,10 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 					existing = conn
 					break
 				}
+			}
+			if existing != nil && strings.EqualFold(strings.TrimSpace(existing.Type), "sqlite") {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("SQLite 本地文件连接仅限管理账号添加或修改"))
+				return
 			}
 			if body.Revision == "" {
 				if existing != nil {
@@ -1450,6 +1477,30 @@ func (a *apiServer) handleDB(w http.ResponseWriter, r *http.Request, parts []str
 		if err = decodeDBJSON(r, &body); err != nil {
 			writeErr(w, requestErrorStatus(http.StatusBadRequest, err), fmt.Errorf("连接参数无效: %w", err))
 			return
+		}
+		if developerRename {
+			if strings.EqualFold(strings.TrimSpace(body.Type), "sqlite") {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("SQLite 本地文件连接仅限管理账号添加或修改"))
+				return
+			}
+			list, listErr := a.hub.Call(nodeID, proto.ActionDBList, "", nil)
+			if listErr != nil {
+				writeErr(w, http.StatusBadGateway, fmt.Errorf("读取数据库连接失败: %w", listErr))
+				return
+			}
+			var current struct {
+				Conns []proto.DBConn `json:"conns"`
+			}
+			if err := json.Unmarshal(list, &current); err != nil {
+				writeErr(w, http.StatusBadGateway, fmt.Errorf("数据库连接列表无效: %w", err))
+				return
+			}
+			for _, conn := range current.Conns {
+				if (conn.Name == parts[2] || conn.Name == body.Name) && strings.EqualFold(strings.TrimSpace(conn.Type), "sqlite") {
+					writeErr(w, http.StatusForbidden, fmt.Errorf("SQLite 本地文件连接仅限管理账号添加或修改"))
+					return
+				}
+			}
 		}
 		if body.Name == parts[2] || body.Revision == "" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("请提供新连接名和原连接版本"))

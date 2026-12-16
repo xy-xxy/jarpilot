@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -206,6 +208,8 @@ func TestChildControllerListsAndControlsMachines(t *testing.T) {
 		{"/db/cache/query", `{"query":"keys *","expected":"r2"}`, http.StatusForbidden},
 		{"/db/main/query", `{"query":"select 1","expected":"r1"}`, http.StatusOK},
 		{"/db/main/ping", `{}`, http.StatusForbidden},
+		{"/db", `{"name":"bad-sqlite","type":"sqlite","db_name":"/tmp/a.db","create_only":true}`, http.StatusForbidden},
+		{"/db/main/rename", `{"name":"to-sqlite","type":"sqlite","db_name":"/tmp/a.db","revision":"r1"}`, http.StatusForbidden},
 	} {
 		if w := basicRequest(t, handler, http.MethodPost, "/api/nodes/"+fullID+tc.path, "dev1", "developer-password-123", []byte(tc.body)); w.Code != tc.want {
 			t.Fatalf("developer %s %s = %d %s", tc.path, tc.body, w.Code, w.Body.String())
@@ -389,6 +393,7 @@ func TestChildAccessCoversNodeRoutes(t *testing.T) {
 		"terminal/output/+": true, "terminal/stop/+": true, "machine-files": true, "machine-files/download": true, "machine-files/download-folder": true,
 		"machine-files/upload": true, "system-time": true, "machine-env": true, "services/+/remote-web/**": true, "services/+/console": true,
 		"group": true, "reboot": true, "reboot/cancel": true, "nginx/**": true, "existing-service/**": true, "db/**": true, "containers": true, "binary-service": true, "jdks/**": true,
+		"resource-tune": true,
 	}
 	for _, route := range nodeRouteTable {
 		pattern := route.pattern
@@ -616,5 +621,244 @@ func TestChildNodeAccessHTTPPutAndOfflinePreservation(t *testing.T) {
 	if got := basicRequest(t, restartedHandler, http.MethodPut, "/api/users/yuliang/nodes", "admin", "parent-admin-password",
 		[]byte(`{"all_nodes":false,"node_ids":["a","`+childN1+`"]}`)); got.Code != http.StatusBadRequest {
 		t.Fatalf("removed offline child grant re-accepted while still unsynced: %d %s", got.Code, got.Body.String())
+	}
+}
+
+// childStages counts the upload stages a child receives, and can keep chunks
+// on their way.
+type childStages struct {
+	mu     sync.Mutex
+	counts map[string]int
+	hold   bool
+	older  bool // like a child before 0.68.2: refuses upload_stage=keepalive
+}
+
+func (s *childStages) count(stage string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.counts[stage]
+}
+
+func (s *childStages) set(change func(*childStages)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change(s)
+}
+
+// childForward is one file being forwarded to a child, as an operation.
+type childForward struct {
+	t       *testing.T
+	child   *childFixture
+	parent  *apiServer
+	stages  *childStages
+	tracker *OperationTracker
+	id      string
+	data    []byte
+	upload  string
+	done    chan error
+}
+
+func startChildForward(t *testing.T, chunks int, hold, older bool) *childForward {
+	t.Helper()
+	f := &childForward{t: t, child: newChildFixture(t), stages: &childStages{counts: map[string]int{}, hold: hold, older: older}, done: make(chan error, 1)}
+	inner := f.child.srv.Config.Handler
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stage := r.URL.Query().Get("upload_stage")
+		f.stages.set(func(s *childStages) { s.counts[stage]++ })
+		if stage == "keepalive" && f.stages.older {
+			http.Error(w, "unknown stage", http.StatusNotFound)
+			return
+		}
+		if stage == "chunk" {
+			// The server only notices a dropped request once its body is read.
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		for stage == "chunk" {
+			holding := false
+			f.stages.set(func(s *childStages) { holding = s.hold })
+			if !holding {
+				break
+			}
+			select {
+			case <-r.Context().Done(): // the parent dropped it
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		f.stages.set(func(s *childStages) { s.hold = false })
+		front.Close()
+	})
+	var paths Paths
+	f.parent, _, paths = newTestController(t, "parent-admin-password")
+	state, err := f.parent.children.newState(childServerConfig{ID: "a1b2c3d4", Name: "c", URL: front.URL, Username: "admin", Password: "child-admin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.data = make([]byte, chunks*stagedChunkSize-7)
+	if _, err := rand.Read(f.data); err != nil {
+		t.Fatal(err)
+	}
+	const fileID = "0123456789abcdef.bin"
+	path := filepath.Join(paths.UploadsDir(), fileID)
+	if err := os.WriteFile(path, f.data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.tracker = f.parent.getOperations()
+	r, id := f.tracker.begin(httptest.NewRequest(http.MethodPost, "http://parent.example/api/children/upgrade?id=a1b2c3d4", nil), principal{Username: "admin", Role: "admin"}, "127.0.0.1")
+	f.id = id
+	f.tracker.registerFile(r, fileID)
+	go func() {
+		upload, err := f.parent.sendFileToChild(r, state, "/api/server/upgrade", fileID, path, int64(len(f.data)), map[string]string{"filename": "jarpilot-server"})
+		f.upload = upload
+		f.done <- err
+	}()
+	return f
+}
+
+func (f *childForward) until(what string, check func() bool) {
+	f.t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); !check(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			state := operationState(f.t, f.tracker, f.id)
+			f.stages.set(func(s *childStages) { f.t.Fatalf("%s: %+v, stages %v", what, state, s.counts) })
+		}
+	}
+}
+
+func (f *childForward) wait() error {
+	f.t.Helper()
+	select {
+	case err := <-f.done:
+		return err
+	case <-time.After(20 * time.Second):
+		f.t.Fatal("forwarding did not end")
+		return nil
+	}
+}
+
+func (f *childForward) wantComplete() {
+	f.t.Helper()
+	if err := f.wait(); err != nil {
+		f.t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(f.child.paths.UploadsDir(), f.upload))
+	if err != nil || !bytes.Equal(got, f.data) {
+		f.t.Fatalf("forwarded file differs (err=%v, %d vs %d bytes)", err, len(got), len(f.data))
+	}
+}
+
+func shortChildKeepAlive(t *testing.T, interval time.Duration) {
+	previous := childUploadKeepAliveInterval
+	childUploadKeepAliveInterval = interval
+	t.Cleanup(func() { childUploadKeepAliveInterval = previous })
+}
+
+// Pausing drops the chunks on their way to the child and sends no more; the
+// child is asked now and then to keep what it has. Continuing sends the rest,
+// the dropped chunks included, however often the transfer was paused.
+func TestChildForwardingPausesAndContinues(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		t.Run(fmt.Sprintf("older=%v", older), func(t *testing.T) {
+			shortChildKeepAlive(t, 40*time.Millisecond)
+			f := startChildForward(t, 9, true, older)
+			f.until("no chunks on their way", func() bool { return f.stages.count("chunk") >= 4 })
+			if f.stages.count("keepalive") != 0 {
+				t.Fatal("keepalive sent by a transfer that is not paused")
+			}
+			// More pauses than a chunk has attempts: none may count as a failure.
+			for round := 0; round < 6; round++ {
+				if err := f.tracker.setPaused(f.id, true); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(30 * time.Millisecond)
+				chunks := f.stages.count("chunk")
+				if round == 0 {
+					kept := f.stages.count("keepalive")
+					f.until("no keepalive while paused", func() bool { return f.stages.count("keepalive") >= kept+3 })
+				}
+				time.Sleep(30 * time.Millisecond)
+				if got := f.stages.count("chunk"); got != chunks {
+					t.Fatalf("round %d: %d chunks sent while paused", round, got-chunks)
+				}
+				if state := operationState(t, f.tracker, f.id); !state.Paused || state.TransferBytes != 0 {
+					t.Fatalf("round %d: %+v", round, state)
+				}
+				if err := f.tracker.setPaused(f.id, false); err != nil {
+					t.Fatal(err)
+				}
+				f.until("chunks not sent again after continuing", func() bool { return f.stages.count("chunk") >= chunks+4 })
+			}
+			f.stages.set(func(s *childStages) { s.hold = false })
+			f.wantComplete()
+			if state := operationState(t, f.tracker, f.id); state.Pausable || state.Cancellable || state.TransferBytes != int64(len(f.data)) {
+				t.Fatalf("after forwarding: %+v", state)
+			}
+			kept := f.stages.count("keepalive")
+			time.Sleep(100 * time.Millisecond)
+			if got := f.stages.count("keepalive"); got != kept || f.stages.count("cancel") != 0 {
+				t.Fatalf("after forwarding: %d more keepalives, %d cancels", got-kept, f.stages.count("cancel"))
+			}
+		})
+	}
+}
+
+// A chunk waiting for the send limit is held back by a pause too.
+func TestChildForwardingPausesUnderTheSendLimit(t *testing.T) {
+	f := startChildForward(t, 4, true, false)
+	f.until("no chunks on their way", func() bool { return f.stages.count("chunk") >= 4 })
+	if err := f.tracker.setPaused(f.id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.parent.transfer.save(transferLimitSettings{Send: minTransferLimit}); err != nil {
+		t.Fatal(err)
+	}
+	f.stages.set(func(s *childStages) { s.hold = false })
+	if err := f.tracker.setPaused(f.id, false); err != nil { // now they wait for the limit
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := f.tracker.setPaused(f.id, true); err != nil {
+		t.Fatal(err)
+	}
+	chunks := f.stages.count("chunk")
+	if err := f.parent.transfer.save(transferLimitSettings{}); err != nil { // the wait for the limit is over
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := f.stages.count("chunk"); got != chunks {
+		t.Fatalf("%d chunks sent while paused once the limit was lifted", got-chunks)
+	}
+	if err := f.tracker.setPaused(f.id, false); err != nil {
+		t.Fatal(err)
+	}
+	f.wantComplete()
+}
+
+// Ending a paused transfer ends it at once and clears the child's staging.
+func TestChildForwardingEndedWhilePausedCleansTheChild(t *testing.T) {
+	f := startChildForward(t, 9, true, false)
+	f.until("no chunks on their way", func() bool { return f.stages.count("chunk") >= 4 })
+	if err := f.tracker.setPaused(f.id, true); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if err := f.tracker.cancel(f.id); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.wait(); err != errOperationCancelled {
+		t.Fatalf("ended while paused: %v", err)
+	}
+	f.child.api.uploadMu.Lock()
+	left := len(f.child.api.uploads)
+	f.child.api.uploadMu.Unlock()
+	if f.stages.count("cancel") != 1 || left != 0 {
+		t.Fatalf("child staging after ending: %d cancels, %d uploads left", f.stages.count("cancel"), left)
 	}
 }

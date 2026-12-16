@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -41,6 +43,17 @@ func TestReadsFollowOperationsGrantedBeyondTheBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := accounts.setNodeAccess("viewer1", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A manager-based custom role whose machine.terminal action was unchecked
+	// must also be turned away from disk and system-package endpoints (even GET).
+	if err := accounts.saveRole(roleDefinition{ID: "mgr-noterm", Name: "mgr-noterm", Base: "manager", Menus: all, Actions: []string{"machine.env", "machine.time", "service.file"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.create("u-noterm", "mgr-noterm", "test-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.setNodeAccess("u-noterm", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	hub := NewHub(cfg.Token, paths.NodesFile())
@@ -82,5 +95,29 @@ func TestReadsFollowOperationsGrantedBeyondTheBase(t *testing.T) {
 				t.Errorf("%s read %s: %d", user, path, code)
 			}
 		}
+	}
+	for _, path := range []string{"/api/nodes/n/disks", "/api/nodes/n/system-packages"} {
+		if code := get("u-noterm", path); code != http.StatusForbidden {
+			t.Errorf("mgr-noterm read %s: %d, want 403", path, code)
+		}
+	}
+	for _, path := range []string{"/api/nodes/n/disks/dirs", "/api/nodes/n/disks/mount"} {
+		if code := basicRequest(t, h, http.MethodPost, path, "u-noterm", "test-password-123", []byte(`{}`)).Code; code != http.StatusForbidden {
+			t.Errorf("mgr-noterm post %s: %d, want 403", path, code)
+		}
+	}
+	if code := get("u-noterm", "/api/nodes/n/machine-env"); code == http.StatusForbidden {
+		t.Errorf("mgr-noterm refused /api/nodes/n/machine-env: %d", code)
+	}
+	api := &apiServer{accounts: accounts}
+	req := httptest.NewRequest(http.MethodGet, "/api/nodes/c~n/disks", nil)
+	req = req.WithContext(context.WithValue(req.Context(), principalContextKey{}, principal{Username: "u-noterm", Role: "manager", RoleID: "mgr-noterm"}))
+	if code, _ := api.childAccessError(req.Context(), req, nil, "c~n", "n", []string{"disks"}, nil); code != http.StatusForbidden {
+		t.Errorf("childAccessError mgr-noterm /disks = %d, want 403", code)
+	}
+	reqGranted := httptest.NewRequest(http.MethodGet, "/api/nodes/c~n/disks", nil)
+	reqGranted = reqGranted.WithContext(context.WithValue(reqGranted.Context(), principalContextKey{}, principal{Username: "u-granted", Role: "viewer", RoleID: "granted"}))
+	if code, err := api.childAccessError(reqGranted.Context(), reqGranted, nil, "c~n", "n", []string{"disks"}, nil); code != 0 || err != nil {
+		t.Errorf("childAccessError granted /disks = %d %v, want 0 nil", code, err)
 	}
 }

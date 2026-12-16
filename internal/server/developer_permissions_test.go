@@ -126,6 +126,56 @@ func TestDeveloperCanAddNodesAndServicesAndManageProxyFilesAndBackups(t *testing
 	if got := request(http.MethodPost, "/api/nodes/n/db/main/query", `{"query":"UPDATE USERS SET ENABLED = 1 WHERE ID = 1","expected":"r1"}`); got != http.StatusOK {
 		t.Fatalf("developer Dameng SQL status = %d", got)
 	}
+	for _, sqlKind := range []string{"mariadb", "sqlite"} {
+		dbType = sqlKind
+		if got := request(http.MethodPost, "/api/nodes/n/db/main/query", `{"query":"SELECT 1","expected":"r1"}`); got != http.StatusOK {
+			t.Fatalf("developer %s SQL status = %d", sqlKind, got)
+		}
+	}
+	// Developer MUST NOT create, edit, convert, or rename any sqlite connection (403 Forbidden),
+	// while still being allowed to query an admin-configured sqlite connection above.
+	dbType = "mysql"
+	beforeSQLiteBan := len(actions)
+	if got := request(http.MethodPost, "/api/nodes/n/db", `{"name":"sneaky-sqlite","type":"sqlite","db_name":"/opt/app/data.db"}`); got != http.StatusForbidden {
+		t.Fatalf("developer create sqlite connection status = %d, want 403", got)
+	}
+	if got := request(http.MethodPost, "/api/nodes/n/db/main/rename", `{"name":"mysql-to-sqlite","type":"sqlite","db_name":"/opt/app/data.db","revision":"r1"}`); got != http.StatusForbidden {
+		t.Fatalf("developer rename mysql into sqlite status = %d, want 403", got)
+	}
+	if len(actions) != beforeSQLiteBan {
+		t.Fatalf("developer sqlite create/convert reached Agent: %v", actions[beforeSQLiteBan:])
+	}
+	dbType = "sqlite"
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/nodes/n/db", `{"name":"main","type":"sqlite","db_name":"/opt/app/other.db","revision":"r1"}`},
+		{"/api/nodes/n/db", `{"name":"main","type":"mysql","host":"127.0.0.1","port":3306,"revision":"r1"}`},
+		{"/api/nodes/n/db", `{"name":"main","type":"mysql","host":"127.0.0.1","port":3306}`},
+		{"/api/nodes/n/db/main/rename", `{"name":"renamed-sqlite","type":"sqlite","db_name":"/opt/app/data.db","revision":"r1"}`},
+		{"/api/nodes/n/db/main/rename", `{"name":"renamed-as-mysql","type":"mysql","host":"127.0.0.1","port":3306,"revision":"r1"}`},
+	} {
+		beforeEdit := len(actions)
+		if got := request(http.MethodPost, tc.path, tc.body); got != http.StatusForbidden {
+			t.Fatalf("developer modify/rename existing sqlite (%s %s) = %d, want 403", tc.path, tc.body, got)
+		}
+		for _, act := range actions[beforeEdit:] {
+			if act == proto.ActionDBSet || act == proto.ActionDBRename {
+				t.Fatalf("forbidden developer sqlite mutation forwarded %s to Agent", act)
+			}
+		}
+	}
+	for _, nonSQLKind := range []string{"mongodb", "cache"} {
+		dbType = nonSQLKind
+		beforeNonSQL := len(actions)
+		if got := request(http.MethodPost, "/api/nodes/n/db/main/query", `{"query":"{\"ping\":1}","expected":"r1"}`); got != http.StatusForbidden {
+			t.Fatalf("developer %s query status = %d, want 403", nonSQLKind, got)
+		}
+		if len(actions) != beforeNonSQL+1 || actions[len(actions)-1] != proto.ActionDBList {
+			t.Fatalf("forbidden %s command reached Agent: %v", nonSQLKind, actions[beforeNonSQL:])
+		}
+	}
 	dbType = "mysql"
 	beforeStale := len(actions)
 	if got := request(http.MethodPost, "/api/nodes/n/db/main/query", `{"query":"DELETE FROM users WHERE id = 1","expected":"old"}`); got != http.StatusConflict {

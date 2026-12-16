@@ -247,11 +247,20 @@ async function pickChildUpgrade(file) {
   try {
     const body = new FormData();
     body.append('file', file);
-    const data = await stagedUploadWithProgress('/api/children/upgrade?id=' + encodeURIComponent(id), body, '升级下级控制端', (bytes, total) => {
+    const onUpload = (bytes, total, paused) => {
       if (run !== childUpgrade.run) return;
-      childUpgrade.message = `正在上传到本控制端：${Math.min(99, Math.floor(bytes / total * 100))}%`;
+      const pct = Math.min(99, Math.floor(bytes / total * 100));
+      childUpgrade.message = paused ? `上传已暂停（${pct}%）` : `正在上传到本控制端：${pct}%`;
       redrawChildServers();
-    });
+    };
+    // 上传到本控制端之后，再转发给下级控制端。
+    onUpload.onTransfer = (bytes, total, paused, node) => {
+      if (run !== childUpgrade.run) return;
+      const pct = Math.min(99, Math.floor(bytes / total * 100)), to = node || `下级控制端「${item.name}」`;
+      childUpgrade.message = paused ? `分发已暂停（${pct}%）` : bytes >= total ? `已转发到${to}，正在等待它校验并准备升级…` : `正在转发到${to}：${pct}%`;
+      redrawChildServers();
+    };
+    const data = await stagedUploadWithProgress('/api/children/upgrade?id=' + encodeURIComponent(id), body, '升级下级控制端', onUpload);
     if (!data || data.result !== 'updating' || !data.upgrade_id) throw new Error('下级控制端的升级响应无效');
     if (run !== childUpgrade.run) return;
     Object.assign(childUpgrade, { upgradeID: data.upgrade_id, phase: 'preparing', message: `下级已受理，新版本 ${data.new_version || '待确认'}；正在等待它重启，尚未确认升级成功。` });

@@ -130,6 +130,8 @@ const (
 	ActionSystemPkgInstall     = "system_pkg_install"
 	ActionSystemPkgOutput      = "system_pkg_output"
 	ActionSystemPkgCancel      = "system_pkg_cancel"
+	ActionResourceTuneGet      = "resource_tune_get"
+	ActionResourceTuneSet      = "resource_tune_set"
 	// agent 自升级：下发新二进制，换血后自动重启
 	ActionAgentUpdate = "agent_update"
 	// 导出该节点全部服务定义
@@ -260,7 +262,7 @@ type DBConn struct {
 	Port     int    `json:"port" yaml:"port"`
 	User     string `json:"user,omitempty" yaml:"user,omitempty"`
 	Password string `json:"password,omitempty" yaml:"password,omitempty"`
-	// DBName redis=库号(0)；mysql/postgresql/sqlserver=数据库；oracle=service name 或 SID；dm=登录后的默认 Schema
+	// DBName redis=库号(0)；mysql/mariadb/postgresql/sqlserver/mongodb=数据库；oracle=service name 或 SID；dm=登录后的默认 Schema；sqlite=本机数据库文件绝对路径；cache=Namespace
 	DBName string `json:"db_name,omitempty" yaml:"db_name,omitempty"`
 	// PasswordSet 仅用于 set 请求：true=按 Password 字段设置（空=清空）；false 且空=保留原密码。不持久化
 	PasswordSet bool   `json:"password_set,omitempty" yaml:"-"`
@@ -271,6 +273,12 @@ type DBConn struct {
 type DBRenamePayload struct {
 	OldName string `json:"old_name"`
 	Conn    DBConn `json:"conn"`
+}
+
+type DBDataFilter struct {
+	Column string `json:"column"`
+	Op     string `json:"op"`
+	Value  string `json:"value,omitempty"`
 }
 
 // DBDataPayload describes structured database operations. Values are strings
@@ -285,6 +293,7 @@ type DBDataPayload struct {
 	FilterColumn string             `json:"filter_column,omitempty"`
 	FilterOp     string             `json:"filter_op,omitempty"`
 	FilterValue  string             `json:"filter_value,omitempty"`
+	Filters      []DBDataFilter     `json:"filters,omitempty"`
 	SortColumn   string             `json:"sort_column,omitempty"`
 	SortDesc     bool               `json:"sort_desc,omitempty"`
 	Values       map[string]*string `json:"values,omitempty"`
@@ -317,26 +326,30 @@ type DBNamePayload struct {
 }
 
 type NodeInfo struct {
-	ID                     string `json:"id"`
-	Name                   string `json:"name"`
-	OS                     string `json:"os"`
-	Arch                   string `json:"arch"`
-	Version                string `json:"version"`
-	DataDir                string `json:"data_dir"`
-	IP                     string `json:"ip,omitempty"`
-	ControlFiles           bool   `json:"control_files,omitempty"`
-	PreserveUpgrade        bool   `json:"preserve_upgrade,omitempty"`
-	AgentCompressedUpgrade bool   `json:"agent_compressed_upgrade,omitempty"`
-	ExistingServices       bool   `json:"existing_services,omitempty"`
-	ManagedProcesses       bool   `json:"managed_processes,omitempty"`
-	StartDependencies      bool   `json:"start_dependencies,omitempty"`
-	WebBackups             bool   `json:"web_backups,omitempty"`
-	WebDirectorySync       bool   `json:"web_directory_sync,omitempty"`
-	WebDirNotes            bool   `json:"web_dir_notes,omitempty"`
-	WebRollback            bool   `json:"web_rollback,omitempty"`
-	BackupDelete           bool   `json:"backup_delete,omitempty"`
-	BackupNotes            bool   `json:"backup_notes,omitempty"`
-	DBData                 bool   `json:"db_data,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	OS           string `json:"os"`
+	Arch         string `json:"arch"`
+	Version      string `json:"version"`
+	DataDir      string `json:"data_dir"`
+	IP           string `json:"ip,omitempty"`
+	ControlFiles bool   `json:"control_files,omitempty"`
+	// TransferPause: the Agent waits, for as long as it takes, when a file chunk
+	// is answered with FileChunk.Paused.
+	TransferPause          bool `json:"transfer_pause,omitempty"`
+	PreserveUpgrade        bool `json:"preserve_upgrade,omitempty"`
+	AgentCompressedUpgrade bool `json:"agent_compressed_upgrade,omitempty"`
+	ExistingServices       bool `json:"existing_services,omitempty"`
+	ManagedProcesses       bool `json:"managed_processes,omitempty"`
+	StartDependencies      bool `json:"start_dependencies,omitempty"`
+	WebBackups             bool `json:"web_backups,omitempty"`
+	WebDirectorySync       bool `json:"web_directory_sync,omitempty"`
+	WebDirNotes            bool `json:"web_dir_notes,omitempty"`
+	WebRollback            bool `json:"web_rollback,omitempty"`
+	BackupDelete           bool `json:"backup_delete,omitempty"`
+	BackupNotes            bool `json:"backup_notes,omitempty"`
+	DBData                 bool `json:"db_data,omitempty"`
+	DBDataV2               bool `json:"db_data_v2,omitempty"`
 	// DBTypes lists the database types connections may use; Agents that do not
 	// send it know redis, mysql, oracle and dm.
 	DBTypes         []string `json:"db_types,omitempty"`
@@ -381,6 +394,7 @@ type NodeInfo struct {
 	MachineWebProxy      bool `json:"machine_web_proxy,omitempty"`
 	RelayPipeline        bool `json:"relay_pipeline,omitempty"`
 	EncryptedControl     bool `json:"encrypted_control,omitempty"`
+	ResourceTune         bool `json:"resource_tune,omitempty"`
 }
 
 type Message struct {
@@ -691,9 +705,14 @@ type DiskVolume struct {
 	Persistent      bool   `json:"persistent,omitempty"`
 	ConfiguredPoint string `json:"configured_point,omitempty"`
 	// Action the Agent offers: "mount", "format" (blank device), "persist"
-	// (mounted, no fstab entry) or none.
-	Action  string `json:"action,omitempty"`
-	Blocked string `json:"blocked,omitempty"`
+	// (mounted, no fstab entry) or none. Kept unchanged so older Servers never
+	// mistake a mounted volume for an unmounted one.
+	Action string `json:"action,omitempty"`
+	// Actions lists operations newer Agents support on a mounted data volume:
+	// "remount", "unmount", "reformat", and (when unpersisted) "persist".
+	Actions       []string `json:"actions,omitempty"`
+	MountReadOnly bool     `json:"mount_read_only,omitempty"`
+	Blocked       string   `json:"blocked,omitempty"`
 }
 
 type DiskListResult struct {
@@ -739,13 +758,15 @@ type DiskMountPayload struct {
 }
 
 type DiskMountResult struct {
-	Device     string `json:"device"`
-	MountPoint string `json:"mount_point"`
-	FSType     string `json:"fstype"`
-	UUID       string `json:"uuid"`
-	Formatted  bool   `json:"formatted,omitempty"`
-	Persistent bool   `json:"persistent,omitempty"`
-	Warning    string `json:"warning,omitempty"`
+	Device        string `json:"device"`
+	MountPoint    string `json:"mount_point"`
+	PreviousPoint string `json:"previous_point,omitempty"`
+	FSType        string `json:"fstype"`
+	UUID          string `json:"uuid"`
+	Formatted     bool   `json:"formatted,omitempty"`
+	Unmounted     bool   `json:"unmounted,omitempty"`
+	Persistent    bool   `json:"persistent,omitempty"`
+	Warning       string `json:"warning,omitempty"`
 }
 
 // RemoveItem is something on disk that belongs to a service.

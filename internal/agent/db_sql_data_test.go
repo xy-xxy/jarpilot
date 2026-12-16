@@ -226,7 +226,7 @@ func sqlDataRowStep(dialect string, values ...[]driver.Value) sqlDataTestStep {
 }
 func sqlDataWritePrefix(dialect string) []sqlDataTestStep {
 	steps := []sqlDataTestStep{}
-	if dialect == "mysql" {
+	if isMySQLFamily(dialect) {
 		steps = append(steps, sqlDataTestStep{kind: "exec", contains: "STRICT_ALL_TABLES"})
 	}
 	return append(steps, sqlDataTestStep{kind: "begin"})
@@ -580,5 +580,134 @@ func TestSQLDataExpectedConfigAndPasswordRedaction(t *testing.T) {
 		if strings.Contains(err.Error(), secret) {
 			t.Fatal("SQL error exposed connection password")
 		}
+	}
+}
+
+func TestMariaDBAndMultiConditionFiltersAcrossSevenDialects(t *testing.T) {
+	// 1. MariaDB requires DBName and enforces STRICT_ALL_TABLES + InnoDB + backticks + op=count.
+	noDBMgr := NewDBManager(t.TempDir())
+	if err := noDBMgr.Set(proto.DBConn{Name: "maria-nodb", Type: "mariadb", Host: "127.0.0.1", Port: 3306}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := noDBMgr.Data(proto.DBDataPayload{Name: "maria-nodb", Op: "tables"}); err == nil || !strings.Contains(err.Error(), "MariaDB") {
+		t.Fatalf("MariaDB without DBName error = %v", err)
+	}
+
+	m, c, rev := sqlDataTestManager(t, "mariadb")
+	mariaSchema := sqlDataTestSchema("mariadb")
+	row := []driver.Value{"42", "tenantA", "hello", "100"}
+	steps := append(sqlDataMetadataSteps("mariadb", mariaSchema),
+		sqlDataTestStep{kind: "query", contains: "SELECT COUNT(*) FROM `items` WHERE `id`>=? AND `note` IS NOT NULL", args: []any{"10"}, columns: []string{"c"}, rows: [][]driver.Value{{int64(7)}}},
+	)
+	steps = append(steps, sqlDataMetadataSteps("mariadb", mariaSchema)...)
+	steps = append(steps, sqlDataRowStep("mariadb", row))
+	steps = append(steps, sqlDataWritePrefix("mariadb")...)
+	steps = append(steps, sqlDataMetadataSteps("mariadb", mariaSchema)...)
+	locked := sqlDataRowStep("mariadb", row)
+	locked.contains = "WHERE `tenant`=? AND `id`=? FOR UPDATE"
+	locked.args = []any{"tenantA", "42"}
+	steps = append(steps, locked,
+		sqlDataTestStep{kind: "exec", contains: "UPDATE `items` SET `note`=? WHERE `tenant`=? AND `id`=?", args: []any{"updated", "tenantA", "42"}, affected: 1},
+		sqlDataTestStep{kind: "commit"},
+	)
+	conn, _ := sqlDataTestOpen(t, steps...)
+
+	cntOut, err := m.sqlDataOnConnection(context.Background(), conn, c, rev, proto.DBDataPayload{
+		Op:      "count",
+		Table:   "items",
+		Filters: []proto.DBDataFilter{{Column: "id", Op: "gte", Value: "10"}, {Column: "note", Op: "not_null"}},
+	})
+	if err != nil || cntOut["total"] != int64(7) || cntOut["expected"] != rev {
+		t.Fatalf("MariaDB count = %#v, %v", cntOut, err)
+	}
+	readOut, err := m.sqlDataOnConnection(context.Background(), conn, c, rev, proto.DBDataPayload{Op: "rows", Table: "items"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := readOut["rows"].([]sqlDataRow)[0].RowToken
+	updOut, err := m.sqlDataOnConnection(context.Background(), conn, c, rev, proto.DBDataPayload{
+		Op: "update", Table: "items", RowToken: tok, Values: map[string]*string{"note": sqlString("updated")},
+	})
+	if err != nil || updOut["affected"] != int64(1) {
+		t.Fatalf("MariaDB update = %#v, %v", updOut, err)
+	}
+
+	// 2. Placeholder sequence across all 7 SQL dialects with unbound IS NULL between bound filters.
+	filters := []proto.DBDataFilter{
+		{Column: "amount", Op: "gt", Value: "10"},
+		{Column: "note", Op: "is_null"},
+		{Column: "tenant", Op: "starts_with", Value: "pre_"},
+		{Column: "tenant", Op: "ends_with", Value: "%suf"},
+		{Column: "amount", Op: "lte", Value: "999"},
+	}
+	for _, dialect := range []string{"mysql", "mariadb", "postgresql", "oracle", "sqlserver", "dm", "sqlite"} {
+		schema := sqlDataTestSchema(dialect)
+		if dialect == "sqlite" {
+			schema.Columns[0].DataType = "INTEGER"
+			schema.Columns[0].baseType = "bigint"
+		}
+		countSQL, countArgs, err := sqlDataCountQuery(dialect, schema, proto.DBDataPayload{Filters: filters})
+		if err != nil {
+			t.Fatalf("%s count query failed: %v", dialect, err)
+		}
+		rowsSQL, rowsArgs, err := sqlDataRowsQuery(dialect, schema, proto.DBDataPayload{Filters: filters, Offset: 15}, 10)
+		if err != nil {
+			t.Fatalf("%s rows query failed: %v", dialect, err)
+		}
+		if len(countArgs) != 4 {
+			t.Fatalf("%s expected 4 bound filter args, got %d: %#v", dialect, len(countArgs), countArgs)
+		}
+		switch dialect {
+		case "postgresql":
+			for _, want := range []string{`"amount">$1`, `"note" IS NULL`, `"tenant" LIKE $2 ESCAPE '!'`, `"tenant" LIKE $3 ESCAPE '!'`, `"amount"<=$4`} {
+				if !strings.Contains(countSQL, want) || !strings.Contains(rowsSQL, want) {
+					t.Fatalf("postgresql missing %s in %s / %s", want, countSQL, rowsSQL)
+				}
+			}
+		case "sqlserver":
+			for _, want := range []string{`[amount]>CONVERT(decimal(30,0), @p1)`, `[note] IS NULL`, `[tenant] LIKE @p2 ESCAPE '!'`, `[tenant] LIKE @p3 ESCAPE '!'`, `[amount]<=CONVERT(decimal(30,0), @p4)`} {
+				if !strings.Contains(countSQL, want) || !strings.Contains(rowsSQL, want) {
+					t.Fatalf("sqlserver missing %s in %s / %s", want, countSQL, rowsSQL)
+				}
+			}
+		case "oracle":
+			for _, want := range []string{`"amount">:1`, `"note" IS NULL`, `"tenant" LIKE :2 ESCAPE '!'`, `"tenant" LIKE :3 ESCAPE '!'`, `"amount"<=:4`} {
+				if !strings.Contains(countSQL, want) || !strings.Contains(rowsSQL, want) {
+					t.Fatalf("oracle missing %s in %s / %s", want, countSQL, rowsSQL)
+				}
+			}
+			if !strings.Contains(rowsSQL, "ROWNUM <= :5") || !strings.Contains(rowsSQL, "> :6") || len(rowsArgs) != 6 {
+				t.Fatalf("oracle pagination placeholders did not follow filter args: %s args=%d", rowsSQL, len(rowsArgs))
+			}
+		default:
+			if strings.Count(countSQL, "?") != 4 {
+				t.Fatalf("%s expected 4 '?' placeholders in %s", dialect, countSQL)
+			}
+		}
+	}
+
+	// 3. Reject >8 filters, mixed legacy+V2 filters, boolean/JSON range filters, and injection attempts.
+	pgSchema := dialectSchema("postgresql", [2]string{"id", "bigint"}, [2]string{"doc", "json"}, [2]string{"flag", "boolean"})
+	for _, bad := range []proto.DBDataPayload{
+		{Filters: make([]proto.DBDataFilter, 9)},
+		{FilterColumn: "id", FilterValue: "1", Filters: []proto.DBDataFilter{{Column: "id", Op: "eq", Value: "1"}}},
+		{Filters: []proto.DBDataFilter{{Column: "flag", Op: "gt", Value: "true"}}},
+		{Filters: []proto.DBDataFilter{{Column: "doc", Op: "lte", Value: "{}"}}},
+		{Filters: []proto.DBDataFilter{{Column: "id; DROP TABLE t", Op: "eq", Value: "1"}}},
+		{Filters: []proto.DBDataFilter{{Column: "id", Op: "eq OR 1=1", Value: "1"}}},
+	} {
+		if _, _, err := sqlDataWhere("postgresql", pgSchema, bad); err == nil {
+			t.Errorf("sqlDataWhere accepted invalid payload: %+v", bad)
+		}
+	}
+	// PostgreSQL JSON ne & starts_with
+	whereSQL, whereArgs, err := sqlDataWhere("postgresql", pgSchema, proto.DBDataPayload{
+		Filters: []proto.DBDataFilter{
+			{Column: "doc", Op: "ne", Value: `{"a":1}`},
+			{Column: "doc", Op: "starts_with", Value: `{"a"`},
+		},
+	})
+	if err != nil || whereSQL != ` WHERE CAST("doc" AS jsonb)<>CAST($1 AS jsonb) AND CAST("doc" AS text) LIKE $2 ESCAPE '!'` || !reflect.DeepEqual(whereArgs, []any{`{"a":1}`, `{"a"%`}) {
+		t.Fatalf("postgresql json ne/starts_with: %s %#v %v", whereSQL, whereArgs, err)
 	}
 }

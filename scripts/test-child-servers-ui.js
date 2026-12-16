@@ -25,12 +25,25 @@ window.childTest = { calls: [], confirms: [], statusReads: 0,
   ] };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 window.confirm = text => { childTest.confirms.push(text); return childTest.confirmAnswer !== false; };
+// Reading a file slice is real I/O that virtual time does not wait for: on a
+// busy machine it skips past the waits below. Slices are made up in memory.
+Blob.prototype.arrayBuffer = async function () { return new ArrayBuffer(this.size); };
 window.fetch = async (url, options = {}) => {
   const request = { url, method: options.method || 'GET', body: typeof options.body === 'string' && options.body ? JSON.parse(options.body) : undefined };
   childTest.calls.push(request);
   if (url === '/api/children/upgrade-info?id=c1a2b3c4') return response({ version: '0.66.0', os: 'linux', arch: 'amd64', supported: true, busy: false });
   if (url === '/api/children/upgrade?id=c1a2b3c4&upload_stage=init') return response({ upload_id: '0123456789abcdef.bin', chunk_size: 2 * 1024 * 1024, chunks: 1 }, 201);
+  if (url === '/api/children/upgrade?id=c1a2b3c4&upload_stage=chunk' && childTest.holdChunk) {
+    // A chunk on its way until the upload is paused or ended.
+    childTest.heldChunks = (childTest.heldChunks || 0) + 1;
+    await new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }));
+  }
   if (url.startsWith('/api/children/upgrade?id=c1a2b3c4&upload_stage=')) return response({ result: 'ok' });
+  // While the file goes on to the child the request stays open, and the page
+  // follows it as an operation.
+  if (url.startsWith('/api/operations/mine?client_id=')) return response({ active: childTest.transfer ? [Object.assign({ client_id: url.split('client_id=')[1] }, childTest.transfer)] : [] });
+  if (url === '/api/operations/mine/pause') { childTest.transfer.paused = request.body.paused; return response({ message: 'ok' }); }
+  if (url === '/api/children/upgrade?id=c1a2b3c4' && childTest.holdSubmit) await new Promise(resolve => { childTest.releaseSubmit = resolve; });
   if (url === '/api/children/upgrade?id=c1a2b3c4') return response({ result: 'updating', upgrade_id: 'up1', new_version: '0.67.0' }, 202);
   if (url === '/api/children/upgrade-status?id=c1a2b3c4') return ++childTest.statusReads === 1
     ? response({ error: '下级控制端「生产二区」不可达：connection refused' }, 502)
@@ -147,7 +160,41 @@ const run = `<script>
     assert(childTest.confirms.at(-1).includes('应选择：jarpilot-server-linux-amd64') && childTest.confirms.at(-1).includes('已选择：jarpilot-agent-linux-amd64') && childTest.confirms.at(-1).includes('文件名与应选的不同'), 'wrong file name not pointed out: ' + childTest.confirms.at(-1));
     assert(!childTest.calls.some(call => call.url.startsWith('/api/children/upgrade?')), 'declined upgrade was uploaded');
     childTest.confirmAnswer = true;
-    await pickChildUpgrade(new File([new Uint8Array(3000)], 'jarpilot-server-linux-amd64'));
+    // Pausing the upload shows in the panel; a paused upload is ended without continuing it.
+    childTest.holdChunk = true;
+    const pausedUpgrade = pickChildUpgrade(new File([new Uint8Array(3000)], 'jarpilot-server-linux-amd64'));
+    await until(() => childTest.heldChunks === 1, 'chunk of the child upgrade did not start');
+    assert(!el('progPause').hidden && el('progPause').textContent === '暂停上传', 'pause button missing while uploading for the child');
+    el('progPause').click();
+    assert(childUpgrade.message === '上传已暂停（0%）' && el('childUpgradeStatus').textContent.includes('上传已暂停（0%）') && upgradeButton('c1a2b3c4').textContent === '升级中…', 'panel does not show the paused upload: ' + childUpgrade.message);
+    el('progPause').click();
+    await until(() => childTest.heldChunks === 2, 'continued child upgrade did not send its chunk again');
+    assert(childUpgrade.message === '正在上传到本控制端：0%', 'panel does not show the continued upload: ' + childUpgrade.message);
+    el('progPause').click();
+    el('progCancel').click();
+    await pausedUpgrade;
+    assert(childUpgrade.phase === 'failed' && childUpgrade.message.includes('上传已终止') && !childUpgrade.busy, 'ending the paused child upgrade: ' + childUpgrade.phase + ' ' + childUpgrade.message);
+    assert(el('prog').style.display === 'none' && el('progPause').hidden && el('progCancel').hidden, 'progress bar left after ending the paused child upgrade');
+    assert(childTest.calls.some(call => call.url === '/api/children/upgrade?id=c1a2b3c4&upload_stage=cancel') && !childTest.calls.some(call => call.url === '/api/children/upgrade?id=c1a2b3c4'), 'ended child upgrade was not cleaned up, or was submitted');
+    childTest.holdChunk = false;
+    // Forwarding to the child shows in the panel too, and can be paused.
+    childTest.holdSubmit = true;
+    childTest.transfer = { id: '7', phase: '正在转发到下级控制端「生产二区」', transfer_node: '下级控制端「生产二区」', transfer_bytes: 1200, transfer_total: 3000, total: 1, cancellable: true, pausable: true };
+    const forwarded = pickChildUpgrade(new File([new Uint8Array(3000)], 'jarpilot-server-linux-amd64'));
+    await until(() => childUpgrade.message === '正在转发到下级控制端「生产二区」：40%', 'panel does not show the forwarding');
+    assert(!el('progPause').hidden && el('progPause').textContent === '暂停分发', 'pause button missing while forwarding to the child');
+    el('progPause').click();
+    await until(() => childUpgrade.message === '分发已暂停（40%）', 'panel does not show the paused forwarding');
+    assert(el('childUpgradeStatus').textContent.includes('分发已暂停（40%）') && el('progPause').textContent === '继续分发' && el('progText').textContent.includes('分发已暂停'), 'paused forwarding: ' + el('progText').textContent);
+    el('progPause').click();
+    await until(() => childUpgrade.message === '正在转发到下级控制端「生产二区」：40%' && el('progPause').textContent === '暂停分发', 'panel does not show the continued forwarding');
+    const forwardingPauses = childTest.calls.filter(call => call.url === '/api/operations/mine/pause');
+    assert(forwardingPauses.map(call => call.method + call.body.operation_id + call.body.paused).join() === 'POST7true,POST7false' && forwardingPauses.every(call => call.body.client_id), 'pause requests while forwarding: ' + JSON.stringify(forwardingPauses));
+    Object.assign(childTest.transfer, { transfer_bytes: 3000, pausable: false, cancellable: false });
+    await until(() => childUpgrade.message.startsWith('已转发到下级控制端「生产二区」'), 'panel does not show the end of the forwarding');
+    assert(el('progPause').hidden, 'pause button left after the file was forwarded');
+    childTest.holdSubmit = false; childTest.transfer = null; childTest.releaseSubmit();
+    await forwarded;
     assert(childTest.confirms.at(-1).includes('生产二区') && childTest.confirms.at(-1).includes('linux/amd64') && childTest.confirms.at(-1).includes('已选择：jarpilot-server-linux-amd64') && !childTest.confirms.at(-1).includes('文件名与应选的不同'), 'upgrade not confirmed with the platform');
     assert(childTest.calls.some(call => call.method === 'POST' && call.url === '/api/children/upgrade?id=c1a2b3c4'), 'upgrade not submitted');
     assert(upgradeButton('c1a2b3c4').textContent === '升级中…' && !el('childRows').textContent.includes('关闭'), 'busy upgrade can be closed');

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/nacl/secretbox"
 
@@ -124,6 +125,144 @@ func TestStagedUploadRejectsInvalidSizeAndCleansCancel(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(paths.UploadsDir(), info.UploadID)); !os.IsNotExist(err) {
 		t.Fatalf("cancel kept staged file: %v", err)
+	}
+}
+
+// A paused upload sends no chunks. Its keepalive keeps what it has sent past
+// the 30 idle minutes, for the account and the address that began it only.
+func TestStagedUploadKeepaliveRenewsOnlyOwnUpload(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	a := &apiServer{paths: paths, transfer: newTransferLimits(paths.Base)}
+	owner := principal{Username: "alice", Role: "admin", RoleID: "admin", Hash: "hash-a"}
+	other := principal{Username: "bob", Role: "admin", RoleID: "admin", Hash: "hash-b"}
+	base := "/api/nodes/n/services/app/file"
+	request := func(url string, body []byte, p principal, id string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+		if id != "" {
+			r.Header.Set("X-JarPilot-Upload-ID", id)
+		}
+		w := httptest.NewRecorder()
+		a.handleStagedUpload(w, r, p)
+		return w
+	}
+	contents := bytes.Repeat([]byte("k"), stagedChunkSize+5)
+	meta, _ := json.Marshal(map[string]any{"size": len(contents), "filename": "app.conf", "fields": map[string]string{"path": "app.conf"}})
+	created := request(base+"?upload_stage=init", meta, owner, "")
+	var info struct {
+		UploadID string `json:"upload_id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &info); err != nil || created.Code != http.StatusCreated {
+		t.Fatalf("init: %d %s", created.Code, created.Body.String())
+	}
+	chunk := func(index int, data []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, base+"?upload_stage=chunk", bytes.NewReader(data))
+		r.Header.Set("X-JarPilot-Upload-ID", info.UploadID)
+		r.Header.Set("X-JarPilot-Chunk-Index", strconv.Itoa(index))
+		w := httptest.NewRecorder()
+		a.handleStagedUpload(w, r, owner)
+		return w
+	}
+	if got := chunk(0, contents[:stagedChunkSize]); got.Code != http.StatusOK {
+		t.Fatalf("first chunk: %d %s", got.Code, got.Body.String())
+	}
+	// idle sets the upload to how it stands after its idle time has run out,
+	// just before the timer drops it.
+	idle := func() time.Time {
+		t.Helper()
+		a.uploadMu.Lock()
+		defer a.uploadMu.Unlock()
+		stage := a.uploads[info.UploadID]
+		if stage == nil {
+			t.Fatal("staged upload is gone")
+		}
+		stage.expires = time.Now().Add(-time.Second)
+		return stage.expires
+	}
+	expires := func() (time.Time, bool) {
+		a.uploadMu.Lock()
+		defer a.uploadMu.Unlock()
+		stage := a.uploads[info.UploadID]
+		if stage == nil {
+			return time.Time{}, false
+		}
+		return stage.expires, true
+	}
+
+	// Nobody else, no other address and no other ID renews it.
+	stale := idle()
+	for name, refused := range map[string]*httptest.ResponseRecorder{
+		"another account": request(base+"?upload_stage=keepalive", nil, other, info.UploadID),
+		"another service": request("/api/nodes/n/services/other/file?upload_stage=keepalive", nil, owner, info.UploadID),
+		"another machine": request("/api/nodes/m/services/app/file?upload_stage=keepalive", nil, owner, info.UploadID),
+		"another query":   request(base+"?upload_stage=keepalive&restart=1", nil, owner, info.UploadID),
+		"unknown ID":      request(base+"?upload_stage=keepalive", nil, owner, "0123456789abcdef.bin"),
+		"no ID":           request(base+"?upload_stage=keepalive", nil, owner, ""),
+	} {
+		if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), "分片上传不存在或已过期") {
+			t.Errorf("%s: keepalive answered %d %s", name, refused.Code, refused.Body.String())
+		}
+	}
+	if got, ok := expires(); !ok || !got.Equal(stale) {
+		t.Fatalf("a refused keepalive changed the upload: %v %v", got, ok)
+	}
+
+	// The owner's keepalive does, and tells the upload limit as it is now.
+	if err := a.transfer.save(transferLimitSettings{Upload: 3 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	kept := request(base+"?upload_stage=keepalive", nil, owner, info.UploadID)
+	var reply struct {
+		OK        bool  `json:"ok"`
+		RateLimit int64 `json:"rate_limit"`
+	}
+	if err := json.Unmarshal(kept.Body.Bytes(), &reply); err != nil || kept.Code != http.StatusOK || !reply.OK || reply.RateLimit != 3<<20 {
+		t.Fatalf("keepalive: %d %s", kept.Code, kept.Body.String())
+	}
+	if got, ok := expires(); !ok || got.Before(before.Add(stagedIdleTime)) || got.After(time.Now().Add(stagedIdleTime)) {
+		t.Fatalf("keepalive set expiry %v, want %v from now", got, stagedIdleTime)
+	}
+	// The timer of the old deadline finds the upload renewed and leaves it.
+	a.expireStagedUpload(info.UploadID)
+	if got := chunk(1, contents[stagedChunkSize:]); got.Code != http.StatusOK {
+		t.Fatalf("chunk after keepalive: %d %s", got.Code, got.Body.String())
+	}
+
+	// Without a keepalive the same timer drops it, and none revives it.
+	idle()
+	a.expireStagedUpload(info.UploadID)
+	if _, err := os.Stat(filepath.Join(paths.UploadsDir(), info.UploadID)); !os.IsNotExist(err) {
+		t.Fatalf("expired upload kept its file: %v", err)
+	}
+	if got := request(base+"?upload_stage=keepalive", nil, owner, info.UploadID); got.Code != http.StatusNotFound {
+		t.Fatalf("keepalive of an expired upload: %d %s", got.Code, got.Body.String())
+	}
+
+	// Nor one that was cancelled.
+	created = request(base+"?upload_stage=init", meta, owner, "")
+	if err := json.Unmarshal(created.Body.Bytes(), &info); err != nil || created.Code != http.StatusCreated {
+		t.Fatalf("second init: %d %s", created.Code, created.Body.String())
+	}
+	if got := request(base+"?upload_stage=keepalive", nil, owner, info.UploadID); got.Code != http.StatusOK {
+		t.Fatalf("keepalive of the second upload: %d %s", got.Code, got.Body.String())
+	}
+	if got := request(base+"?upload_stage=cancel", nil, owner, info.UploadID); got.Code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", got.Code, got.Body.String())
+	}
+	if got := request(base+"?upload_stage=keepalive", nil, owner, info.UploadID); got.Code != http.StatusNotFound || !strings.Contains(got.Body.String(), "分片上传不存在或已过期") {
+		t.Fatalf("keepalive of a cancelled upload: %d %s", got.Code, got.Body.String())
+	}
+	// A path that takes no uploads has no keepalive either.
+	r := httptest.NewRequest(http.MethodPost, "/api/nodes/n/services/app/start?upload_stage=keepalive", nil)
+	w := httptest.NewRecorder()
+	a.handleStagedUpload(w, r, owner)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("keepalive on a path without uploads: %d %s", w.Code, w.Body.String())
 	}
 }
 

@@ -383,7 +383,7 @@ func (a *apiServer) forwardLocalUploadToChild(w http.ResponseWriter, r *http.Req
 			err = errOperationCancelled
 		} else {
 			a.operationPhase(r, childDisplayName(state)+"执行中", 0, 0)
-			resp, err = a.postChildMultipart(r, state, uri, path, size, fields)
+			resp, err = a.postChildMultipart(r, state, uri, id, path, size, fields)
 		}
 	} else if err == nil {
 		a.operationPhase(r, childDisplayName(state)+"执行中", 0, 0)
@@ -409,7 +409,7 @@ func (e *childNoStagedUploadError) Error() string { return "准备上传失败�
 // postChildMultipart sends a small staged upload as a plain multipart/form-data
 // request when an older child controller (<= 0.67.4) does not yet mark the
 // route as staged-upload capable.
-func (a *apiServer) postChildMultipart(r *http.Request, state *childState, uri, path string, size int64, fields map[string]string) (*childResponse, error) {
+func (a *apiServer) postChildMultipart(r *http.Request, state *childState, uri, fileID, path string, size int64, fields map[string]string) (*childResponse, error) {
 	defer state.transfer()()
 	file, err := os.Open(path)
 	if err != nil {
@@ -448,7 +448,7 @@ func (a *apiServer) postChildMultipart(r *http.Request, state *childState, uri, 
 	if err := form.Close(); err != nil {
 		return nil, err
 	}
-	if !a.transfer.sendLimiter().wait(r.Context().Done(), body.Len()) {
+	if a.operations != nil && !a.operations.waitFileUnpaused(r.Context(), fileID) || !a.transfer.sendLimiter().wait(r.Context().Done(), body.Len()) {
 		return nil, a.transferError(r, r.Context().Err())
 	}
 	resp, err := state.client.do(r.Context(), childRequest{
@@ -463,9 +463,44 @@ func (a *apiServer) postChildMultipart(r *http.Request, state *childState, uri, 
 	return resp, nil
 }
 
+// childUploadKeepAliveInterval is how often a paused transfer asks the child to
+// keep the chunks it has: the child drops an upload after 30 idle minutes.
+var childUploadKeepAliveInterval = 5 * time.Minute
+
+// chunkGate hands out the context that the chunks on their way share. Pausing
+// cancels it, so that they stop at once, and puts a new one in its place.
+type chunkGate struct {
+	parent context.Context
+	mu     sync.Mutex
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newChunkGate(parent context.Context) *chunkGate {
+	g := &chunkGate{parent: parent}
+	g.ctx, g.cancel = context.WithCancel(parent)
+	return g
+}
+
+func (g *chunkGate) current() context.Context {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ctx
+}
+
+func (g *chunkGate) pauseChanged(paused bool) {
+	if !paused {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cancel()
+	g.ctx, g.cancel = context.WithCancel(g.parent)
+}
+
 // sendFileToChild uploads a local file to the child's staging area for uri
 // and returns the child's upload ID. Progress shows in this server's task
-// list, and the transfer can be stopped from there.
+// list, and the transfer can be paused and stopped from there.
 func (a *apiServer) sendFileToChild(r *http.Request, state *childState, uri, fileID, path string, size int64, fields map[string]string) (string, error) {
 	defer state.transfer()()
 	ctx, cancel := context.WithCancel(r.Context())
@@ -478,6 +513,20 @@ func (a *apiServer) sendFileToChild(r *http.Request, state *childState, uri, fil
 		}
 		defer a.operations.finishFileTransfer(fileID)
 	}
+	gate := newChunkGate(ctx)
+	if tracked {
+		a.operations.setFilePause(fileID, gate.pauseChanged)
+	}
+	// unpaused waits while the transfer is paused; an error ends the transfer.
+	unpaused := func() error {
+		if tracked && !a.operations.waitFileUnpaused(ctx, fileID) && a.operationCancelled(r) {
+			return errOperationCancelled
+		}
+		return ctx.Err()
+	}
+	if err := unpaused(); err != nil {
+		return "", a.transferError(r, err)
+	}
 	initBody, _ := json.Marshal(map[string]any{"size": size, "filename": fields["filename"], "fields": fields})
 	resp, err := state.client.do(ctx, childRequest{method: http.MethodPost, uri: withQuery(uri, "upload_stage=init"),
 		header: http.Header{"Content-Type": {"application/json"}}, body: initBody})
@@ -487,6 +536,10 @@ func (a *apiServer) sendFileToChild(r *http.Request, state *childState, uri, fil
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		msg := readChildError(resp)
 		if resp.StatusCode == http.StatusNotFound && strings.Contains(msg, "不支持分片上传") {
+			// The caller may send the whole file next: not while paused.
+			if err := unpaused(); err != nil {
+				return "", a.transferError(r, err)
+			}
 			return "", &childNoStagedUploadError{msg: msg}
 		}
 		return "", fmt.Errorf("准备上传失败：%s", msg)
@@ -516,6 +569,56 @@ func (a *apiServer) sendFileToChild(r *http.Request, state *childState, uri, fil
 		return "", err
 	}
 	defer file.Close()
+	if tracked {
+		finished := make(chan struct{})
+		defer close(finished)
+		go func() {
+			ticker := time.NewTicker(childUploadKeepAliveInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-finished:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+				if resumed, _ := a.operations.filePause(fileID); resumed == nil {
+					continue
+				}
+				// Children before 0.68.2 refuse this stage. They drop the upload
+				// after their idle time, and the next chunk reports that.
+				once, done := context.WithTimeout(ctx, 30*time.Second)
+				if resp, err := state.client.do(once, childRequest{method: http.MethodPost, uri: withQuery(uri, "upload_stage=keepalive"),
+					header: http.Header{"X-JarPilot-Upload-ID": {created.UploadID}}, body: []byte{}}); err == nil {
+					_ = resp.Body.Close()
+				}
+				done()
+			}
+		}()
+	}
+	// sendChunk sends one chunk, and again from the start when a pause cut it
+	// off: that is no failure and uses up no retry. The child takes a chunk it
+	// already has without storing it twice.
+	sendChunk := func(index int, chunk []byte) error {
+		for {
+			// Taken before the wait: a pause that begins after it ends this one.
+			chunkCtx := gate.current()
+			if err := unpaused(); err != nil {
+				return err
+			}
+			err := chunkCtx.Err()
+			if err == nil && !a.transfer.sendLimiter().wait(chunkCtx.Done(), len(chunk)) {
+				err = chunkCtx.Err()
+			}
+			if err == nil {
+				err = sendChildChunk(chunkCtx, state, uri, created.UploadID, index, chunk)
+			}
+			if err == nil || chunkCtx.Err() == nil || ctx.Err() != nil || a.operationCancelled(r) {
+				return err
+			}
+		}
+	}
 	var sent int64
 	var firstErr error
 	var errMu sync.Mutex
@@ -546,10 +649,7 @@ func (a *apiServer) sendFileToChild(r *http.Request, state *childState, uri, fil
 					cancel()
 					continue
 				}
-				if !a.transfer.sendLimiter().wait(ctx.Done(), len(chunk)) {
-					continue
-				}
-				if err := sendChildChunk(ctx, state, uri, created.UploadID, index, chunk); err != nil {
+				if err := sendChunk(index, chunk); err != nil {
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = err

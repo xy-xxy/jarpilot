@@ -151,6 +151,7 @@ func buildRouteTable() []routeRule {
 		{path: "/api/logout", openToAll: true, mutators: allow(post(roleViewer, roleOperator, roleDeveloper))},
 		{path: "/api/users/password", menu: "accounts", openToAll: true, mutators: allow(post(roleViewer, roleOperator, roleDeveloper))},
 		{path: "/api/operations/mine/cancel", menu: "operations", openToAll: true},
+		{path: "/api/operations/mine/pause", menu: "operations", openToAll: true},
 		{prefix: "/api/users", action: "accounts.manage", menu: "accounts"},
 		{path: "/api/operations/mine", action: "operations.cancel"},
 		{prefix: "/api/operations/", action: "operations.cancel", menu: "operations"},
@@ -158,6 +159,8 @@ func buildRouteTable() []routeRule {
 		{path: "/api/dial/cert", action: "machine.add", mutators: allow(post(roleOperator, roleDeveloper))},
 		{path: "/api/dial/reconnect", action: "machine.add", mutators: allow(post(roleOperator, roleDeveloper))},
 		{path: "/api/dial/remove", action: "machine.remove", mutators: allow(post(roleOperator))},
+		// Editing an address can disconnect its machine, as removing it does.
+		{path: "/api/dial/edit", action: "machine.remove", mutators: allow(post(roleOperator))},
 		{path: "/api/dial/reboot", action: "machine.reboot"},
 		{path: "/api/dial/legacy", action: "machine.remove", adminOnly: true},
 		{prefix: "/api/dial/", action: "machine.remove"},
@@ -177,6 +180,8 @@ func buildRouteTable() []routeRule {
 		{prefix: "/api/releases/", action: "release.rollback", menu: "releases", mutators: allow(post(roleOperator, roleDeveloper))},
 		{path: "/api/server/upgrade", upload: true, adminOnly: true},
 		{prefix: "/api/server/logs", menu: "logs", adminOnly: true},
+		// The page sends the backup in chunks, as it sends every other file.
+		{path: "/api/server/restore", upload: true, adminOnly: true},
 		{prefix: "/api/server/", adminOnly: true},
 
 		{node: "", action: "machine.remove", mutators: allow(del(roleOperator))},
@@ -187,6 +192,8 @@ func buildRouteTable() []routeRule {
 		{node: "terminal/**", action: "machine.terminal"},
 		// Formatting and mounting is as powerful as a root command.
 		{node: "disks/**", action: "machine.terminal"},
+		// Reading is limited to the super administrator by the handler as well.
+		{node: "resource-tune/**", adminOnly: true},
 		{node: "system-packages/preflight", action: "machine.terminal", upload: true},
 		{node: "system-packages/**", action: "machine.terminal"},
 		{node: "machine-files/upload", action: "machine.files", upload: true},

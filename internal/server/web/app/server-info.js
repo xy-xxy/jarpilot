@@ -42,10 +42,14 @@ function restoreServerUpgradeWatch() {
 function serverUpgradeUpload(file) {
   if (file.size > 0) return (async () => {
     const body = new FormData(); body.append('file', file);
-    const data = await stagedUploadWithProgress('/api/server/upgrade', body, '升级控制端', (bytes, total) => {
-      svUpgrade.message = `分片上传控制端文件：${Math.min(99, Math.floor(bytes / total * 100))}%`;
-      renderServerUpgrade();
-    });
+    let data;
+    try {
+      data = await stagedUploadWithProgress('/api/server/upgrade', body, '升级控制端', (bytes, total, paused) => {
+        const pct = Math.min(99, Math.floor(bytes / total * 100));
+        svUpgrade.message = paused ? `上传已暂停（${pct}%）` : `分片上传控制端文件：${pct}%`;
+        renderServerUpgrade();
+      });
+    } finally { progHide(); }
     if (data && data.result === 'updating' && data.upgrade_id) return data;
     throw new Error('控制端升级响应无效');
   })();

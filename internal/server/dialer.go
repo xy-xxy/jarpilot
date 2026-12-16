@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -183,9 +184,7 @@ func (d *Dialer) AddWithCertificate(ep string, cert []byte) error {
 	if ep == "" {
 		return fmt.Errorf("拨号地址无效")
 	}
-	plain, _ := splitLegacyEndpoint(ep)
-	_, explicitTLS := splitTLSEndpoint(plain)
-	if !explicitTLS && !d.defaultTLS {
+	if !d.endpointUsesTLS(ep) {
 		return fmt.Errorf("上传证书需要先启用该地址的 TLS")
 	}
 	pemCert, _, err := validateEndpointCertificate(ep, cert)
@@ -325,6 +324,146 @@ func (d *Dialer) SwitchLegacy(ep string) (string, error) {
 	close(stop)
 	go d.dialLoop(next, nextStop)
 	return next, nil
+}
+
+// endpointUsesTLS reports whether dialOnce will encrypt this address: the
+// global dial_tls switch, a tls:// prefix, or an explicit wss:// target.
+func (d *Dialer) endpointUsesTLS(ep string) bool {
+	plain, _ := splitLegacyEndpoint(ep)
+	plain, explicitTLS := splitTLSEndpoint(plain)
+	if d.defaultTLS || explicitTLS {
+		return true
+	}
+	target := plain
+	if relay, ok := parseRelayEndpoint(plain); ok {
+		target = relay.target
+	}
+	webURL, _, _ := controlWebTarget(target, false)
+	return strings.HasPrefix(webURL, "wss://")
+}
+
+var (
+	errDialEndpointMissing = errors.New("拨号地址不存在")
+	errDialEndpointExists  = errors.New("目标拨号地址已存在")
+)
+
+// pinnedCertificateOutOfDate reports a stored CRT whose validity period does
+// not cover now, so that Edit can say so instead of blaming the new address.
+func pinnedCertificateOutOfDate(pemCert string) bool {
+	block, _ := pem.Decode([]byte(pemCert))
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	now := time.Now()
+	return now.Before(cert.NotBefore) || now.After(cert.NotAfter)
+}
+
+// dialCertChange says what an edit did with the Agent CRT pinned to the address.
+type dialCertChange int
+
+const (
+	dialCertUnpinned dialCertChange = iota // none before, none after
+	dialCertKept                           // the pinned CRT moved with the address
+	dialCertUploaded                       // a new CRT was pinned
+	dialCertCleared                        // the pinned CRT was dropped
+)
+
+// dialEditResult is what Edit saved: the address as stored and what became of
+// its pinned CRT. Both are decided under the lock that saves the change, so
+// that they describe this edit and no other change made at the same moment.
+type dialEditResult struct {
+	Endpoint string
+	Cert     dialCertChange
+}
+
+// Edit changes one saved dial address in place: the address itself, whether
+// it uses TLS, and its pinned Agent certificate. The reboot permission moves
+// with it. A new CRT replaces the pinned one; without one the pinned CRT is
+// kept when it still matches the new target and the address still uses TLS,
+// and dropped when clearCert is set or TLS is turned off. Nothing changes,
+// and the running connection is left alone, unless the change is saved.
+func (d *Dialer) Edit(oldEp, newEp string, cert []byte, clearCert bool) (dialEditResult, error) {
+	oldEp = normalizeDialEndpoint(oldEp)
+	newEp = normalizeDialEndpoint(newEp)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	stop, ok := d.eps[oldEp]
+	if !ok || oldEp == "" {
+		return dialEditResult{}, fmt.Errorf("%w：%s", errDialEndpointMissing, oldEp)
+	}
+	if newEp == "" {
+		return dialEditResult{}, fmt.Errorf("地址格式应为 IP:端口[/路径]、tls://IP:端口 或 via://跳板ID/目标IP:端口[/路径]")
+	}
+	if newEp != oldEp {
+		if _, exists := d.eps[newEp]; exists {
+			return dialEditResult{}, errDialEndpointExists
+		}
+	}
+	allowed := d.rebootAllowed[oldEp]
+	oldCert, hadCert := d.tlsCerts[oldEp]
+	useTLS := d.endpointUsesTLS(newEp)
+	pinned, change := "", dialCertUnpinned
+	switch {
+	case len(cert) > 0:
+		if !useTLS {
+			return dialEditResult{}, fmt.Errorf("上传证书需要先启用该地址的 TLS")
+		}
+		pemCert, _, err := validateEndpointCertificate(newEp, cert)
+		if err != nil {
+			return dialEditResult{}, err
+		}
+		pinned, change = pemCert, dialCertUploaded
+	case !useTLS || clearCert:
+		// The new address keeps no pinned CRT.
+		if oldCert != "" {
+			change = dialCertCleared
+		}
+	case oldCert != "":
+		if _, _, err := validateEndpointCertificate(newEp, []byte(oldCert)); err != nil {
+			if pinnedCertificateOutOfDate(oldCert) {
+				return dialEditResult{}, fmt.Errorf("原 CRT 证书已过期或尚未生效，请上传新 CRT 证书或清除原证书")
+			}
+			return dialEditResult{}, fmt.Errorf("原 CRT 证书与新目标地址不匹配，请上传新 CRT 证书或清除原证书")
+		}
+		pinned, change = oldCert, dialCertKept
+	}
+	if d.rebootAllowed == nil {
+		d.rebootAllowed = make(map[string]bool)
+	}
+	if d.tlsCerts == nil {
+		d.tlsCerts = make(map[string]string)
+	}
+	delete(d.eps, oldEp)
+	delete(d.rebootAllowed, oldEp)
+	delete(d.tlsCerts, oldEp)
+	nextStop := make(chan struct{})
+	d.eps[newEp] = nextStop
+	if allowed {
+		d.rebootAllowed[newEp] = true
+	}
+	if pinned != "" {
+		d.tlsCerts[newEp] = pinned
+	}
+	if err := d.saveLocked(); err != nil {
+		delete(d.eps, newEp)
+		delete(d.rebootAllowed, newEp)
+		delete(d.tlsCerts, newEp)
+		d.eps[oldEp] = stop
+		if allowed {
+			d.rebootAllowed[oldEp] = true
+		}
+		if hadCert {
+			d.tlsCerts[oldEp] = oldCert
+		}
+		return dialEditResult{}, err
+	}
+	close(stop)
+	go d.dialLoop(newEp, nextStop)
+	return dialEditResult{Endpoint: newEp, Cert: change}, nil
 }
 
 // start 需持有 d.mu（Add）或初始化时调用

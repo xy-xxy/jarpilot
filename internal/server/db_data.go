@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"jarpilot/internal/proto"
@@ -37,6 +38,7 @@ func (a *apiServer) handleDBData(w http.ResponseWriter, r *http.Request, nodeID,
 	a.hub.mu.Lock()
 	node := a.hub.nodes[nodeID]
 	supported := node != nil && node.info.DBData
+	dbDataV2 := node != nil && node.info.DBDataV2
 	a.hub.mu.Unlock()
 	if !supported {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("请先升级目标节点 Agent，当前节点不支持可视化数据库管理"))
@@ -94,10 +96,17 @@ func (a *apiServer) handleDBData(w http.ResponseWriter, r *http.Request, nodeID,
 			if p.TTL != nil && (*p.TTL < -1 || *p.TTL == 0 || *p.TTL > 315360000) {
 				err = fmt.Errorf("过期时间应为 -1（永久）或 1 至 315360000 秒")
 			}
+			if len(p.Filters) > 0 {
+				err = fmt.Errorf("写入操作不支持筛选条件参数")
+			}
 		}
 	}
 	if err != nil {
 		writeErr(w, requestErrorStatus(http.StatusBadRequest, err), err)
+		return
+	}
+	if r.Method == http.MethodGet && !dbDataV2 && requiresDBDataV2(p) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("请先升级目标节点 Agent，当前节点不支持高级筛选或总行数统计"))
 		return
 	}
 	started := time.Now()
@@ -115,6 +124,32 @@ func (a *apiServer) handleDBData(w http.ResponseWriter, r *http.Request, nodeID,
 	writeJSON(w, http.StatusOK, result)
 }
 
+func isLegacyDBFilterOp(op string) bool {
+	switch op {
+	case "", "eq", "contains", "is_null", "not_null":
+		return true
+	}
+	return false
+}
+
+func validDBFilterOp(op string) bool {
+	if isLegacyDBFilterOp(op) {
+		return true
+	}
+	switch op {
+	case "ne", "gt", "gte", "lt", "lte", "starts_with", "ends_with":
+		return true
+	}
+	return false
+}
+
+func requiresDBDataV2(p proto.DBDataPayload) bool {
+	if p.Op == "count" || len(p.Filters) > 0 {
+		return true
+	}
+	return !isLegacyDBFilterOp(p.FilterOp)
+}
+
 func parseDBDataRead(r *http.Request, p *proto.DBDataPayload) error {
 	query := r.URL.Query()
 	for key, values := range query {
@@ -122,7 +157,7 @@ func parseDBDataRead(r *http.Request, p *proto.DBDataPayload) error {
 			return fmt.Errorf("数据库查询参数不能重复")
 		}
 		switch key {
-		case "op", "expected", "table", "limit", "offset", "filter_column", "filter_op", "filter_value", "sort_column", "sort_desc", "key", "pattern", "cursor":
+		case "op", "expected", "table", "limit", "offset", "filter_column", "filter_op", "filter_value", "filters", "sort_column", "sort_desc", "key", "pattern", "cursor":
 		default:
 			return fmt.Errorf("未知数据库查询参数 %q", key)
 		}
@@ -136,7 +171,7 @@ func parseDBDataRead(r *http.Request, p *proto.DBDataPayload) error {
 	p.Key, p.Pattern, p.Cursor = query.Get("key"), query.Get("pattern"), query.Get("cursor")
 	switch p.Op {
 	case "tables", "scan":
-	case "schema", "rows":
+	case "schema", "rows", "count":
 		if p.Table == "" {
 			return fmt.Errorf("请选择数据表")
 		}
@@ -145,7 +180,7 @@ func parseDBDataRead(r *http.Request, p *proto.DBDataPayload) error {
 			return fmt.Errorf("请提供 key 参数")
 		}
 	default:
-		return fmt.Errorf("GET 只允许查询表、结构、数据或 Redis 键")
+		return fmt.Errorf("GET 只允许查询表、结构、数据、行数或 Redis 键")
 	}
 	for _, number := range []struct {
 		key string
@@ -167,10 +202,37 @@ func parseDBDataRead(r *http.Request, p *proto.DBDataPayload) error {
 		}
 		p.SortDesc = value
 	}
-	switch p.FilterOp {
-	case "", "eq", "contains", "is_null", "not_null":
-	default:
+	if !validDBFilterOp(p.FilterOp) {
 		return fmt.Errorf("不支持的筛选方式")
+	}
+	if rawFilters, exists := query["filters"]; exists && rawFilters[0] != "" {
+		decoder := json.NewDecoder(strings.NewReader(rawFilters[0]))
+		decoder.DisallowUnknownFields()
+		var filters []proto.DBDataFilter
+		if err := decoder.Decode(&filters); err != nil {
+			return fmt.Errorf("筛选条件格式无效: %w", err)
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return fmt.Errorf("筛选条件包含多余的 JSON 数据")
+		}
+		if filters == nil {
+			return fmt.Errorf("筛选条件格式无效")
+		}
+		if len(filters) > 8 {
+			return fmt.Errorf("筛选条件最多 8 条")
+		}
+		for _, f := range filters {
+			if strings.TrimSpace(f.Column) == "" {
+				return fmt.Errorf("筛选字段不能为空")
+			}
+			if !validDBFilterOp(f.Op) {
+				return fmt.Errorf("不支持的筛选方式")
+			}
+		}
+		if len(filters) > 0 && (p.FilterColumn != "" || (p.FilterOp != "" && p.FilterOp != "eq") || p.FilterValue != "") {
+			return fmt.Errorf("请勿混用新版多条件筛选与旧版单字段筛选")
+		}
+		p.Filters = filters
 	}
 	return nil
 }

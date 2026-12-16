@@ -16,13 +16,15 @@ import (
 // fakeHost stands in for a Linux machine: lsblk output, mounts, fstab and the
 // commands that change them.
 type fakeHost struct {
-	t        *testing.T
-	tool     *diskTool
-	lsblk    string
-	signed   map[string]string // device -> wipefs output
-	busy     map[string]bool
-	failing  map[string]error
-	commands []string
+	t         *testing.T
+	tool      *diskTool
+	lsblk     string
+	blkidUUID string
+	signed    map[string]string // device -> wipefs output
+	busy      map[string]bool
+	failing   map[string]error
+	onUmount  func(point string)
+	commands  []string
 }
 
 const lsblkRows = `KNAME="sr0" PKNAME="" TYPE="rom" MAJ:MIN="11:0" SIZE="1073741312" RO="0" FSTYPE="" LABEL="" UUID="" MOUNTPOINT="" MODEL="QEMU DVD-ROM"
@@ -44,7 +46,7 @@ KNAME="vdj" PKNAME="" TYPE="disk" MAJ:MIN="253:144" SIZE="107374182400" RO="0" F
 func newFakeHost(t *testing.T) *fakeHost {
 	t.Helper()
 	root := t.TempDir()
-	h := &fakeHost{t: t, lsblk: lsblkRows, signed: map[string]string{"/dev/vdf": "DEVICE OFFSET TYPE\nvdf 0x1fe gpt\n"}, busy: map[string]bool{}, failing: map[string]error{}}
+	h := &fakeHost{t: t, lsblk: lsblkRows, blkidUUID: "new-uuid", signed: map[string]string{"/dev/vdf": "DEVICE OFFSET TYPE\nvdf 0x1fe gpt\n"}, busy: map[string]bool{}, failing: map[string]error{}}
 	h.tool = &diskTool{
 		run: h.run, root: root, fstab: filepath.Join(root, "fstab"), mountinfo: filepath.Join(root, "mountinfo"),
 		lookPath: func(name string) (string, error) {
@@ -87,7 +89,11 @@ func (h *fakeHost) read(name string) string {
 
 func (h *fakeHost) run(_ time.Duration, name string, args ...string) (string, error) {
 	line := strings.Join(append([]string{name}, args...), " ")
-	if err := h.failing[name]; err != nil {
+	err := h.failing[line]
+	if err == nil {
+		err = h.failing[name]
+	}
+	if err != nil {
 		h.commands = append(h.commands, line+" !")
 		return "", err
 	}
@@ -98,7 +104,7 @@ func (h *fakeHost) run(_ time.Duration, name string, args ...string) (string, er
 	case "wipefs":
 		return h.signed[device], nil
 	case "blkid":
-		return "new-uuid\n", nil
+		return h.blkidUUID + "\n", nil
 	case "findmnt":
 		for _, entry := range mustEntries(h) {
 			if entry.spec == device {
@@ -106,9 +112,63 @@ func (h *fakeHost) run(_ time.Duration, name string, args ...string) (string, er
 			}
 		}
 		return "", errors.New("not found")
+	case "umount":
+		h.commands = append(h.commands, line)
+		var kept []string
+		for _, ml := range strings.Split(h.read("mountinfo"), "\n") {
+			left, _, ok := strings.Cut(ml, " - ")
+			f := strings.Fields(left)
+			if ok && len(f) >= 5 && unescapeOctal(f[4]) == device {
+				continue
+			}
+			if ml != "" {
+				kept = append(kept, ml)
+			}
+		}
+		content := ""
+		if len(kept) > 0 {
+			content = strings.Join(kept, "\n") + "\n"
+		}
+		if err := os.WriteFile(h.tool.mountinfo, []byte(content), 0o644); err != nil {
+			return "", err
+		}
+		h.lsblk = strings.ReplaceAll(h.lsblk, fmt.Sprintf(`MOUNTPOINT="%s"`, device), `MOUNTPOINT=""`)
+		if h.onUmount != nil {
+			h.onUmount(device)
+		}
+		return "", nil
 	case "mount":
 		h.commands = append(h.commands, line)
-		if err := os.WriteFile(h.tool.mountinfo, []byte(h.read("mountinfo")+fmt.Sprintf("50 21 9:9 / %s rw - %s %s rw\n", device, args[1], args[2])), 0o644); err != nil {
+		if len(args) >= 3 && args[0] == "-o" && strings.HasPrefix(args[1], "remount") {
+			if hasMountOpt(args[1], "rw") {
+				var updated []string
+				for _, ml := range strings.Split(h.read("mountinfo"), "\n") {
+					left, right, ok := strings.Cut(ml, " - ")
+					f, g := strings.Fields(left), strings.Fields(right)
+					if ok && len(f) >= 6 && len(g) >= 3 && unescapeOctal(f[4]) == device {
+						f[5] = strings.ReplaceAll(f[5], "ro", "rw")
+						g[2] = strings.ReplaceAll(g[2], "ro", "rw")
+						ml = strings.Join(f, " ") + " - " + strings.Join(g, " ")
+					}
+					if ml != "" {
+						updated = append(updated, ml)
+					}
+				}
+				if err := os.WriteFile(h.tool.mountinfo, []byte(strings.Join(updated, "\n")+"\n"), 0o644); err != nil {
+					return "", err
+				}
+			}
+			return "", nil
+		}
+		fstype := args[1]
+		source := args[len(args)-2]
+		mode := "rw"
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "-o" && hasMountOpt(args[i+1], "ro") {
+				mode = "ro"
+			}
+		}
+		if err := os.WriteFile(h.tool.mountinfo, []byte(h.read("mountinfo")+fmt.Sprintf("50 21 9:9 / %s %s - %s %s %s\n", device, mode, fstype, source, mode)), 0o644); err != nil {
 			return "", err
 		}
 		return "", nil
@@ -379,5 +439,525 @@ func TestDiskDirsShowsWhereAVolumeCanGo(t *testing.T) {
 	h.write("data/file", "x")
 	if list, _ := h.tool.List(); list.Suggested[0] == "/data" {
 		t.Fatalf("suggested a directory in use: %v", list.Suggested)
+	}
+}
+
+func TestDiskMountedActionsClassification(t *testing.T) {
+	skipOnWindows(t)
+	h := newFakeHost(t)
+	h.lsblk += `KNAME="vdk" PKNAME="" TYPE="disk" MAJ:MIN="253:160" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vdk-uuid" MOUNTPOINT="/data1" MODEL=""
+KNAME="vdl" PKNAME="" TYPE="disk" MAJ:MIN="253:176" SIZE="107374182400" RO="1" FSTYPE="ext4" LABEL="" UUID="vdl-uuid" MOUNTPOINT="/mnt/rodev" MODEL=""
+KNAME="vdm" PKNAME="" TYPE="disk" MAJ:MIN="253:192" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vdm-uuid" MOUNTPOINT="/boot" MODEL=""
+KNAME="vdn" PKNAME="" TYPE="disk" MAJ:MIN="253:208" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vdn-uuid" MOUNTPOINT="/var" MODEL=""
+KNAME="vdo" PKNAME="" TYPE="disk" MAJ:MIN="253:224" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vdo-uuid" MOUNTPOINT="/var/data" MODEL=""
+KNAME="vdp" PKNAME="" TYPE="disk" MAJ:MIN="253:240" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vdp-uuid" MOUNTPOINT="/multi1" MODEL=""
+KNAME="vdq" PKNAME="" TYPE="disk" MAJ:MIN="253:241" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vdq-uuid" MOUNTPOINT="/parent" MODEL=""
+KNAME="vdr" PKNAME="" TYPE="disk" MAJ:MIN="253:242" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vdr-uuid" MOUNTPOINT="/parent/sub" MODEL=""
+KNAME="vds" PKNAME="" TYPE="disk" MAJ:MIN="253:243" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vds-uuid" MOUNTPOINT="/opt/agentdisk" MODEL=""
+`
+	h.write("fstab", h.read("fstab")+"\nUUID=vdk-uuid /data1 xfs defaults,nofail 0 0\n")
+	h.write("mountinfo", h.read("mountinfo")+
+		"60 21 253:160 / /data1 ro,relatime - xfs /dev/vdk rw\n"+
+		"61 21 253:176 / /mnt/rodev ro - ext4 /dev/vdl ro\n"+
+		"62 21 253:192 / /boot rw - xfs /dev/vdm rw\n"+
+		"63 21 253:208 / /var rw - xfs /dev/vdn rw\n"+
+		"64 21 253:224 / /var/data rw - xfs /dev/vdo rw\n"+
+		"65 21 253:240 / /multi1 rw - xfs /dev/vdp rw\n"+
+		"66 21 253:240 / /multi2 rw - xfs /dev/vdp rw\n"+
+		"67 21 253:241 / /parent rw - xfs /dev/vdq rw\n"+
+		"68 67 253:242 / /parent/sub rw - xfs /dev/vdr rw\n"+
+		"69 21 253:243 / /opt/agentdisk rw - xfs /dev/vds rw\n")
+	h.tool.addProtected(filepath.Join(h.tool.root, "opt/agentdisk/jarpilot-agent"))
+
+	vols := h.volumes()
+	// Unpersisted normal data disk: offers legacy "persist" plus full Actions.
+	if v := vols["vdi"]; v.Action != "persist" || strings.Join(v.Actions, ",") != "remount,unmount,reformat,persist" || v.MountReadOnly {
+		t.Fatalf("vdi = %+v", v)
+	}
+	// Persisted read-only mounted data disk: Action is empty (legacy safe), MountReadOnly=true, full Actions.
+	if v := vols["vdk"]; v.Action != "" || strings.Join(v.Actions, ",") != "remount,unmount,reformat" || !v.MountReadOnly {
+		t.Fatalf("vdk = %+v", v)
+	}
+	// Read-only block device: offers remount & unmount, never reformat.
+	if v := vols["vdl"]; !v.MountReadOnly || strings.Join(v.Actions, ",") != "remount,unmount,persist" {
+		t.Fatalf("vdl = %+v", v)
+	}
+	// Root and system directories (/boot, /var) have no actions; /var/data is allowed.
+	for _, sysName := range []string{"vda2", "vdm", "vdn"} {
+		if v := vols[sysName]; v.Action != "" || len(v.Actions) != 0 {
+			t.Fatalf("system volume %s offered actions: %+v", sysName, v)
+		}
+	}
+	if v := vols["vdo"]; strings.Join(v.Actions, ",") != "remount,unmount,reformat,persist" {
+		t.Fatalf("vdo (/var/data) = %+v", v)
+	}
+	// Multi-mounted device is blocked, as are bind-subroot mounts (f[3] != "/") and same-directory over-mounts.
+	if v := vols["vdp"]; v.Action != "" || len(v.Actions) != 0 || !strings.Contains(v.Blocked, "多层挂载") {
+		t.Fatalf("vdp (multi-mount) = %+v", v)
+	}
+	hBind := newFakeHost(t)
+	hBind.write("mountinfo", "21 1 253:2 / / rw - xfs /dev/vda2 rw\n40 21 253:128 /sub /srv/pics rw - xfs /dev/vdi rw\n")
+	if v := hBind.volumes()["vdi"]; v.Action != "" || len(v.Actions) != 0 || !strings.Contains(v.Blocked, "多层挂载") {
+		t.Fatalf("bind subroot = %+v", v)
+	}
+	hOver := newFakeHost(t)
+	hOver.lsblk += `KNAME="vdk" PKNAME="" TYPE="disk" MAJ:MIN="253:160" SIZE="107374182400" RO="0" FSTYPE="xfs" LABEL="" UUID="vdk-uuid" MOUNTPOINT="/srv/pics" MODEL=""` + "\n"
+	hOver.write("mountinfo", "21 1 253:2 / / rw - xfs /dev/vda2 rw\n40 21 253:128 / /srv/pics rw - xfs /dev/vdi rw\n41 40 253:160 / /srv/pics rw - xfs /dev/vdk rw\n")
+	overVols := hOver.volumes()
+	for _, name := range []string{"vdi", "vdk"} {
+		v := overVols[name]
+		if v.Action != "" || len(v.Actions) != 0 || !strings.Contains(v.Blocked, "多层挂载") {
+			t.Fatalf("over-mounted %s = %+v", name, v)
+		}
+		if _, err := hOver.tool.Mount(proto.DiskMountPayload{
+			Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "unmount",
+		}); err == nil || !strings.Contains(err.Error(), "多层挂载") {
+			t.Fatalf("over-mounted %s unmount err = %v", name, err)
+		}
+	}
+	// Without mkfs tools on the host, reformat is omitted while remount & unmount remain available.
+	hNoMkfs := newFakeHost(t)
+	hNoMkfs.tool.lookPath = func(string) (string, error) { return "", errors.New("not found") }
+	if v := hNoMkfs.volumes()["vdi"]; strings.Join(v.Actions, ",") != "remount,unmount,persist" {
+		t.Fatalf("no mkfs actions = %+v", v)
+	}
+	// Mount point with a child submount only offers in-place remount (+persist), while the child itself has full actions.
+	if v := vols["vdq"]; strings.Join(v.Actions, ",") != "remount,persist" {
+		t.Fatalf("vdq (has submount) = %+v", v)
+	}
+	if v := vols["vdr"]; strings.Join(v.Actions, ",") != "remount,unmount,reformat,persist" {
+		t.Fatalf("vdr (child mount) = %+v", v)
+	}
+	// Mount point hosting JarPilot Agent itself only offers in-place remount (+persist), rejecting unmount/move/reformat.
+	if v := vols["vds"]; strings.Join(v.Actions, ",") != "remount,persist" {
+		t.Fatalf("vds (hosts agent) = %+v", v)
+	}
+	for _, action := range []string{"unmount", "reformat", "remount"} {
+		v := vols["vds"]
+		p := proto.DiskMountPayload{Device: v.Device, Size: v.Size, UUID: v.UUID, Action: action, MountPoint: "/data/moved", FSType: "xfs", Confirm: v.Name}
+		if _, err := h.tool.Mount(p); err == nil || !strings.Contains(err.Error(), "JarPilot Agent 运行在 /opt/agentdisk 下") {
+			t.Fatalf("agent disk %s err = %v", action, err)
+		}
+		vq := vols["vdq"]
+		pq := proto.DiskMountPayload{Device: vq.Device, Size: vq.Size, UUID: vq.UUID, Action: action, MountPoint: "/data/moved", FSType: "xfs", Confirm: vq.Name}
+		if _, err := h.tool.Mount(pq); err == nil || !strings.Contains(err.Error(), "包含子挂载点 /parent/sub") {
+			t.Fatalf("submount disk %s err = %v", action, err)
+		}
+	}
+}
+
+func TestDiskRemountInPlaceRestoresRWAndSyncsFstab(t *testing.T) {
+	skipOnWindows(t)
+	h := newFakeHost(t)
+	// Make /srv/pics read-only in superblock options.
+	h.write("mountinfo", "21 1 253:2 / / rw,relatime - xfs /dev/vda2 rw\n40 21 253:128 / /srv/pics ro - xfs /dev/vdi ro\n")
+	v := h.volumes()["vdi"]
+	if !v.MountReadOnly {
+		t.Fatalf("expected MountReadOnly on vdi: %+v", v)
+	}
+	res, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/srv/pics", Persistent: true,
+	})
+	if err != nil || !res.Persistent || res.MountPoint != "/srv/pics" || res.PreviousPoint != "/srv/pics" {
+		t.Fatalf("remount in-place: %+v %v", res, err)
+	}
+	if got := strings.Join(h.commands, "\n"); got != "mount -o remount,rw /srv/pics\nsystemctl daemon-reload" {
+		t.Fatalf("commands:\n%s", got)
+	}
+	if v2 := h.volumes()["vdi"]; v2.MountReadOnly || !v2.Persistent || v2.Action != "" {
+		t.Fatalf("after remount rw: %+v", v2)
+	}
+	if !strings.Contains(h.read("fstab"), "UUID=vdi-uuid /srv/pics xfs defaults,nofail 0 0\n") {
+		t.Fatalf("fstab missing vdi:\n%s", h.read("fstab"))
+	}
+
+	// Remounting in-place with Persistent=false removes the fstab line while preserving comments and other entries.
+	h.commands = nil
+	v = h.volumes()["vdi"]
+	res, err = h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/srv/pics", Persistent: false,
+	})
+	if err != nil || res.Persistent {
+		t.Fatalf("remount drop fstab: %+v %v", res, err)
+	}
+	if strings.Contains(h.read("fstab"), "vdi-uuid") || !strings.Contains(h.read("fstab"), "# comment") || !strings.Contains(h.read("fstab"), "UUID=root-uuid") {
+		t.Fatalf("fstab corrupted:\n%s", h.read("fstab"))
+	}
+
+	// If findmnt fails when syncing fstab, original fstab bytes are restored in full.
+	before := h.read("fstab")
+	h.failing["findmnt"] = errors.New("parse error")
+	res, err = h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/srv/pics", Persistent: true,
+	})
+	if err != nil || res.Persistent || !strings.Contains(res.Warning, "没有写入开机自动挂载") || h.read("fstab") != before {
+		t.Fatalf("findmnt rollback: %+v %v\n%s", res, err, h.read("fstab"))
+	}
+	delete(h.failing, "findmnt")
+
+	// Read-only block device uses "mount -o remount" without forcing ",rw".
+	hRO := newFakeHost(t)
+	hRO.lsblk = strings.ReplaceAll(lsblkRows, `KNAME="vdi" PKNAME="" TYPE="disk" MAJ:MIN="253:128" SIZE="107374182400" RO="0"`, `KNAME="vdi" PKNAME="" TYPE="disk" MAJ:MIN="253:128" SIZE="107374182400" RO="1"`)
+	vro := hRO.volumes()["vdi"]
+	if _, err := hRO.tool.Mount(proto.DiskMountPayload{
+		Device: vro.Device, Size: vro.Size, UUID: vro.UUID, Action: "remount", MountPoint: "/srv/pics", Persistent: false,
+	}); err != nil || strings.Join(hRO.commands, "\n") != "mount -o remount /srv/pics" {
+		t.Fatalf("ro block remount: %v %v", err, hRO.commands)
+	}
+}
+
+func TestDiskRemountChangesMountDirectoryAndRollsBackOnFailure(t *testing.T) {
+	skipOnWindows(t)
+	h := newFakeHost(t)
+	h.write("fstab", "# comment\nUUID=root-uuid / xfs defaults 0 0\nUUID=vdi-uuid /srv/pics xfs defaults,nofail 0 0\nUUID=vdj-uuid /archive ext4 defaults,noauto 0 2\n")
+	v := h.volumes()["vdi"]
+
+	// Cannot move inside current mount point.
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/srv/pics/sub", Persistent: true,
+	}); err == nil || !strings.Contains(err.Error(), "不能位于当前挂载目录 /srv/pics 内部") {
+		t.Fatalf("nested point err = %v", err)
+	}
+	// Cannot move onto another device's fstab directory.
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/archive", Persistent: true,
+	}); err == nil || !strings.Contains(err.Error(), "配置了其它设备") {
+		t.Fatalf("conflicting fstab err = %v", err)
+	}
+	if len(h.commands) != 0 {
+		t.Fatalf("rejected move ran commands: %v", h.commands)
+	}
+
+	// umount failure leaves mount and fstab untouched.
+	beforeFstab := h.read("fstab")
+	h.failing["umount"] = errors.New("target is busy")
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/data/pics", Persistent: true,
+	}); err == nil || !strings.Contains(err.Error(), "target is busy") {
+		t.Fatalf("busy umount err = %v", err)
+	}
+	delete(h.failing, "umount")
+	if h.read("fstab") != beforeFstab || h.volumes()["vdi"].MountPoint != "/srv/pics" {
+		t.Fatal("failed umount altered state")
+	}
+
+	// New mount failure automatically rolls back to /srv/pics and cleans up created directory.
+	h.commands = nil
+	h.failing["mount -t xfs /dev/vdi /data/pics"] = errors.New("mount point permission denied")
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/data/pics", Persistent: true,
+	}); err == nil || !strings.Contains(err.Error(), "已自动挂回原目录 /srv/pics") {
+		t.Fatalf("rollback mount err = %v", err)
+	}
+	delete(h.failing, "mount -t xfs /dev/vdi /data/pics")
+	if exists(filepath.Join(h.tool.root, "data", "pics")) || h.read("fstab") != beforeFstab || h.volumes()["vdi"].MountPoint != "/srv/pics" {
+		t.Fatalf("rollback did not restore original state: mount=%s fstab=\n%s", h.volumes()["vdi"].MountPoint, h.read("fstab"))
+	}
+
+	// Successful move migrates mount point and updates /etc/fstab in-place.
+	h.commands = nil
+	res, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/data/pics", Persistent: true,
+	})
+	if err != nil || res.MountPoint != "/data/pics" || res.PreviousPoint != "/srv/pics" || !res.Persistent {
+		t.Fatalf("move directory: %+v %v", res, err)
+	}
+	if got := strings.Join(h.commands, "\n"); got != "umount /srv/pics\nmount -t xfs /dev/vdi /data/pics\nsystemctl daemon-reload" {
+		t.Fatalf("commands:\n%s", got)
+	}
+	wantFstab := "# comment\nUUID=root-uuid / xfs defaults 0 0\nUUID=vdi-uuid /data/pics xfs defaults,nofail 0 0\nUUID=vdj-uuid /archive ext4 defaults,noauto 0 2\n"
+	if got := h.read("fstab"); got != wantFstab {
+		t.Fatalf("fstab:\n%s\nwant:\n%s", got, wantFstab)
+	}
+}
+
+func TestDiskUnmountVolume(t *testing.T) {
+	skipOnWindows(t)
+	// Case 1: unmount and keep fstab entry (Persistent: true).
+	h := newFakeHost(t)
+	fstabWithVdi := "# comment\nUUID=root-uuid / xfs defaults 0 0\nUUID=vdi-uuid /srv/pics xfs defaults,nofail 0 0\n"
+	h.write("fstab", fstabWithVdi)
+	v := h.volumes()["vdi"]
+
+	// Busy umount refuses and keeps fstab untouched.
+	h.failing["umount"] = errors.New("target is busy")
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "unmount", Persistent: false,
+	}); err == nil || !strings.Contains(err.Error(), "target is busy") {
+		t.Fatalf("busy umount err = %v", err)
+	}
+	delete(h.failing, "umount")
+	if h.read("fstab") != fstabWithVdi {
+		t.Fatal("failed umount deleted fstab entry")
+	}
+
+	res, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "unmount", Persistent: true,
+	})
+	if err != nil || !res.Unmounted || res.PreviousPoint != "/srv/pics" || res.MountPoint != "" || !res.Persistent {
+		t.Fatalf("unmount keep fstab: %+v %v", res, err)
+	}
+	if h.read("fstab") != fstabWithVdi || h.volumes()["vdi"].MountPoint != "" {
+		t.Fatalf("fstab changed or still mounted: %+v", h.volumes()["vdi"])
+	}
+
+	// Case 2: unmount and remove fstab entry (Persistent: false).
+	h = newFakeHost(t)
+	h.write("fstab", fstabWithVdi)
+	v = h.volumes()["vdi"]
+	res, err = h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "unmount", Persistent: false,
+	})
+	if err != nil || !res.Unmounted || res.Persistent {
+		t.Fatalf("unmount remove fstab: %+v %v", res, err)
+	}
+	if strings.Contains(h.read("fstab"), "vdi-uuid") || h.volumes()["vdi"].MountPoint != "" {
+		t.Fatalf("vdi still in fstab or mounted:\n%s", h.read("fstab"))
+	}
+}
+
+func TestDiskReformatMountedVolumeSafetyAndUUIDSync(t *testing.T) {
+	skipOnWindows(t)
+	h := newFakeHost(t)
+	h.blkidUUID = "reformatted-uuid"
+	h.write("fstab", "# comment\nUUID=root-uuid / xfs defaults 0 0\nUUID=vdi-uuid /srv/pics xfs defaults,nofail 0 0\n")
+	v := h.volumes()["vdi"]
+
+	// Missing or wrong confirmation is refused before umount.
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "reformat", MountPoint: "/srv/pics", FSType: "xfs", Confirm: "", Persistent: true,
+	}); err == nil || !strings.Contains(err.Error(), "确认格式化") || len(h.commands) != 0 {
+		t.Fatalf("unconfirmed reformat: %v %v", err, h.commands)
+	}
+
+	// umount failure aborts immediately and NEVER runs mkfs.
+	h.failing["umount"] = errors.New("target is busy")
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "reformat", MountPoint: "/srv/pics", FSType: "xfs", Confirm: "vdi", Persistent: true,
+	}); err == nil || !strings.Contains(err.Error(), "未执行格式化") {
+		t.Fatalf("busy umount reformat: %v", err)
+	}
+	delete(h.failing, "umount")
+	for _, cmd := range h.commands {
+		if strings.HasPrefix(cmd, "mkfs.") {
+			t.Fatalf("mkfs ran after failed umount: %v", h.commands)
+		}
+	}
+
+	// Exclusive lock failure after umount rolls back original mount without running mkfs.
+	h.commands = nil
+	h.busy["/dev/vdi"] = true
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "reformat", MountPoint: "/srv/pics", FSType: "xfs", Confirm: "vdi", Persistent: true,
+	}); err == nil || !strings.Contains(err.Error(), "已自动挂回原目录 /srv/pics，未执行格式化") {
+		t.Fatalf("exclusive busy reformat: %v", err)
+	}
+	delete(h.busy, "/dev/vdi")
+	if got := strings.Join(h.commands, "\n"); got != "umount /srv/pics\nmount -t xfs /dev/vdi /srv/pics" {
+		t.Fatalf("rollback commands:\n%s", got)
+	}
+	if h.volumes()["vdi"].MountPoint != "/srv/pics" {
+		t.Fatal("vdi was not remounted after exclusive check failed")
+	}
+
+	// Shadowed file underneath the original mount point discovered after umount rolls back without running mkfs.
+	h.commands = nil
+	h.onUmount = func(point string) {
+		if point == "/srv/pics" {
+			h.write("srv/pics/shadowed.txt", "keep")
+		}
+	}
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "reformat", MountPoint: "/srv/pics", FSType: "xfs", Confirm: "vdi", Persistent: true,
+	}); err == nil || !strings.Contains(err.Error(), "已自动挂回原目录 /srv/pics，未执行格式化") {
+		t.Fatalf("shadowed dir reformat: %v", err)
+	}
+	h.onUmount = nil
+	_ = os.Remove(filepath.Join(h.tool.root, "srv/pics/shadowed.txt"))
+
+	// Successful XFS reformat uses -f -q, mounts to new directory, and replaces old UUID in fstab with new UUID.
+	h.commands = nil
+	res, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "reformat", MountPoint: "/data/fresh", FSType: "xfs", Confirm: "vdi", Persistent: true,
+	})
+	if err != nil || !res.Formatted || !res.Persistent || res.UUID != "reformatted-uuid" || res.MountPoint != "/data/fresh" || res.PreviousPoint != "/srv/pics" {
+		t.Fatalf("reformat result: %+v %v", res, err)
+	}
+	wantCmds := "umount /srv/pics\nmkfs.xfs -f -q /dev/vdi\nudevadm settle --timeout=10\nmount -t xfs /dev/vdi /data/fresh\nsystemctl daemon-reload"
+	if got := strings.Join(h.commands, "\n"); got != wantCmds {
+		t.Fatalf("commands:\n%s\nwant:\n%s", got, wantCmds)
+	}
+	wantFstab := "# comment\nUUID=root-uuid / xfs defaults 0 0\nUUID=reformatted-uuid /data/fresh xfs defaults,nofail 0 0\n"
+	if got := h.read("fstab"); got != wantFstab {
+		t.Fatalf("fstab:\n%s\nwant:\n%s", got, wantFstab)
+	}
+
+	// Reformatting with Persistent=false removes the old UUID entry from fstab so no stale UUID remains.
+	h = newFakeHost(t)
+	h.blkidUUID = "ext4-new-uuid"
+	h.write("fstab", "# comment\nUUID=root-uuid / xfs defaults 0 0\nUUID=vdi-uuid /srv/pics xfs defaults,nofail 0 0\n")
+	v = h.volumes()["vdi"]
+	res, err = h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "reformat", MountPoint: "/srv/pics", FSType: "ext4", Confirm: "vdi", Persistent: false,
+	})
+	if err != nil || !res.Formatted || res.Persistent || res.FSType != "ext4" || res.UUID != "ext4-new-uuid" {
+		t.Fatalf("reformat drop fstab: %+v %v", res, err)
+	}
+	if strings.Contains(h.read("fstab"), "vdi-uuid") || strings.Contains(h.read("fstab"), "ext4-new-uuid") {
+		t.Fatalf("stale or unwanted UUID left in fstab:\n%s", h.read("fstab"))
+	}
+}
+
+func TestDiskFstabDeviceIdentityQuotesTrailingSlashAndUnrelatedEntries(t *testing.T) {
+	skipOnWindows(t)
+	h := newFakeHost(t)
+	// Create /dev/mapper/vg-data -> ../dm-0 and /dev/disk/by-partuuid/part-vdc -> ../../vdc symlinks.
+	for _, dir := range []string{"dev/mapper", "dev/disk/by-partuuid", "srv/lv"} {
+		if err := os.MkdirAll(filepath.Join(h.tool.root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../dm-0", filepath.Join(h.tool.root, "dev/mapper/vg-data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../vdc", filepath.Join(h.tool.root, "dev/disk/by-partuuid/part-vdc")); err != nil {
+		t.Fatal(err)
+	}
+	h.write("mountinfo", h.read("mountinfo")+"70 21 252:0 / /srv/lv rw - xfs /dev/mapper/vg-data rw\n")
+	h.write("fstab", strings.Join([]string{
+		"# comment",
+		"UUID=root-uuid / xfs defaults 0 0",
+		"UUID='vdj-uuid' /archive/ ext4 defaults,noauto 0 2",
+		"/dev/mapper/vg-data /srv/lv/ xfs defaults 0 0",
+		"/dev/disk/by-uuid/vdi-uuid /srv/pics/ xfs defaults 0 0",
+		"PARTUUID='part-vdc' /var/empty/ ext4 defaults,noauto 0 2",
+	}, "\n")+"\n")
+
+	vols := h.volumes()
+	if v := vols["vdj"]; !v.Persistent || v.ConfiguredPoint != "/archive" {
+		t.Fatalf("single-quoted & trailing-slash vdj = %+v", v)
+	}
+	if v := vols["dm-0"]; !v.Persistent || v.ConfiguredPoint != "/srv/lv" || v.MountPoint != "/srv/lv" || strings.Join(v.Actions, ",") != "remount,unmount,reformat" {
+		t.Fatalf("mapper symlink dm-0 = %+v", v)
+	}
+	if v := vols["vdi"]; !v.Persistent || v.ConfiguredPoint != "/srv/pics" {
+		t.Fatalf("by-uuid vdi = %+v", v)
+	}
+	if v := vols["vdc"]; !v.Persistent || v.ConfiguredPoint != "/var/empty" {
+		t.Fatalf("partuuid symlink vdc = %+v", v)
+	}
+	// vdj with trailing slash /archive/ in fstab can still mount cleanly to /archive.
+	if res, err := h.tool.Mount(h.request("vdj", "/archive")); err != nil || !res.Persistent {
+		t.Fatalf("mount vdj to normalized /archive: %+v %v", res, err)
+	}
+	// Moving dm-0 updates /dev/mapper/vg-data line in-place to UUID=lv-uuid /data/lv.
+	vdm := h.volumes()["dm-0"]
+	if res, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: vdm.Device, Size: vdm.Size, UUID: vdm.UUID, Action: "remount", MountPoint: "/data/lv", Persistent: true,
+	}); err != nil || !res.Persistent || res.MountPoint != "/data/lv" {
+		t.Fatalf("move dm-0: %+v %v", res, err)
+	}
+	if strings.Contains(h.read("fstab"), "/dev/mapper/vg-data") || !strings.Contains(h.read("fstab"), "UUID=lv-uuid /data/lv xfs defaults,nofail 0 0\n") {
+		t.Fatalf("dm-0 fstab not migrated:\n%s", h.read("fstab"))
+	}
+
+	// Unrelated fstab entries (PARTUUID of another disk or NFS share) at the current mount point
+	// must NEVER be claimed, overwritten, or deleted, and must block conflicting persistence/in-place targets.
+	for _, spec := range []string{"PARTUUID=other-part", "10.0.0.5:/export/pics"} {
+		h2 := newFakeHost(t)
+		origFstab := fmt.Sprintf("# comment\nUUID=root-uuid / xfs defaults 0 0\n%s /srv/pics xfs defaults 0 0\n", spec)
+		h2.write("fstab", origFstab)
+		v := h2.volumes()["vdi"]
+		if v.Persistent {
+			t.Fatalf("vdi falsely claimed unrelated fstab entry %s: %+v", spec, v)
+		}
+		// In-place remount and in-place reformat refuse because /srv/pics belongs to another fstab device.
+		if _, err := h2.tool.Mount(proto.DiskMountPayload{
+			Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/srv/pics", Persistent: false,
+		}); err == nil || !strings.Contains(err.Error(), "配置了其它设备") {
+			t.Fatalf("remount conflict on %s: %v", spec, err)
+		}
+		if _, err := h2.tool.Mount(proto.DiskMountPayload{
+			Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "reformat", MountPoint: "/srv/pics", FSType: "xfs", Confirm: "vdi", Persistent: true,
+		}); err == nil || !strings.Contains(err.Error(), "配置了其它设备") {
+			t.Fatalf("reformat conflict on %s: %v", spec, err)
+		}
+		// Unmounting vdi does NOT delete the unrelated fstab entry.
+		if res, err := h2.tool.Mount(proto.DiskMountPayload{
+			Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "unmount", Persistent: false,
+		}); err != nil || !res.Unmounted || h2.read("fstab") != origFstab {
+			t.Fatalf("unmount altered unrelated fstab %s:\n%s", spec, h2.read("fstab"))
+		}
+	}
+}
+
+func TestDiskReadOnlyRollbackMultiLevelCleanupAndPostMkfsStaleFstabRemoval(t *testing.T) {
+	skipOnWindows(t)
+	// 1. Read-only mount rollback preserves "-o ro" and cleans up all newly created ancestor directories.
+	h := newFakeHost(t)
+	h.write("mountinfo", "21 1 253:2 / / rw - xfs /dev/vda2 rw\n40 21 253:128 / /srv/pics ro - xfs /dev/vdi ro\n")
+	v := h.volumes()["vdi"]
+	if !v.MountReadOnly {
+		t.Fatal("expected vdi MountReadOnly")
+	}
+	h.failing["mount -t xfs /dev/vdi /newparent/newchild"] = errors.New("mount denied")
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "remount", MountPoint: "/newparent/newchild", Persistent: false,
+	}); err == nil || !strings.Contains(err.Error(), "已自动挂回原目录 /srv/pics") {
+		t.Fatalf("ro move rollback err = %v", err)
+	}
+	delete(h.failing, "mount -t xfs /dev/vdi /newparent/newchild")
+	if !strings.Contains(strings.Join(h.commands, "\n"), "mount -t xfs -o ro /dev/vdi /srv/pics") || !h.volumes()["vdi"].MountReadOnly {
+		t.Fatalf("rollback did not preserve -o ro: %v", h.commands)
+	}
+	if exists(filepath.Join(h.tool.root, "newparent")) {
+		t.Fatal("orphan parent directory /newparent was not cleaned up")
+	}
+
+	// Reformat pre-mkfs exclusive failure on a read-only mount also rolls back with "-o ro".
+	h.commands = nil
+	h.busy["/dev/vdi"] = true
+	v = h.volumes()["vdi"]
+	if _, err := h.tool.Mount(proto.DiskMountPayload{
+		Device: v.Device, Size: v.Size, UUID: v.UUID, Action: "reformat", MountPoint: "/srv/pics", FSType: "xfs", Confirm: "vdi", Persistent: false,
+	}); err == nil || !strings.Contains(err.Error(), "已自动挂回原目录 /srv/pics") {
+		t.Fatalf("ro reformat exclusive err = %v", err)
+	}
+	delete(h.busy, "/dev/vdi")
+	if !strings.Contains(strings.Join(h.commands, "\n"), "mount -t xfs -o ro /dev/vdi /srv/pics") || !h.volumes()["vdi"].MountReadOnly {
+		t.Fatalf("reformat rollback did not preserve -o ro: %v", h.commands)
+	}
+
+	// 2. Post-mkfs mount failure backs up & removes the now-invalid old fstab entry and cleans up multi-level dirs.
+	h2 := newFakeHost(t)
+	// Make fstab a symlink to real_fstab with 0640 mode to verify atomic symlink-safe replacement as well.
+	realFstab := filepath.Join(h2.tool.root, "etc_fstab_real")
+	initialFstab := "# comment\nUUID=root-uuid / xfs defaults 0 0\nUUID=vdi-uuid /srv/pics xfs defaults 0 0\n"
+	if err := os.WriteFile(realFstab, []byte(initialFstab), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(h2.tool.fstab)
+	if err := os.Symlink(realFstab, h2.tool.fstab); err != nil {
+		t.Fatal(err)
+	}
+	v2 := h2.volumes()["vdi"]
+	h2.failing["mount -t xfs /dev/vdi /freshparent/freshchild"] = errors.New("corrupt superblock")
+	_, err := h2.tool.Mount(proto.DiskMountPayload{
+		Device: v2.Device, Size: v2.Size, UUID: v2.UUID, Action: "reformat", MountPoint: "/freshparent/freshchild", FSType: "xfs", Confirm: "vdi", Persistent: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "原 /etc/fstab 中的开机挂载配置已备份并移除") {
+		t.Fatalf("post-mkfs mount failure err = %v", err)
+	}
+	if exists(filepath.Join(h2.tool.root, "freshparent")) {
+		t.Fatal("multi-level target directory /freshparent was not cleaned up after post-mkfs failure")
+	}
+	if got := h2.read("etc_fstab_real"); strings.Contains(got, "vdi-uuid") || !strings.Contains(got, "UUID=root-uuid") {
+		t.Fatalf("stale UUID was not removed from real fstab:\n%s", got)
+	}
+	if info, err := os.Lstat(h2.tool.fstab); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("fstab symlink was broken: %v %v", info, err)
+	}
+	if info, err := os.Stat(realFstab); err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("real fstab permissions changed: %v %v", info, err)
 	}
 }

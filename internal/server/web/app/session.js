@@ -44,6 +44,11 @@ document.addEventListener('keydown', e => {
     ngRender();
     return;
   }
+  if (typeof mcpRename !== 'undefined' && mcpRename && document.getElementById('mcpDrawer').classList.contains('open')) {
+    e.preventDefault();
+    cancelMCPRename();
+    return;
+  }
   closeDrawers();
 });
 
@@ -60,7 +65,7 @@ function roleControlAction(button) {
   const action = button.getAttribute('onclick') || '';
   for (const [pattern, permission] of [
     [/openAddNode|addDial|reconnectDial|setDialCertificate/, 'machine.add'],
-    [/removeDial|removeNode/, 'machine.remove'],
+    [/removeDial|saveDialEdit|removeNode/, 'machine.remove'],
     [/NodeGroup|NodeOrder|nodeOrder|moveNodeToGroup|submitNodeGroupOrder/, 'machine.group'],
     [/rebootMachine|cancelMachineReboot/, 'machine.reboot'],
     [/openMachineEnv|saveMachineEnv/, 'machine.env'],
@@ -94,7 +99,7 @@ function roleControlAction(button) {
     [/ngUpload|ngSave|ngDelete|ngReload|ngQuick|ngExec|ngTreeAction|ngEditExec|ngUseDiscovered|ngDeployPackage|editProxyCfg|saveProxyCfg|openCrestConsole/, 'proxy.manage'],
     [/pickJdk|delJdk|registerExistingJdk|unregisterJdk|uploadJdkCert|chooseJdkCert/, 'jdk.manage'],
     [/createAccount|saveAccountRole|resetAccountPassword|deleteAccount|saveAccountNodeAccess/, 'accounts.manage'],
-    [/cancelOperation/, 'operations.cancel']
+    [/cancelOperation|pauseOperation/, 'operations.cancel']
   ]) if (pattern.test(action)) return permission;
   return '';
 }
@@ -161,6 +166,8 @@ api('GET', '/api/me').then(d => {
   updateServiceSelectionUI();
   renderNodes();
   applyRoleControlVisibility();
+  // Hiding the sidebar for this role widens the main area.
+  if (selId) applyServiceColumnWidths();
 }).catch(() => {});
 
 function openAccountDrawer() {
@@ -224,7 +231,7 @@ function updateAccountRoleHint() {
     admin: '超级管理员：管理所有账号与控制端升级，并可操作所有机器、服务和数据库。',
     manager: '管理员：管理非超级管理员账号、机器、服务、数据库、反向代理和 Agent 升级；不能升级控制端。',
     operator: '运维：添加机器、添加与部署服务、管理文件和备份；不能重启机器或管理数据库、反向代理、账号。',
-    developer: '开发：新增机器和服务、新增及编辑数据库连接，管理文件与备份、清空服务日志、操作反向代理，并可修改数据库数据及执行 MySQL/Oracle SQL。',
+    developer: '开发：新增机器和服务、新增及编辑网络数据库连接（SQLite 本地文件连接仅限管理账号配置），管理文件与备份、清空服务日志、操作反向代理，并可修改数据库数据及执行已配置 SQL 数据库（含 SQLite）查询与写入。',
   };
   const custom = accountRoles.find(item => item.id === select.value);
   hint.textContent = descriptions[select.value] || (custom ? `自定义角色：${custom.name}；菜单和操作权限由超级管理员配置。` : '');

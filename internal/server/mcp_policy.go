@@ -37,6 +37,9 @@ func mcpForbidden(method, p string, readOnly bool) string {
 		return ""
 	}
 	rest := parts[1:]
+	if matchSegments([]string{"resource-tune", "**"}, rest) {
+		return "资源占用调整仅限超级管理员在网页上操作，不能用 MCP 令牌调用"
+	}
 	for _, pattern := range []string{"web-proxy/**", "services/*/console/**", "nginx/console/**"} {
 		if matchSegments(strings.Split(pattern, "/"), rest) {
 			return "网页代理和中间件控制台只能在浏览器里打开"

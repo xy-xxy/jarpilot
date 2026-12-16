@@ -268,8 +268,8 @@ function uploadNacosJars() {
   if (!files) return;
   if (!files.length) { toast('请先选择 JAR 文件。', true); return; }
   return nacosDbRun(async state => {
-    for (const file of files) await pushFile(state.base, file, 'plugins/' + file.name);
-    progHide();
+    try { for (const file of files) await pushFile(state.base, file, 'plugins/' + file.name); }
+    finally { progHide(); }
     document.getElementById('nsvc_db_jars').value = ''; fileChanged('nsvc_db_jars', '可多选，放入 plugins 目录');
     document.getElementById('nsvc_db_result').innerHTML = `<div>已上传 ${files.map(file => esc(file.name)).join('、')}，重启后生效。</div>`;
   });

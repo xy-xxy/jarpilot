@@ -302,10 +302,11 @@ async function restoreServerBackup(file) {
   if (!confirm(`用 ${file.name} 恢复控制端数据？\n\n备份会先被校验并暂存，重启控制端后才生效；生效前当前数据会自动另存到数据目录的 backups/ 下。`)) return;
   const form = new FormData(); form.append('file', file);
   try {
-    const data = await api('POST', '/api/server/restore', form);
+    const data = await uploadWithProgress('/api/server/restore', form, '上传备份 ' + file.name);
     toast(`备份已校验并暂存（${(data?.staged || []).join('、')}），重启控制端后生效`);
     loadServerRestoreState();
   } catch (e) { toast('恢复失败：' + e.message, true); }
+  finally { progHide(); }
 }
 
 async function cancelServerRestore() {

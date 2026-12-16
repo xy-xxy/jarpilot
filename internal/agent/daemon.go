@@ -125,6 +125,9 @@ func (p *Program) setup() (err error) {
 				return fmt.Errorf("tls_ca_file 无效: %w", err)
 			}
 		}
+	} else {
+		// No Connector to clean up after the last run.
+		newResourceTuner(p.paths).recoverBallast()
 	}
 	p.apiListener, err = net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
@@ -194,6 +197,8 @@ func (p *Program) Stop(s service.Service) error {
 	if p.connector != nil {
 		p.connector.pauseMachineReboot()
 		p.connector.terminals.stopAll()
+		// Connector.Stop only runs for Agents that dial the controller.
+		p.connector.stopResourceTune(resourceTuneStopTimeout)
 	}
 	if p.connector != nil && p.loadedCfg != nil && p.loadedCfg.ServerURL != "" {
 		p.connector.Stop()

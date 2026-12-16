@@ -25,10 +25,11 @@ type principal struct {
 	CSRF     string
 	Session  bool
 	Hash     string
-	// MCPToken and MCPName identify the MCP token a request came with;
+	// MCPToken, MCPName and MCPHash identify the MCP token a request came with;
 	// ReadOnly limits such a token to reading.
 	MCPToken string
 	MCPName  string
+	MCPHash  string
 	ReadOnly bool
 }
 

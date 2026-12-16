@@ -1,5 +1,5 @@
 // ---- MCP 接入：局域网里的 AI 助手用令牌连接本控制端，以令牌绑定的账号身份操作 ----
-let mcpState = null, mcpError = '', mcpLoadedAt = 0, mcpRequest = 0, mcpBusy = false, mcpIssued = null;
+let mcpState = null, mcpError = '', mcpLoadedAt = 0, mcpRequest = 0, mcpBusy = false, mcpIssued = null, mcpRename = null;
 
 function mcpEndpoint() {
   return location.origin + ((mcpState && mcpState.path) || '/mcp');
@@ -68,19 +68,174 @@ function drawMCP(w) {
     endpoint.innerHTML = `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><span class="lbl">MCP 地址</span><code id="mcpURL" style="overflow-wrap:anywhere">${esc(mcpEndpoint())}</code><button type="button" data-icon="⧉" onclick="copyMCPText(document.getElementById('mcpURL').textContent)">复制</button><span class="d-note">传输方式：Streamable HTTP；认证：请求头 Authorization: Bearer 令牌</span></div>${warnings.map(text => `<div class="d-note" style="color:var(--warn)">${esc(text)}</div>`).join('')}`;
   }
   drawMCPIssued(w.querySelector('#mcpIssued'));
-  const rows = w.querySelector('#mcpRows');
-  const signature = JSON.stringify(mcpState.tokens);
-  if (rows.dataset.renderSignature === signature) return;
+  drawMCPRows(w.querySelector('#mcpRows'));
+}
+
+const mcpTokensTableHtml = rows => `<div class="table-scroll"><table style="margin-top:8px"><thead><tr><th>令牌</th><th>绑定账号</th><th>权限</th><th>创建</th><th>最近使用</th><th>有效期</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+
+function mcpTokenMetaCellsHtml(t) {
+  return `<td>${esc(t.username)}</td>
+    <td>${t.read_only ? '<span class="tag">只读</span>' : '<span class="tag running">可操作</span>'}</td>
+    <td>${esc(fmtDateTime(t.created_at))}<div class="d-note">${esc(t.created_by)}</div></td>
+    <td>${t.last_used_at ? `${esc(fmtDateTime(t.last_used_at))}<div class="d-note">${esc(t.last_ip || '')}</div>` : '<span class="d-note">未使用</span>'}</td>
+    <td>${t.expires_at ? (t.expired ? '<span class="tag failed">已过期</span>' : esc(fmtDateTime(t.expires_at))) : '不过期'}</td>`;
+}
+
+function mcpTokenRowHtml(t) {
+  const resetAttr = t.expired ? ' disabled title="令牌已过期，请撤销后重新生成"' : '';
+  return `<tr data-id="${esc(t.id)}">
+    <td>${esc(t.name)}<div class="d-note">…${esc(t.hint)}</div></td>
+    ${mcpTokenMetaCellsHtml(t)}
+    <td><div class="mcp-row-actions"><button type="button" data-id="${esc(t.id)}" onclick="startMCPRename(this.dataset.id)">改名</button><button type="button" data-id="${esc(t.id)}"${resetAttr} onclick="resetMCPToken(this.dataset.id)">重置密钥</button><button type="button" class="danger" data-id="${esc(t.id)}" onclick="revokeMCPToken(this.dataset.id)">撤销</button></div></td></tr>`;
+}
+
+// 没有行在改名时整表重画；有行在改名时保留那一行的 <tr> 原样不动，避免定时刷新打断输入草稿与焦点。
+function drawMCPRows(rows) {
+  const editRow = mcpRename ? mcpRename.row : null;
+  const signature = JSON.stringify([mcpState.tokens, mcpRename ? mcpRename.id : null]);
+  if (rows.dataset.renderSignature === signature && (!editRow || rows.contains(editRow))) {
+    syncMCPRename();
+    return;
+  }
+  if (!mcpState.tokens.length && !editRow) {
+    rows.innerHTML = '<div class="d-note" style="margin-top:8px">还没有令牌。生成后把令牌填进 AI 助手的 MCP 配置。</div>';
+  } else if (!editRow) {
+    rows.innerHTML = mcpTokensTableHtml(mcpState.tokens.map(mcpTokenRowHtml).join(''));
+  } else {
+    let body = rows.querySelector('tbody');
+    const top = rows.scrollTop, anchor = body && body.contains(editRow) ? editRow.offsetTop : null;
+    if (!body) { rows.innerHTML = mcpTokensTableHtml(''); body = rows.querySelector('tbody'); }
+    if (!body.contains(editRow)) body.appendChild(editRow);
+    for (const r of [...body.children]) if (r !== editRow) r.remove();
+    const at = mcpState.tokens.findIndex(t => t.id === mcpRename.id);
+    if (at >= 0) {
+      editRow.insertAdjacentHTML('beforebegin', mcpState.tokens.slice(0, at).map(mcpTokenRowHtml).join(''));
+      editRow.insertAdjacentHTML('afterend', mcpState.tokens.slice(at + 1).map(mcpTokenRowHtml).join(''));
+      const t = mcpState.tokens[at], temp = document.createElement('tr');
+      temp.innerHTML = mcpTokenMetaCellsHtml(t);
+      const cells = [...editRow.children], nextCells = [...temp.children];
+      for (let i = 0; i < nextCells.length && i + 1 < cells.length - 1; i++) {
+        if (cells[i + 1].innerHTML !== nextCells[i].innerHTML) cells[i + 1].innerHTML = nextCells[i].innerHTML;
+      }
+      const hintEl = editRow.querySelector('.mcp-rename-hint');
+      if (hintEl) hintEl.textContent = '…' + t.hint;
+    } else {
+      editRow.insertAdjacentHTML('afterend', mcpState.tokens.map(mcpTokenRowHtml).join(''));
+    }
+    rows.scrollTop = top + (anchor === null ? 0 : editRow.offsetTop - anchor);
+  }
   rows.dataset.renderSignature = signature;
-  rows.innerHTML = mcpState.tokens.length ? `<div class="table-scroll"><table style="margin-top:8px"><thead><tr><th>令牌</th><th>绑定账号</th><th>权限</th><th>创建</th><th>最近使用</th><th>有效期</th><th>操作</th></tr></thead><tbody>${mcpState.tokens.map(t => `<tr>
-      <td>${esc(t.name)}<div class="d-note">…${esc(t.hint)}</div></td>
-      <td>${esc(t.username)}</td>
-      <td>${t.read_only ? '<span class="tag">只读</span>' : '<span class="tag running">可操作</span>'}</td>
-      <td>${esc(fmtDateTime(t.created_at))}<div class="d-note">${esc(t.created_by)}</div></td>
-      <td>${t.last_used_at ? `${esc(fmtDateTime(t.last_used_at))}<div class="d-note">${esc(t.last_ip || '')}</div>` : '<span class="d-note">未使用</span>'}</td>
-      <td>${t.expires_at ? (t.expired ? '<span class="tag failed">已过期</span>' : esc(fmtDateTime(t.expires_at))) : '不过期'}</td>
-      <td><button type="button" class="danger" data-id="${esc(t.id)}" onclick="revokeMCPToken(this.dataset.id)">撤销</button></td></tr>`).join('')}</tbody></table></div>`
-    : '<div class="d-note" style="margin-top:8px">还没有令牌。生成后把令牌填进 AI 助手的 MCP 配置。</div>';
+  syncMCPRename();
+}
+
+function mcpRenameRow(t) {
+  const row = document.createElement('tr');
+  row.className = 'mcp-edit-row';
+  row.dataset.id = t.id;
+  row.setAttribute('onkeydown', 'mcpRenameKey(event)');
+  row.innerHTML = `<td><div class="mcp-rename"><input class="mcp-rename-input" maxlength="40" aria-label="令牌新名称" autocomplete="off" oninput="mcpRenameInput()"><button type="button" class="primary mcp-rename-save" data-icon="✓" onclick="saveMCPRename()">保存</button><button type="button" class="mcp-rename-cancel" data-icon="×" onclick="cancelMCPRename()">取消</button></div><div class="d-note mcp-rename-note" hidden></div><div class="d-note mcp-rename-hint">…${esc(t.hint)}</div></td>
+    ${mcpTokenMetaCellsHtml(t)}
+    <td><div class="mcp-row-actions"><button type="button" disabled>改名</button><button type="button" disabled${t.expired ? ' title="令牌已过期，请撤销后重新生成"' : ''}>重置密钥</button><button type="button" class="danger mcp-rename-revoke" data-id="${esc(t.id)}" onclick="revokeMCPToken(this.dataset.id)">撤销</button></div></td>`;
+  row.querySelector('.mcp-rename-input').value = t.name;
+  return row;
+}
+
+function mcpRenameInput() {
+  if (mcpRename && mcpRename.error) { mcpRename.error = ''; syncMCPRename(); }
+}
+
+function syncMCPRename() {
+  if (!mcpRename) return;
+  const row = mcpRename.row;
+  const save = row.querySelector('.mcp-rename-save'), cancel = row.querySelector('.mcp-rename-cancel'), revoke = row.querySelector('.mcp-rename-revoke');
+  const input = row.querySelector('.mcp-rename-input'), note = row.querySelector('.mcp-rename-note');
+  const exists = !!(mcpState && mcpState.tokens.some(t => t.id === mcpRename.id));
+  if (input) input.disabled = mcpRename.busy || !exists;
+  if (save) save.disabled = mcpRename.busy || !exists;
+  if (cancel) cancel.disabled = mcpRename.busy;
+  if (revoke) revoke.disabled = mcpRename.busy || !exists;
+  const msg = !exists ? '该令牌已被撤销，请点取消返回列表' : mcpRename.error;
+  if (note) {
+    note.hidden = !msg;
+    note.textContent = msg || '';
+  }
+}
+
+function startMCPRename(id) {
+  if (mcpRename && mcpRename.busy) { toast('上一处修改正在保存，请稍候', true); return; }
+  const item = mcpState && mcpState.tokens.find(t => t.id === id);
+  if (!item) return;
+  const w = document.getElementById('mcpWrap');
+  if (!w || !w.querySelector('#mcpCard')) return;
+  if (!mcpRename || mcpRename.id !== id) mcpRename = { id, initialName: item.name, row: mcpRenameRow(item), busy: false, error: '' };
+  drawMCP(w);
+  const input = mcpRename.row.querySelector('.mcp-rename-input');
+  input.focus();
+  input.select();
+}
+
+function cancelMCPRename() {
+  if (!mcpRename || mcpRename.busy) return;
+  mcpRename = null;
+  renderMCP(true);
+}
+
+function mcpRenameKey(event) {
+  if (!mcpRename || event.isComposing || event.keyCode === 229) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    cancelMCPRename();
+  } else if (event.key === 'Enter' && event.target.classList.contains('mcp-rename-input')) {
+    event.preventDefault();
+    saveMCPRename();
+  }
+}
+
+async function saveMCPRename() {
+  if (!mcpRename || mcpRename.busy) return;
+  const id = mcpRename.id, input = mcpRename.row.querySelector('.mcp-rename-input');
+  const name = (input ? input.value : '').trim();
+  if (!name) {
+    mcpRename.error = '令牌名称不能为空';
+    syncMCPRename();
+    if (input) input.focus();
+    return;
+  }
+  if ([...name].some(ch => { const c = ch.codePointAt(0); return c < 32 || c === 127; })) {
+    mcpRename.error = '令牌名称不能包含控制字符';
+    syncMCPRename();
+    if (input) input.focus();
+    return;
+  }
+  if (name === mcpRename.initialName) {
+    mcpRename = null;
+    renderMCP(true);
+    return;
+  }
+  mcpRename.busy = true;
+  mcpRename.error = '';
+  syncMCPRename();
+  try {
+    const res = await api('PUT', '/api/mcp/tokens/' + encodeURIComponent(id), { name });
+    if (mcpState && Array.isArray(mcpState.tokens) && res && res.item) {
+      mcpState.tokens = mcpState.tokens.map(t => t.id === id ? res.item : t);
+    }
+    if (mcpIssued && mcpIssued.item && mcpIssued.item.id === id && res && res.item) {
+      mcpIssued = { ...mcpIssued, item: res.item };
+    }
+    mcpRename = null;
+    toast('已修改令牌名称');
+    await reloadMCP();
+  } catch (e) {
+    if (mcpRename && mcpRename.id === id) {
+      mcpRename.busy = false;
+      mcpRename.error = e.message;
+      syncMCPRename();
+      if (input) input.focus();
+    }
+    toast('修改名称失败：' + e.message, true);
+  }
 }
 
 function mcpConfigs(token) {
@@ -93,13 +248,16 @@ function mcpConfigs(token) {
 }
 
 function drawMCPIssued(box) {
-  const sig = mcpIssued ? mcpIssued.token : '';
+  const sig = mcpIssued ? JSON.stringify([mcpIssued.token, mcpIssued.item && mcpIssued.item.name, !!mcpIssued.reset, mcpState && mcpState.enabled]) : '';
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   if (!mcpIssued) { box.innerHTML = ''; return; }
   const blocks = mcpConfigs(mcpIssued.token).map(([title, text], i) => `<div style="margin-top:8px"><div class="lbl" style="display:flex;align-items:center;gap:6px">${esc(title)}<button type="button" data-icon="⧉" onclick="copyMCPText(document.getElementById('mcpCfg${i}').textContent)">复制</button></div><pre id="mcpCfg${i}" style="white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0">${esc(text)}</pre></div>`).join('');
+  const heading = mcpIssued.reset
+    ? `<b>令牌「${esc(mcpIssued.item.name)}」密钥已重置</b>（绑定账号 ${esc(mcpIssued.item.username)}${mcpIssued.item.read_only ? '，只读' : ''}）。原密钥及关联的临时上传凭证已立即失效。<b style="color:var(--bad)">新密钥只显示这一次</b>，关闭后无法再查看；丢失时可点列表中的“重置密钥”或撤销后重新生成。`
+    : `<b>令牌「${esc(mcpIssued.item.name)}」已生成</b>（绑定账号 ${esc(mcpIssued.item.username)}${mcpIssued.item.read_only ? '，只读' : ''}）。<b style="color:var(--bad)">令牌只显示这一次</b>，关闭后无法再查看；丢失时可点列表中的“重置密钥”或撤销后重新生成。`;
   box.innerHTML = `<div class="card" style="margin-top:10px;border-color:var(--accent)">
-    <div><b>令牌「${esc(mcpIssued.item.name)}」已生成</b>（绑定账号 ${esc(mcpIssued.item.username)}${mcpIssued.item.read_only ? '，只读' : ''}）。<b style="color:var(--bad)">令牌只显示这一次</b>，关闭后无法再查看；丢失时撤销后重新生成。${mcpState && !mcpState.enabled ? '<div class="d-note" style="color:var(--warn)">MCP 接入还没开启，勾选上面的“开启 MCP 接入”后令牌才能使用。</div>' : ''}</div>
+    <div>${heading}${mcpState && !mcpState.enabled ? '<div class="d-note" style="color:var(--warn)">MCP 接入还没开启，勾选上面的“开启 MCP 接入”后令牌才能使用。</div>' : ''}</div>
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px"><code id="mcpToken" style="overflow-wrap:anywhere">${esc(mcpIssued.token)}</code><button type="button" data-icon="⧉" onclick="copyMCPText(document.getElementById('mcpToken').textContent)">复制令牌</button></div>
     ${blocks}
     <div class="responsive-toolbar" style="margin-top:8px"><button type="button" onclick="mcpIssued=null;renderMCP(true)">我已保存，关闭</button></div>
@@ -185,11 +343,30 @@ async function createMCPToken() {
   }
 }
 
+async function resetMCPToken(id) {
+  const item = mcpState && mcpState.tokens.find(t => t.id === id);
+  if (!item || item.expired) return;
+  if (!confirm(`重置令牌「${item.name}」（账号 ${item.username}）的密钥？\n\n重置后原密钥及关联的临时上传凭证立即失效，使用原密钥的 AI 助手将无法继续连接；新密钥只显示一次。`)) return;
+  try {
+    const res = await api('POST', '/api/mcp/tokens/' + encodeURIComponent(id) + '/reset');
+    if (mcpRename && mcpRename.id === id) mcpRename = null;
+    mcpIssued = { ...res, reset: true };
+    toast('已重置令牌密钥');
+    await reloadMCP();
+    const box = document.getElementById('mcpIssued');
+    if (box && typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'nearest' });
+  } catch (e) {
+    toast('重置密钥失败：' + e.message, true);
+    reloadMCP();
+  }
+}
+
 async function revokeMCPToken(id) {
   const item = mcpState && mcpState.tokens.find(t => t.id === id);
   if (!item || !confirm(`撤销令牌「${item.name}」（账号 ${item.username}）？\n\n撤销后使用这个令牌的 AI 助手立即无法连接。`)) return;
   try {
     await api('DELETE', '/api/mcp/tokens/' + encodeURIComponent(id));
+    if (mcpRename && mcpRename.id === id) mcpRename = null;
     if (mcpIssued && mcpIssued.item.id === id) mcpIssued = null;
     toast('已撤销令牌');
   } catch (e) {

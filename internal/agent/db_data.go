@@ -108,6 +108,11 @@ func (m *DBManager) getDataConn(name, expected string, requireExpected bool) (pr
 	if !ok {
 		return c, "", fmt.Errorf("数据库连接 %q 不存在，请刷新连接列表", name)
 	}
+	if c.Type == "sqlite" {
+		if err := m.validateSQLiteTarget(c.DBName); err != nil {
+			return c, "", err
+		}
+	}
 	revision, err := m.dbRevisionLocked(name)
 	if err != nil {
 		return c, "", err
@@ -204,10 +209,12 @@ func (m *DBManager) Data(p proto.DBDataPayload) (map[string]any, error) {
 	switch {
 	case sqlDataSupported(c.Type):
 		return m.SQLData(p)
-	case c.Type == "dm":
-		return nil, fmt.Errorf("达梦连接请在 SQL 控制台执行查询或修改；可视化表格管理尚未支持")
 	case c.Type == "redis":
 		return m.RedisData(p)
+	case c.Type == "mongodb":
+		return nil, fmt.Errorf("MongoDB 连接请在命令控制台执行查询；可视化表格管理暂不支持")
+	case c.Type == "cache":
+		return nil, fmt.Errorf("%s", errCacheConsoleUnsupported)
 	default:
 		return nil, fmt.Errorf("未知数据库类型 %q", c.Type)
 	}

@@ -692,7 +692,7 @@ function nodeLatencyClass(node) {
 
 function selNode(id) {
   if (selId && selId !== id) serviceView(selId).reorderMode = false;
-  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open') || document.getElementById('dbDrawer').classList.contains('open') || document.getElementById('nacosManageDrawer').classList.contains('open') || document.getElementById('machineEnvDrawer').classList.contains('open') || document.getElementById('systemTimeDrawer').classList.contains('open') || document.getElementById('terminalDrawer').classList.contains('open') || document.getElementById('diskDrawer').classList.contains('open') || document.getElementById('sysPkgDrawer').classList.contains('open') || document.getElementById('machineFilesDrawer').classList.contains('open') || document.getElementById('machineWebDrawer').classList.contains('open') || document.getElementById('serviceMetricsDrawer').classList.contains('open'))) closeDrawers();
+  if (selId !== id && (document.getElementById('serviceDrawer').classList.contains('open') || document.getElementById('updDrawer').classList.contains('open') || document.getElementById('ngDrawer').classList.contains('open') || document.getElementById('dbDrawer').classList.contains('open') || document.getElementById('nacosManageDrawer').classList.contains('open') || document.getElementById('machineEnvDrawer').classList.contains('open') || document.getElementById('systemTimeDrawer').classList.contains('open') || document.getElementById('terminalDrawer').classList.contains('open') || document.getElementById('diskDrawer').classList.contains('open') || document.getElementById('sysPkgDrawer').classList.contains('open') || document.getElementById('resourceTuneDrawer').classList.contains('open') || document.getElementById('machineFilesDrawer').classList.contains('open') || document.getElementById('machineWebDrawer').classList.contains('open') || document.getElementById('serviceMetricsDrawer').classList.contains('open'))) closeDrawers();
   selId = id; renderNodes(); renderMain();
   if (nodes.some(n => n.id === id && n.online && n.reboot_control)) loadMachineRebootStatus(id);
 }
@@ -766,6 +766,7 @@ function renderMain() {
     if (builtFor !== '__home__') {
       builtFor = '__home__';
       el.innerHTML = homeHtml();
+      watchServiceTableScroll(null);
       initSvHome();
       renderEvents();
       loadEvents();
@@ -1061,22 +1062,62 @@ function initServiceColumns() {
   });
 }
 
+// Default widths give the room left in the card to these two columns.
+const serviceFlexColumns = ['name', 'jar'];
+let serviceTableObserver = null, serviceTableScroll = null, serviceTableScrollWidth = -1;
+
+// The card changes width without a window resize: a tab or container shows, the sidebar hides, a scrollbar appears.
+function watchServiceTableScroll(scroll, again = false) {
+  if (typeof ResizeObserver !== 'function' || (scroll === serviceTableScroll && !again)) return;
+  if (!serviceTableObserver) serviceTableObserver = new ResizeObserver(() => {
+    const target = serviceTableScroll;
+    if (!target) return;
+    if (!target.isConnected) { watchServiceTableScroll(null); return; }
+    const width = target.clientWidth;
+    // Widths already applied for this width are not applied again, so sizing the table cannot loop.
+    if (width <= 0 || width === serviceTableScrollWidth || serviceColumnResize) return;
+    applyServiceColumnWidths();
+  });
+  if (serviceTableScroll) serviceTableObserver.unobserve(serviceTableScroll);
+  serviceTableScroll = scroll; serviceTableScrollWidth = -1;
+  if (scroll) serviceTableObserver.observe(scroll);
+}
+
 function applyServiceColumnWidths(widths = serviceColumnWidths) {
   const table = document.getElementById('serviceTable');
   if (!table) return;
+  const scroll = table.parentElement, parentWidth = scroll ? scroll.clientWidth : 0;
+  // The observer reports a size only when it differs from the last one it reported, and a table sized
+  // while hidden can show again at that same size. Observing afresh makes it report the first shown size.
+  watchServiceTableScroll(scroll, !widths && parentWidth <= 0);
+  serviceTableScrollWidth = parentWidth;
+  const reorder = !!(selId && serviceView(selId).reorderMode);
+  const cols = table.querySelectorAll('col[data-col]');
   if (!widths) {
+    if (parentWidth <= 0) {
+      // Hidden or not laid out yet: the width is unknown, so the stylesheet sizes the table until it shows.
+      cols.forEach(col => {
+        const column = serviceColumns.find(c => c.key === col.dataset.col);
+        col.style.width = serviceFlexColumns.includes(column.key) ? '' : (column.key === 'select' && reorder ? 0 : column.width) + 'px';
+      });
+      table.style.minWidth = '';
+      table.style.width = '100%';
+      return;
+    }
     widths = Object.fromEntries(serviceColumns.map(column => [column.key, column.width]));
-    const total = serviceColumns.reduce((sum, column) => sum + column.width, 0);
-    const extra = Math.max(0, table.parentElement.clientWidth - total);
-    for (const key of ['name', 'jar']) widths[key] += extra / 2;
+    const baseTotal = serviceColumns.reduce((sum, column) => sum + (column.key === 'select' && reorder ? 0 : column.width), 0);
+    const extra = Math.max(0, parentWidth - baseTotal);
+    for (const key of serviceFlexColumns) widths[key] += extra / serviceFlexColumns.length;
   }
   let total = 0;
-  table.querySelectorAll('col[data-col]').forEach(col => { const width = col.dataset.col === 'select' && serviceView(selId).reorderMode ? 0 : widths[col.dataset.col]; col.style.width = width + 'px'; total += width; });
+  cols.forEach(col => { const width = col.dataset.col === 'select' ? (reorder ? 0 : 38) : widths[col.dataset.col]; col.style.width = width + 'px'; total += width; });
+  // The stylesheet minimum is for the hidden case only; columns dragged narrower must stay narrower.
+  table.style.minWidth = '0px';
   table.style.width = total + 'px';
 }
 
 function measuredServiceColumnWidths() {
-  return Object.fromEntries([...document.querySelectorAll('#serviceTable th[data-col]')].map(th => [th.dataset.col, th.getBoundingClientRect().width]));
+  return Object.fromEntries([...document.querySelectorAll('#serviceTable th[data-col]')].map(th => [th.dataset.col, th.dataset.col === 'select' ? 38 : th.getBoundingClientRect().width]));
 }
 
 function startServiceColumnResize(event) {
@@ -1124,7 +1165,13 @@ function serviceColumnKey(event) {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
   event.preventDefault();
   const key = event.currentTarget.dataset.col, column = serviceColumns.find(c => c.key === key);
-  const widths = serviceColumnWidths ? {...serviceColumnWidths} : Object.fromEntries([...document.querySelectorAll('#serviceTable col[data-col]')].map(col => [col.dataset.col, parseFloat(col.style.width) || measuredServiceColumnWidths()[col.dataset.col]]));
+  let widths;
+  if (serviceColumnWidths) widths = {...serviceColumnWidths};
+  else {
+    // A column the stylesheet is sizing has no width of its own; start from what is on screen.
+    const measured = measuredServiceColumnWidths();
+    widths = Object.fromEntries([...document.querySelectorAll('#serviceTable col[data-col]')].map(col => [col.dataset.col, col.dataset.col === 'select' ? 38 : (parseFloat(col.style.width) || measured[col.dataset.col])]));
+  }
   const visibleWidth = document.querySelector('#serviceTable th[data-col="' + key + '"]').getBoundingClientRect().width;
   widths[key] = Math.max(column.min, Math.min(1200, visibleWidth + (event.key === 'ArrowRight' ? 16 : -16)));
   serviceColumnWidths = widths;

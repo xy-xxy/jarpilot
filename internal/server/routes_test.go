@@ -28,17 +28,18 @@ func routeSamplePaths() []string {
 		"/", "/api", "/api/", "/api/me", "/api/login", "/api/logout", "/api/users", "/api/users/password", "/api/users/bob",
 		"/api/users/bob/nodes", "/api/usersx", "/api/roles", "/api/roles/dev", "/api/rolesx", "/api/db-proxy", "/api/db-proxy/x",
 		"/api/audit", "/api/audit/clear", "/api/auditx", "/api/operations", "/api/operations/", "/api/operations/mine",
-		"/api/operations/mine/cancel", "/api/operations/42/cancel", "/api/operationsx", "/api/agents/upgrade", "/api/agents",
+		"/api/operations/mine/cancel", "/api/operations/42/cancel", "/api/operations/mine/pause", "/api/operations/42/pause", "/api/operationsx", "/api/agents/upgrade", "/api/agents",
 		"/api/dial", "/api/dial/", "/api/dial/cert", "/api/dial/remove", "/api/dial/reconnect", "/api/dial/legacy",
-		"/api/dial/reboot", "/api/dial/other", "/api/dialx", "/api/server/info", "/api/server/logs", "/api/server/logs/clear",
-		"/api/server/upgrade", "/api/server/upgrade/status", "/api/server", "/api/serverx", "/api/nodes", "/api/nodes/",
+		"/api/dial/edit", "/api/dial/reboot", "/api/dial/other", "/api/dialx", "/api/server/info", "/api/server/logs", "/api/server/logs/clear",
+		"/api/server/upgrade", "/api/server/upgrade/status", "/api/server/backup", "/api/server/restore", "/api/server/restore/x",
+		"/api/server", "/api/serverx", "/api/nodes", "/api/nodes/",
 		"/api/node-groups", "/api/node-groups/g1", "/api/files/abc", "/api/crypto/key", "/ws/agent",
 	} {
 		add(p)
 	}
 	subs := []string{"", "reboot", "machine-env", "system-time", "terminal", "machine-files", "web-proxy", "agent", "group",
 		"label", "nginx", "db", "jdks", "agentlog", "jar-preflight", "tomcat", "nacos", "binary-service", "existing-service",
-		"sysinfo", "services", "export", "unknown"}
+		"sysinfo", "services", "export", "resource-tune", "unknown"}
 	level2 := []string{"", "app", "upload", "inspect", "query", "cancel", "close", "download", "download-folder", "clear",
 		"console", "logs", "files", "reload", "status", "certs", "x"}
 	level3 := []string{"", "query", "data", "rename", "start", "stop", "restart", "jar", "file", "files", "rollback",
@@ -79,7 +80,11 @@ func routeSamplePaths() []string {
 //   - a JAR rollback belongs to "更新与回滚 JAR" as well as to backups;
 //   - the backup taken before a front-end upload belongs to uploading files too;
 //   - the JAR preflight also serves adding and registering JAR services;
-//   - importing a CRT into a JDK cacerts store uses staged uploads.
+//   - importing a CRT into a JDK cacerts store uses staged uploads;
+//   - operators edit a dial address in place, as they may remove it;
+//   - a backup to restore is uploaded in chunks, so that it can be paused;
+//   - whoever may end its own upload may also pause and continue it;
+//   - only the super administrator may adjust a machine's resource usage.
 func ownSessionPath(path string) bool { return path == "/api/logout" || path == "/api/users/password" }
 
 func intendedNodeParts(path string) []string {
@@ -92,6 +97,8 @@ func intendedNodeParts(path string) []string {
 func intendedRoleActionForRoute(method, path string) string {
 	parts := intendedNodeParts(path)
 	switch {
+	case path == "/api/operations/mine/pause":
+		return ""
 	case len(parts) >= 2 && parts[1] == "jar-preflight":
 		return "service.jar|service.add|service.add.existing"
 	case len(parts) >= 4 && parts[1] == "services" && parts[3] == "rollback":
@@ -103,11 +110,17 @@ func intendedRoleActionForRoute(method, path string) string {
 }
 
 func intendedRoleMayMutate(role, method, path string) bool {
-	if method == http.MethodPost && ownSessionPath(path) {
+	if method == http.MethodPost && (ownSessionPath(path) || path == "/api/operations/mine/pause") {
 		return role != ""
 	}
 	if parts := intendedNodeParts(path); role == "developer" && method == http.MethodPost && len(parts) == 2 && parts[0] != "" && parts[1] == "label" {
 		return true
+	}
+	if role == "operator" && method == http.MethodPost && path == "/api/dial/edit" {
+		return true
+	}
+	if parts := intendedNodeParts(path); len(parts) >= 2 && parts[1] == "resource-tune" {
+		return role == "admin"
 	}
 	return legacyRoleMayMutate(role, method, path)
 }
@@ -115,6 +128,9 @@ func intendedRoleMayMutate(role, method, path string) bool {
 func intendedUploadRequest(r *http.Request) bool {
 	if r.Method == http.MethodPost {
 		if parts := intendedNodeParts(r.URL.Path); len(parts) == 4 && parts[0] != "" && parts[1] == "jdks" && parts[2] != "" && parts[3] == "certs" {
+			return true
+		}
+		if r.URL.Path == "/api/server/restore" {
 			return true
 		}
 	}
@@ -145,7 +161,7 @@ func TestRouteTableMatchesLegacyPermissions(t *testing.T) {
 			if got, want := uploadRequest(r), intendedUploadRequest(r); got != want {
 				report("upload(%s %q) = %v, legacy %v", method, path, got, want)
 			}
-			if got, want := routeOpenToAll(method, path), method == http.MethodPost && (path == "/api/operations/mine/cancel" || ownSessionPath(path)); got != want {
+			if got, want := routeOpenToAll(method, path), method == http.MethodPost && (path == "/api/operations/mine/cancel" || path == "/api/operations/mine/pause" || ownSessionPath(path)); got != want {
 				report("openToAll(%s %q) = %v, legacy %v", method, path, got, want)
 			}
 			for _, role := range roles {

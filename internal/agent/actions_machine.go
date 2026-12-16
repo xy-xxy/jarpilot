@@ -159,10 +159,23 @@ func handleDiskMount(c *Connector, msg *proto.Message, downloaders []fileDownloa
 	}
 	result, err := tool.Mount(p)
 	if err != nil {
-		log.Printf("磁盘操作失败 %s %s -> %s: %v", p.Action, p.Device, p.MountPoint, err)
+		if p.MountPoint == "" {
+			log.Printf("磁盘操作失败 %s %s: %v", p.Action, p.Device, err)
+		} else {
+			log.Printf("磁盘操作失败 %s %s -> %s: %v", p.Action, p.Device, p.MountPoint, err)
+		}
 		return nil, err
 	}
-	log.Printf("磁盘操作完成 %s %s -> %s (%s UUID=%s fstab=%v)", p.Action, result.Device, result.MountPoint, result.FSType, result.UUID, result.Persistent)
+	switch {
+	case result.Unmounted:
+		log.Printf("磁盘操作完成 %s %s: 已卸载 %s (%s UUID=%s fstab=%v)", p.Action, result.Device, result.PreviousPoint, result.FSType, result.UUID, result.Persistent)
+	case result.PreviousPoint != "" && result.PreviousPoint != result.MountPoint:
+		log.Printf("磁盘操作完成 %s %s: %s -> %s (%s UUID=%s formatted=%v fstab=%v)", p.Action, result.Device, result.PreviousPoint, result.MountPoint, result.FSType, result.UUID, result.Formatted, result.Persistent)
+	case result.PreviousPoint != "":
+		log.Printf("磁盘操作完成 %s %s: %s (原地, %s UUID=%s formatted=%v fstab=%v)", p.Action, result.Device, result.MountPoint, result.FSType, result.UUID, result.Formatted, result.Persistent)
+	default:
+		log.Printf("磁盘操作完成 %s %s -> %s (%s UUID=%s fstab=%v)", p.Action, result.Device, result.MountPoint, result.FSType, result.UUID, result.Persistent)
+	}
 	return json.Marshal(result)
 }
 

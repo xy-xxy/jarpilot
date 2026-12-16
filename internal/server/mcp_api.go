@@ -2,7 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -81,14 +83,72 @@ func (a *apiServer) handleMCPSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"token": token, "item": item})
-	case strings.HasPrefix(rest, "tokens/") && r.Method == http.MethodDelete:
-		item, err := a.mcp.delete(strings.TrimPrefix(rest, "tokens/"))
-		if err != nil {
-			writeErr(w, http.StatusNotFound, err)
-			return
+	case strings.HasPrefix(r.URL.Path, "/api/mcp/tokens/"):
+		tail := strings.TrimPrefix(r.URL.Path, "/api/mcp/tokens/")
+		switch {
+		case r.Method == http.MethodPut && tail != "" && !strings.Contains(tail, "/"):
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+			var in struct {
+				Name string `json:"name"`
+			}
+			if err := decodeStrict(r, &in); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			oldName, item, err := a.mcp.rename(tail, in.Name)
+			if err != nil {
+				writeErr(w, mcpTokenMutationStatus(err), err)
+				return
+			}
+			summary := fmt.Sprintf("%s -> %s（账号 %s）", oldName, item.Name, item.Username)
+			if oldName == item.Name {
+				summary = fmt.Sprintf("%s（账号 %s）", item.Name, item.Username)
+			}
+			if record := auditResultOf(r); record != nil {
+				record.Result = summary
+			}
+			log.Printf("MCP 令牌已改名：%s（%s 操作）", summary, a.principalOf(r).Username)
+			writeJSON(w, http.StatusOK, map[string]any{"item": item})
+		case r.Method == http.MethodPost && strings.HasSuffix(tail, "/reset"):
+			id := strings.TrimSuffix(tail, "/reset")
+			if id == "" || strings.Contains(id, "/") {
+				writeErr(w, http.StatusNotFound, fmt.Errorf("MCP 设置操作不存在"))
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+			var in struct {
+				Name string `json:"name"`
+			}
+			if err := decodeOptionalStrict(r, &in); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			token, oldName, item, err := a.mcp.reset(id, in.Name)
+			if err != nil {
+				writeErr(w, mcpTokenMutationStatus(err), err)
+				return
+			}
+			namePart := item.Name
+			if oldName != item.Name {
+				namePart = oldName + " -> " + item.Name
+			}
+			summary := fmt.Sprintf("%s（账号 %s，新尾号 …%s）", namePart, item.Username, item.Hint)
+			if record := auditResultOf(r); record != nil {
+				record.Result = summary
+			}
+			log.Printf("MCP 令牌密钥已重置：%s（%s 操作）", summary, a.principalOf(r).Username)
+			writeJSON(w, http.StatusOK, map[string]any{"token": token, "item": item})
+		case r.Method == http.MethodDelete && tail != "" && !strings.Contains(tail, "/"):
+			item, err := a.mcp.delete(tail)
+			if err != nil {
+				writeErr(w, mcpTokenMutationStatus(err), err)
+				return
+			}
+			log.Printf("MCP 令牌已撤销：%s（账号 %s，%s 撤销）", item.Name, item.Username, a.principalOf(r).Username)
+			writeJSON(w, http.StatusOK, map[string]string{"result": "deleted"})
+		default:
+			writeErr(w, http.StatusNotFound, fmt.Errorf("MCP 设置操作不存在"))
 		}
-		log.Printf("MCP 令牌已撤销：%s（账号 %s，%s 撤销）", item.Name, item.Username, a.principalOf(r).Username)
-		writeJSON(w, http.StatusOK, map[string]string{"result": "deleted"})
 	default:
 		writeErr(w, http.StatusNotFound, fmt.Errorf("MCP 设置操作不存在"))
 	}
@@ -126,11 +186,47 @@ func (a *apiServer) revokeOrphanMCPTokens() {
 	}
 }
 
+func mcpTokenMutationStatus(err error) int {
+	switch {
+	case errors.Is(err, errMCPTokenNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, errMCPBadTokenName), errors.Is(err, errMCPTokenExpired):
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
 func decodeStrict(r *http.Request, out any) error {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil {
 		return fmt.Errorf("请求内容无效: %v", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("请求内容无效: %v", err)
+	} else if err == nil {
+		return fmt.Errorf("请求内容无效: 包含多余的 JSON 内容")
+	}
+	return nil
+}
+
+func decodeOptionalStrict(r *http.Request, out any) error {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+		return nil
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return fmt.Errorf("请求内容无效: %v", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("请求内容无效: %v", err)
+	} else if err == nil {
+		return fmt.Errorf("请求内容无效: 包含多余的 JSON 内容")
 	}
 	return nil
 }

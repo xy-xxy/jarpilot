@@ -45,11 +45,12 @@ const (
 	// fileChunkMessageOverhead is the message around a file chunk's encoded
 	// data on the Agent connection.
 	fileChunkMessageOverhead = 128
-	// fileRequestStale is how long a file chunk request may wait here before
-	// it is dropped unsent. Agents give up on a chunk after 3 minutes and ask
-	// again; a reply sent later only takes bandwidth from the retry.
-	fileRequestStale = 150 * time.Second
 )
+
+// fileRequestStale is how long a file chunk request may wait here before it
+// is dropped unsent. Agents give up on a chunk after 3 minutes and ask again;
+// a reply sent later only takes bandwidth from the retry. Tests shorten it.
+var fileRequestStale = 150 * time.Second
 
 type transferLimitSettings struct {
 	Upload int64 `json:"upload_bytes_per_second"`

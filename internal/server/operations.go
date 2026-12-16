@@ -43,8 +43,60 @@ type OperationView struct {
 	Total                    int       `json:"total,omitempty"`
 	Cancellable              bool      `json:"cancellable"`
 	CancelRequested          bool      `json:"cancel_requested,omitempty"`
-	body                     io.Closer
-	cancelTransfer           func()
+	// Pausable: the distribution to the machines below can be held now.
+	// Paused: it is held, until it is continued or ended.
+	Pausable       bool `json:"pausable,omitempty"`
+	Paused         bool `json:"paused,omitempty"`
+	body           io.Closer
+	cancelTransfer func()
+	pauseCh        chan struct{} // open while paused, closed when that ends
+	pausedAt       time.Time
+	pausedTotal    time.Duration // of the pauses that have ended
+	onPauseChange  func(bool)    // called without the tracker's lock
+}
+
+// unpause ends a pause and wakes everything that waits for it. The caller
+// holds the tracker's lock.
+func (o *OperationView) unpause() {
+	if o.Paused {
+		o.Paused = false
+		o.pausedTotal += time.Since(o.pausedAt)
+	}
+	if o.pauseCh != nil {
+		close(o.pauseCh)
+		o.pauseCh = nil
+	}
+}
+
+// pausedFor is how long the operation has been paused in all, a pause still
+// going on included. The caller holds the tracker's lock.
+func (o *OperationView) pausedFor() time.Duration {
+	if o.Paused {
+		return o.pausedTotal + time.Since(o.pausedAt)
+	}
+	return o.pausedTotal
+}
+
+// transferDone closes the window in which the current target's file can be
+// held back or revoked. A batch with targets still to come stays open: ending
+// or pausing it now takes effect before the next one. The caller holds the
+// tracker's lock.
+func (o *OperationView) transferDone() {
+	o.cancelTransfer, o.onPauseChange = nil, nil
+	more := o.Total > 1 && o.Current+1 < o.Total && !o.CancelRequested
+	o.Cancellable, o.Pausable = more, more
+	if !more {
+		o.unpause()
+	}
+}
+
+// public is the copy handed out: what only the tracker uses stays behind.
+func (o *OperationView) public() OperationView {
+	out := *o
+	out.body, out.cancelTransfer = nil, nil
+	out.pauseCh, out.onPauseChange = nil, nil
+	out.pausedAt, out.pausedTotal = time.Time{}, 0
+	return out
 }
 
 var errOperationCancelled = errors.New("操作已终止")
@@ -120,6 +172,9 @@ func (t *OperationTracker) cancel(id string) error {
 		return fmt.Errorf("已请求终止该操作")
 	}
 	task.CancelRequested = true
+	// Whatever waits for a paused distribution to continue ends now instead.
+	task.Pausable = false
+	task.unpause()
 	body := task.body
 	cancelTransfer := task.cancelTransfer
 	t.mu.Unlock()
@@ -139,20 +194,67 @@ func (t *OperationTracker) cancelled(r *http.Request) bool {
 	return task != nil && task.CancelRequested
 }
 
-func (t *OperationTracker) startBatchStep(r *http.Request, last bool) bool {
+// setPaused holds the distribution of an operation's file, or lets it go on.
+// Asking for the state it is already in changes nothing.
+func (t *OperationTracker) setPaused(id string, paused bool) error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	task := t.active[operationID(r)]
+	task := t.active[id]
 	if task == nil {
-		return true
+		t.mu.Unlock()
+		return fmt.Errorf("操作不存在或已结束")
 	}
 	if task.CancelRequested {
-		return false
+		t.mu.Unlock()
+		return fmt.Errorf("已请求终止该操作")
 	}
-	if last {
-		task.Cancellable = false
+	if task.Paused == paused {
+		t.mu.Unlock()
+		return nil
 	}
-	return true
+	if !task.Pausable {
+		t.mu.Unlock()
+		return fmt.Errorf("当前步骤不能暂停：只有正在向目标机器分发文件时可以暂停")
+	}
+	if paused {
+		task.Paused, task.pausedAt, task.pauseCh = true, time.Now(), make(chan struct{})
+	} else {
+		task.unpause()
+	}
+	changed := task.onPauseChange
+	t.mu.Unlock()
+	if changed != nil {
+		changed(paused)
+	}
+	return nil
+}
+
+// startBatchStep says whether the batch goes on to its next target, waiting
+// first while it is paused. The wait does not end with the browser's request:
+// a forwarder may have given up on it while the batch is still to continue.
+func (t *OperationTracker) startBatchStep(r *http.Request, last bool) bool {
+	for {
+		t.mu.Lock()
+		task := t.active[operationID(r)]
+		if task == nil {
+			t.mu.Unlock()
+			return true
+		}
+		if task.CancelRequested {
+			t.mu.Unlock()
+			return false
+		}
+		if !task.Paused {
+			if last {
+				// Open again while this target's file is on its way (setFileCancel).
+				task.Cancellable, task.Pausable = false, false
+			}
+			t.mu.Unlock()
+			return true
+		}
+		resumed := task.pauseCh
+		t.mu.Unlock()
+		<-resumed
+	}
 }
 
 // completeUpload closes the upload cancellation window atomically. Batch jobs
@@ -192,7 +294,7 @@ func (t *OperationTracker) update(r *http.Request, phase string, current, total 
 		if strings.HasPrefix(phase, "已处理") || strings.HasPrefix(phase, "已跳过") {
 			task.TransferBytes, task.TransferTotal, task.TransferNode, task.TransferWorkers, task.TransferWorkersEstimated = 0, 0, "", 0, false
 			if current < total && !task.CancelRequested {
-				task.Cancellable = true
+				task.Cancellable, task.Pausable = true, true
 			}
 		}
 	}
@@ -271,16 +373,70 @@ func (t *OperationTracker) setFileCancel(fileID string, cancel func()) bool {
 		return false
 	}
 	task.cancelTransfer = cancel
-	task.Cancellable = true
+	task.Cancellable, task.Pausable = true, true
 	return true
+}
+
+// setFilePause registers what to call when the file's distribution is paused
+// or continued, for a transfer that cannot wait between two pieces of data.
+func (t *OperationTracker) setFilePause(fileID string, changed func(paused bool)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if task := t.active[t.files[fileID]]; task != nil {
+		task.onPauseChange = changed
+	}
+}
+
+// filePause returns a channel that closes when the pause of the file's
+// distribution ends, nil when it is not paused, and how long the operation
+// has been paused in all.
+func (t *OperationTracker) filePause(fileID string) (<-chan struct{}, time.Duration) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	task := t.active[t.files[fileID]]
+	if task == nil {
+		return nil, 0
+	}
+	if !task.Paused {
+		return nil, task.pausedFor()
+	}
+	return task.pauseCh, task.pausedFor()
+}
+
+// waitFileUnpaused waits while the file's distribution is paused. It returns
+// false when nothing more may be sent: the operation was ended, or ctx ended
+// during the wait.
+func (t *OperationTracker) waitFileUnpaused(ctx context.Context, fileID string) bool {
+	for {
+		t.mu.Lock()
+		task := t.active[t.files[fileID]]
+		if task == nil {
+			t.mu.Unlock()
+			return true
+		}
+		if task.CancelRequested {
+			t.mu.Unlock()
+			return false
+		}
+		if !task.Paused {
+			t.mu.Unlock()
+			return true
+		}
+		resumed := task.pauseCh
+		t.mu.Unlock()
+		select {
+		case <-resumed:
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 func (t *OperationTracker) finishFileTransfer(fileID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if task := t.active[t.files[fileID]]; task != nil {
-		task.cancelTransfer = nil
-		task.Cancellable = false
+		task.transferDone()
 	}
 }
 
@@ -298,8 +454,7 @@ func (t *OperationTracker) fileProgress(fileID string, bytes int64) bool {
 			task.TransferBytes = bytes
 		}
 		if task.TransferBytes >= task.TransferTotal {
-			task.Cancellable = false
-			task.cancelTransfer = nil
+			task.transferDone()
 		}
 	}
 	return true
@@ -340,6 +495,7 @@ func (t *OperationTracker) finish(id string) int64 {
 		return 0
 	}
 	task.body = nil
+	task.unpause()
 	return time.Since(task.StartedAt).Milliseconds()
 }
 
@@ -351,10 +507,7 @@ func (t *OperationTracker) ownSnapshot(p principal, clientID string) []Operation
 		if task.Username != p.Username || task.Role != p.Role || clientID != "" && task.ClientID != clientID {
 			continue
 		}
-		copy := *task
-		copy.body = nil
-		copy.cancelTransfer = nil
-		out = append(out, copy)
+		out = append(out, task.public())
 	}
 	return out
 }
@@ -364,10 +517,7 @@ func (t *OperationTracker) snapshot() []OperationView {
 	defer t.mu.Unlock()
 	out := make([]OperationView, 0, len(t.active))
 	for _, task := range t.active {
-		copy := *task
-		copy.body = nil
-		copy.cancelTransfer = nil
-		out = append(out, copy)
+		out = append(out, task.public())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
 	return out
@@ -410,6 +560,63 @@ func (t *OperationTracker) cancelledID(id string) bool {
 	return task != nil && task.CancelRequested
 }
 
+// handleOperation serves /api/operations/{id}/cancel and /{id}/pause.
+func (a *apiServer) handleOperation(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/pause") {
+		a.handleOperationPause(w, r)
+		return
+	}
+	a.handleOperationCancel(w, r)
+}
+
+// visibleOperation returns the operation ID in /api/operations/{id}/<step>,
+// or "" when there is no such running operation for this account to see.
+func (a *apiServer) visibleOperation(r *http.Request, step string) string {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/operations/"), "/"+step)
+	if id == "" || strings.Trim(id, "0123456789") != "" || r.URL.Path != "/api/operations/"+id+"/"+step {
+		return ""
+	}
+	p := a.principalOf(r)
+	for _, item := range a.getOperations().snapshot() {
+		if item.ID == id && a.canViewOperationPath(p, item.Path) {
+			return id
+		}
+	}
+	return ""
+}
+
+func (a *apiServer) handleOperationPause(w http.ResponseWriter, r *http.Request) {
+	if !canManage(a.roleOf(r)) {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可暂停或继续操作"))
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+		return
+	}
+	id := a.visibleOperation(r, "pause")
+	if id == "" {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("操作不存在"))
+		return
+	}
+	var input struct {
+		Paused *bool `json:"paused"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&input); err != nil || input.Paused == nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("缺少参数 paused（true 暂停，false 继续）"))
+		return
+	}
+	a.pauseOperation(w, id, *input.Paused)
+}
+
+func (a *apiServer) pauseOperation(w http.ResponseWriter, id string, paused bool) {
+	if err := a.getOperations().setPaused(id, paused); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "paused": paused})
+}
+
 func (a *apiServer) handleOperationCancel(w http.ResponseWriter, r *http.Request) {
 	if !canManage(a.roleOf(r)) {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可终止操作"))
@@ -419,20 +626,8 @@ func (a *apiServer) handleOperationCancel(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
 		return
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/operations/"), "/cancel")
-	if id == "" || strings.Trim(id, "0123456789") != "" || r.URL.Path != "/api/operations/"+id+"/cancel" {
-		writeErr(w, http.StatusNotFound, fmt.Errorf("操作不存在"))
-		return
-	}
-	p := a.principalOf(r)
-	visible := false
-	for _, item := range a.getOperations().snapshot() {
-		if item.ID == id && a.canViewOperationPath(p, item.Path) {
-			visible = true
-			break
-		}
-	}
-	if !visible {
+	id := a.visibleOperation(r, "cancel")
+	if id == "" {
 		writeErr(w, http.StatusNotFound, fmt.Errorf("操作不存在"))
 		return
 	}
@@ -525,15 +720,7 @@ func (a *apiServer) handleOwnOperationCancel(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("缺少操作标识"))
 		return
 	}
-	p := a.principalOf(r)
-	owned := false
-	for _, item := range a.getOperations().ownSnapshot(p, input.ClientID) {
-		if item.ID == input.OperationID && item.ClientID == input.ClientID && uploadOperationPath(item.Path) && a.canViewOperationPath(p, item.Path) {
-			owned = true
-			break
-		}
-	}
-	if !owned {
+	if !a.ownsUploadOperation(r, input.OperationID, input.ClientID) {
 		writeErr(w, http.StatusNotFound, fmt.Errorf("上传任务不存在"))
 		return
 	}
@@ -542,6 +729,39 @@ func (a *apiServer) handleOwnOperationCancel(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"message": "已请求终止传输"})
+}
+
+// ownsUploadOperation: the running upload was started by this account, in the
+// same role, from the page that names clientID.
+func (a *apiServer) ownsUploadOperation(r *http.Request, id, clientID string) bool {
+	p := a.principalOf(r)
+	for _, item := range a.getOperations().ownSnapshot(p, clientID) {
+		if item.ID == id && item.ClientID == clientID && uploadOperationPath(item.Path) && a.canViewOperationPath(p, item.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *apiServer) handleOwnOperationPause(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+		return
+	}
+	var input struct {
+		OperationID string `json:"operation_id"`
+		ClientID    string `json:"client_id"`
+		Paused      *bool  `json:"paused"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&input); err != nil || input.OperationID == "" || input.ClientID == "" || input.Paused == nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("缺少操作标识或参数 paused（true 暂停，false 继续）"))
+		return
+	}
+	if !a.ownsUploadOperation(r, input.OperationID, input.ClientID) {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("上传任务不存在"))
+		return
+	}
+	a.pauseOperation(w, input.OperationID, *input.Paused)
 }
 
 func uploadOperationPath(path string) bool {

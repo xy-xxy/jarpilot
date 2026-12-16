@@ -80,6 +80,14 @@ func (t *transferTuner) resetWindow() {
 	t.windowStart = t.now()
 }
 
+// resume starts a new window after a paused distribution continues: the time
+// spent paused says nothing about the link.
+func (t *transferTuner) resume() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.resetWindow()
+}
+
 func (t *transferTuner) retry() {
 	t.mu.Lock()
 	defer t.mu.Unlock()

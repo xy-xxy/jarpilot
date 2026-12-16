@@ -237,7 +237,24 @@
   .dial-row-actions { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   .dial-row-actions > button { margin: 0; }
   .dial-row-actions .dial-more-select { min-width: 108px; min-height: 28px; margin: 0; padding: 4px 8px; }
-  #serviceTable { table-layout: fixed; }
+  /* 行内修改拨号地址：控件自动换行，窄屏下不撑宽卡片。 */
+  #dialRows tr.dial-edit-row > td { white-space: normal; background: var(--filebox); }
+  .dial-edit { display: grid; gap: 6px; min-width: 0; }
+  .dial-edit-title { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+  .dial-edit-old { color: var(--muted); font-weight: 400; }
+  .dial-edit .dial-edit-input { flex: 1 1 240px; min-width: 0; max-width: 420px; }
+  .dial-edit-check { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .dial-edit-cert { min-width: 0; max-width: 200px; }
+  .dial-edit [hidden] { display: none !important; }
+  .dial-edit button, .dial-edit .d-note { margin: 0; }
+  .dial-edit .d-note { word-break: normal; overflow-wrap: anywhere; }
+  @media (max-width: 640px) {
+    .dial-row-actions { flex-wrap: wrap; }
+    #dialRows td.jar { max-width: none; white-space: normal; overflow-wrap: anywhere; }
+  }
+  /* 表格在隐藏状态下渲染时量不到卡片宽度，由样式先撑满卡片并保住最小宽度；手机卡片布局不设最小宽度。 */
+  #serviceTable { table-layout: fixed; min-width: 1098px; }
+  .service-list-island.reordering #serviceTable { min-width: 1060px; }
   #serviceTable td { overflow: hidden; text-overflow: ellipsis; }
   #serviceTable tbody > tr:nth-child(odd) > td { background: var(--panel); }
   #serviceTable tbody > tr:nth-child(even) > td { background: var(--stripe); }
@@ -315,7 +332,7 @@
   :is(#serviceFileTreeBody, #webFileTreeBody, #ngFileTreeBody) button:is(.danger, [data-cfg-tree-action="delete"], [data-tree-action="delete"], [data-ng-tree-action="delete"], [data-ng-tree-action="delete-dir"]) { color: var(--bad); }
   .dial-cert-label { display: inline-block; border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; margin-right: 4px; color: var(--text); font-size: 12px; cursor: pointer; }
   .dial-cert-label:hover { border-color: var(--accent); color: var(--accent); }
-  #dialCertWrap[hidden] { display: none !important; }
+  #dialCertWrap[hidden], #dialAddBar[hidden] { display: none !important; }
   .backup-more { display: inline-block; vertical-align: middle; margin-left: 4px; }
   .backup-more > summary { display: inline-block; list-style: none; border: 1px solid var(--border); background: var(--panel); border-radius: 9px; padding: 5px 10px; color: var(--text); font-size: 12px; cursor: pointer; }
   .backup-more > summary::-webkit-details-marker { display: none; }
@@ -372,7 +389,7 @@
   .jdk-cert-picker button { flex: 0 0 auto; margin: 0; white-space: nowrap; }
   .jdk-cert-picker .file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
   .form-grid .chk label { margin: 0; }
-  .form-grid .chk[hidden] { display: none; }
+  .form-grid .chk[hidden], .form-grid > [hidden] { display: none; }
   #ct_detail:empty, #ce_detail:empty { display: none; }
   .sind { font-size: 10px; color: var(--accent); margin-left: 2px; }
   th.sortable { cursor: pointer; user-select: none; }
@@ -516,6 +533,39 @@
   .redis-form select { width: 100%; }
   .redis-advanced { margin: 10px 0; }
   .redis-advanced summary { cursor: pointer; font-size: 13px; margin-bottom: 8px; }
+  .redis-view-bar { margin: 8px 0; }
+  .redis-sep-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .redis-sep-label select { margin: 0; }
+  .redis-tree { --redis-indent: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); max-height: 360px; overflow-y: auto; overflow-x: hidden; width: 100%; max-width: 100%; }
+  .redis-tree-empty { padding: 14px 12px; color: var(--muted); font-size: 12.5px; }
+  .redis-tree-item, .redis-tree-group { min-width: 0; max-width: 100%; }
+  .redis-tree-row { display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 3px 8px 3px calc(8px + var(--depth, 0) * var(--redis-indent)); border-top: 1px solid var(--border); }
+  .redis-tree > .redis-tree-item:first-child > .redis-tree-row { border-top: 0; }
+  .redis-tree-row:hover { background: var(--hover); }
+  .redis-tree-row.active { background: var(--selected); }
+  .drawer .d-body .redis-tree button.redis-tree-name { display: flex; align-items: center; gap: 5px; flex: 1 1 0; min-width: 0; margin: 0; padding: 4px; border: 0; border-radius: 6px; background: transparent; box-shadow: none; color: var(--text); font-size: 12.5px; font-weight: 500; text-align: left; overflow: hidden; }
+  .drawer .d-body .redis-tree .redis-tree-folder > button.redis-tree-name { font-weight: 600; }
+  .drawer .d-body .redis-tree button.redis-tree-name:hover:not(:disabled) { color: var(--accent); box-shadow: none; }
+  .redis-tree-row.active > button.redis-tree-name { color: var(--accent); font-weight: 600; }
+  .redis-tree-caret { flex: 0 0 12px; width: 12px; text-align: center; color: var(--muted); font-size: 11px; }
+  .redis-tree-icon { flex: 0 0 auto; font-size: 12px; line-height: 1; }
+  .redis-tree-label { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .redis-tree-folder .redis-tree-label { font-family: inherit; font-size: 12.5px; }
+  .redis-tree-label em { font-style: italic; color: var(--muted); font-family: inherit; }
+  .redis-tree-meta { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--stripe); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .redis-tree-type { flex: 0 0 auto; padding: 1px 6px; border-radius: 6px; background: var(--stripe); color: var(--muted); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; font-weight: 500; white-space: nowrap; }
+  .redis-tree-row.active .redis-tree-type { background: var(--panel); color: var(--accent); }
+  .redis-tree-open { flex: 0 0 auto; color: var(--accent); font-size: 11.5px; font-weight: 500; white-space: nowrap; padding-left: 2px; }
+  .drawer .d-body .redis-tree button.redis-tree-act { flex: 0 0 auto; margin: 0; padding: 2px 7px; border-radius: 7px; font-size: 11.5px; white-space: nowrap; }
+  .drawer .d-body .redis-tree button.redis-tree-add { color: var(--tree-add); border-color: transparent; background: var(--ok-bg); }
+  .drawer .d-body .redis-tree button.redis-tree-add:hover:not(:disabled) { border-color: var(--tree-add); }
+  tr.redis-list-active > td { background: var(--selected); }
+  @media (max-width: 640px) {
+    .redis-tree { --redis-indent: 10px; }
+    .redis-tree-row { gap: 4px; padding-right: 6px; padding-left: calc(6px + var(--depth, 0) * var(--redis-indent)); }
+    .drawer .d-body .redis-tree button.redis-tree-act { padding: 2px 5px; font-size: 11px; }
+    .redis-tree-open { font-size: 11px; }
+  }
   .d-note { color: var(--muted); font-size: 12px; word-break: break-all; margin-bottom: 8px; }
   .d-hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   .logpre { flex: 1; min-height: 0; min-width: 0; overflow: auto; margin: 0; padding: 14px 10px; font-size: 12px; line-height: 1.5;
@@ -550,7 +600,14 @@
   #progPct { flex:0 0 auto; white-space: nowrap; color: #9ca3af; }
   #progConcurrency { flex:0 0 auto; white-space:nowrap; color:#9ca3af; font-size:10px; font-weight:400; padding:2px 5px; border:1px solid #374151; border-radius:5px; }
   #progConcurrency[hidden] { display:none; }
+  #progPause { flex:0 0 auto; min-height:26px; margin-right:0; padding:2px 9px; border-color:#93c5fd; background:#172554; color:#bfdbfe; }
   #progCancel { flex:0 0 auto; min-height:26px; padding:2px 9px; border-color:#fca5a5; background:#451a1a; color:#fecaca; }
+  /* Narrow screens: the label gets a row of its own, above the numbers and the buttons. */
+  @media (max-width: 640px) {
+    .p-label { flex-wrap: wrap; justify-content: flex-end; gap: 6px 8px; }
+    .p-label #progText { flex: 1 1 100%; }
+    #progPct { margin-right: auto; }
+  }
   #downloadPanel { position:fixed; top:72px; right:12px; z-index:31; width:min(430px,calc(100vw - 24px)); max-height:min(520px,calc(100vh - 88px)); overflow:auto; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 36px rgba(0,0,0,.24); padding:12px; }
   #downloadPanel[hidden] { display:none; }
   .download-panel-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
@@ -563,6 +620,22 @@
   .download-item button { margin:5px 0 0; padding:4px 8px; font-size:11px; }
   .command-history-list { display:grid; gap:5px; margin:7px 0 10px; max-height:170px; overflow:auto; }
   .command-history-list button { display:block; width:100%; margin:0; padding:5px 8px; text-align:left; font:12px ui-monospace,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .command-history-item { display:flex; align-items:center; gap:4px; min-width:0; }
+  .command-history-item > .command-history-pick { flex:1 1 auto; min-width:0; width:auto; }
+  .command-history-item > .command-history-del { flex:0 0 auto; width:auto; padding:4px 8px; text-align:center; font-family:inherit; color:var(--muted); }
+  .command-history-item > .command-history-del:hover { color:var(--bad); border-color:var(--bad); }
+  .db-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; min-width:0; }
+  .db-card-head > strong { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+  .db-card-close { flex:0 0 auto; margin:0; padding:2px 7px; min-height:24px; line-height:1.2; font-size:13px; color:var(--muted); }
+  .db-card-close:hover { color:var(--bad); border-color:var(--bad); }
+  .db-filter-list { display:grid; gap:8px; margin:8px 0; min-width:0; }
+  .db-filter-row { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.95fr) minmax(0,1.2fr) auto; gap:8px; align-items:end; min-width:0; }
+  .db-filter-row label { display:block; font-size:12px; color:var(--muted); margin-bottom:3px; }
+  .db-filter-row select, .db-filter-row input { width:100%; min-width:0; max-width:100%; margin:0; }
+  .db-filter-row button { margin:0; min-height:30px; white-space:nowrap; }
+  @media (max-width: 640px) {
+    .db-filter-row { grid-template-columns:minmax(0,1fr); }
+  }
   .output-panel { position: relative; min-width: 0; }
   .output-panel > .output-copy { position:absolute; top:7px; right:7px; z-index:2; margin:0; padding:3px 6px; min-width:27px; min-height:24px; font-size:15px; line-height:1; color:#d1e3f8; background:#26364f; border-color:#526683; }
   .output-panel > .output-copy[hidden] { display:none; }
@@ -579,6 +652,7 @@
   .p-bar { height: 6px; background: rgba(255,255,255,.18); border-radius: 3px; overflow: hidden; }
   .p-fill { height: 100%; background: #60a5fa; border-radius: 3px; width: 0%; transition: width .15s; }
   .p-fill.indet { animation: indet 1.2s infinite linear; transition: none; }
+  .p-fill.paused { background: #f59e0b; animation: none; }
   @keyframes indet { from { margin-left: -30%; } to { margin-left: 100%; } }
   #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #111827; color: #fff;
     padding: 9px 18px; border-radius: 8px; font-size: 13px; display: none; z-index: 31; max-width: calc(100vw - 24px); max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
@@ -740,6 +814,7 @@
   .seg > button:hover:not(:disabled) { box-shadow: none; color: var(--text); background: var(--hover); }
   .seg > button[aria-pressed="true"] { background: var(--selected); color: var(--accent); }
   .seg > button.seg-bad { color: var(--bad); }
+  .seg > button.seg-bad[aria-pressed="true"] { background: var(--bad-bg); color: var(--bad); }
 
   /* 顶栏与侧栏 */
   .header-control-group { border-color: transparent; background: transparent; padding: 0; }
@@ -801,7 +876,7 @@
   #serviceTable .svc-actions .svc-action-row button { flex: 0 0 auto; margin: 0; min-height: 27px; padding: 3px 7px; border: 1px solid transparent; border-radius: 8px; font-size: 12px; }
   .service-list-island.reordering .svc-action-row { visibility: hidden; }
   @media (max-width: 640px) {
-    #serviceTable { width: 100% !important; }
+    #serviceTable { width: 100% !important; min-width: 0 !important; }
     #serviceTable, #serviceTable tbody, #serviceTable tr, #serviceTable td { display: block; }
     #serviceTable thead, #serviceTable colgroup { display: none; }
     #serviceTable tbody > tr[data-service] { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 2px 6px; padding: 9px 2px; border-bottom: 1px solid var(--border); }
@@ -921,6 +996,7 @@
   .disk-usage .physical-disk-track span { display: block; height: 100%; }
   .disk-usage small { color: var(--muted); white-space: nowrap; }
   .disk-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .disk-modes { margin-bottom: 12px; }
   .disk-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; color: var(--muted); font-size: 12px; }
   .disk-suggest button { margin: 0; padding: 2px 9px; }
   .disk-browse { margin-top: 8px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--filebox); }
@@ -932,6 +1008,15 @@
   .disk-dir .disk-dir-name { flex: 1 1 auto; min-width: 0; padding: 3px 4px; border: 0; background: transparent; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .disk-dir small { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
   .disk-newdir { margin-top: 8px; }
+  .tune-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tune-summary > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 11px; background: var(--filebox); font-size: 12px; }
+  .tune-summary b { font-size: 17px; font-variant-numeric: tabular-nums; }
+  .tune-summary small { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+  .tune-left { margin: 8px 0 10px; color: var(--muted); font-size: 12px; }
+  .tune-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: -2px 0 12px; color: var(--muted); font-size: 12px; }
+  .tune-presets button { margin: 0; padding: 2px 9px; }
+  .tune-duration { padding-top: 12px; border-top: 1px solid var(--border); }
+  @media (max-width: 560px) { .tune-summary { grid-template-columns: minmax(0, 1fr); } }
   .notice-ok { margin: 0 0 10px; padding: 9px 13px; border: 1px solid var(--ok); border-radius: 10px; background: var(--ok-bg); color: var(--ok); font-size: 12.5px; overflow-wrap: anywhere; }
   .notice-bad { margin: 12px 0 4px; padding: 10px 13px; border: 1px solid var(--bad); border-radius: 10px; background: var(--bad-bg); font-size: 12.5px; line-height: 1.6; }
   .notice-bad b { color: var(--bad); }
@@ -1021,6 +1106,16 @@
   .audit-detail-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-weight: 600; }
   .audit-detail-block pre { margin: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--filebox); white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; max-height: 360px; overflow: auto; }
   .mcp-guide-dialog { width: min(1000px, calc(100vw - 28px)); max-height: min(92vh, 1100px); }
+  .mcp-row-actions { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .mcp-row-actions > button { margin: 0; }
+  #mcpRows tr.mcp-edit-row > td { background: var(--filebox); }
+  .mcp-rename { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  .mcp-rename .mcp-rename-input { flex: 1 1 150px; min-width: 120px; max-width: 260px; }
+  .mcp-rename button, #mcpRows .mcp-rename-note { margin: 0; }
+  #mcpRows .mcp-rename-note { color: var(--bad); white-space: normal; word-break: normal; overflow-wrap: anywhere; }
+  @media (max-width: 640px) {
+    .mcp-row-actions { flex-wrap: wrap; white-space: normal; }
+  }
   .md-doc { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
   .md-doc h1 { font-size: 20px; margin: 4px 0 10px; }
   .md-doc h2 { font-size: 17px; margin: 22px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
@@ -1351,7 +1446,7 @@
   <form id="createAccountForm" class="account-dialog-body" onsubmit="event.preventDefault();createAccount()">
     <label>用户名（3–32 位字母、数字、点、下划线或横线）<input id="newAccountName" autocomplete="off" required></label>
     <label>角色<select id="newAccountRole" onchange="updateAccountRoleHint()"><option value="developer">开发</option><option value="operator">运维</option></select></label>
-    <div id="accountRoleHint" class="d-note">开发：新增机器和服务、新增及编辑数据库连接，管理文件与备份、清空服务日志、操作反向代理，并可修改数据库数据及执行 MySQL/Oracle SQL。</div>
+    <div id="accountRoleHint" class="d-note">开发：新增机器和服务、新增及编辑网络数据库连接（SQLite 本地文件连接仅限管理账号配置），管理文件与备份、清空服务日志、操作反向代理，并可修改数据库数据及执行已配置 SQL 数据库（含 SQLite）查询与写入。</div>
     <label>初始密码（默认 123456789，可修改）<input id="newAccountPassword" type="password" autocomplete="new-password" minlength="8" value="123456789" required></label>
     <p class="d-note">新账号默认不显示机器；创建后在账号列表分配机器查看权限。</p>
     <div class="account-dialog-actions"><button type="button" onclick="closeAccountDialog('createAccountDialog')">取消</button><button class="primary" data-role-action="accounts.manage" type="submit">创建账号</button></div>
@@ -1423,7 +1518,7 @@
 
 <div class="drawer" id="diskDrawer" role="dialog" aria-modal="true" aria-labelledby="diskTitle">
   <div class="d-resize" onmousedown="startResize(event, 'diskDrawer')"></div>
-  <div class="d-head"><strong id="diskTitle">磁盘</strong><span><button data-icon="↻" onclick="loadDisks()">刷新</button><button onclick="closeDrawers()">关闭</button></span></div>
+  <div class="d-head"><strong id="diskTitle">磁盘</strong><span><button id="diskRefreshBtn" data-icon="↻" onclick="loadDisks()">刷新</button><button onclick="closeDrawers()">关闭</button></span></div>
   <div class="d-body" id="diskBody"></div>
 </div>
 
@@ -1431,6 +1526,12 @@
   <div class="d-resize" onmousedown="startResize(event, 'sysPkgDrawer')"></div>
   <div class="d-head"><strong id="sysPkgTitle">安装系统包</strong><span><button data-icon="↻" onclick="loadSystemPackages()">刷新</button><button onclick="closeDrawers()">关闭</button></span></div>
   <div class="d-body" id="sysPkgBody"></div>
+</div>
+
+<div class="drawer" id="resourceTuneDrawer" role="dialog" aria-modal="true" aria-labelledby="resourceTuneTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'resourceTuneDrawer')"></div>
+  <div class="d-head"><strong id="resourceTuneTitle">资源使用率</strong><span><button onclick="closeDrawers()">关闭</button></span></div>
+  <div class="d-body" id="resourceTuneBody"></div>
 </div>
 
 <div class="drawer" id="serviceMetricsDrawer" role="dialog" aria-modal="true" aria-labelledby="serviceMetricsTitle">
@@ -1451,7 +1552,7 @@
 <input type="file" id="importFile" accept=".json" style="display:none">
 <input type="file" id="batchUpFile" style="display:none">
 <div id="prog">
-  <div class="p-label"><span id="progText"></span><span id="progPct"></span><span id="progConcurrency" hidden></span><button id="progCancel" type="button" onclick="cancelCurrentUpload()" hidden>终止上传</button></div>
+  <div class="p-label"><span id="progText"></span><span id="progPct"></span><span id="progConcurrency" hidden></span><button id="progPause" type="button" onclick="togglePauseCurrentUpload()" hidden>暂停上传</button><button id="progCancel" type="button" onclick="cancelCurrentUpload()" hidden>终止上传</button></div>
   <div class="p-bar"><div class="p-fill" id="progFill"></div></div>
 </div>
 <div id="downloadPanel" hidden aria-label="下载列表"><div class="download-panel-head"><strong>下载列表</strong><button type="button" onclick="clearDownloadHistory()">清空记录</button><button type="button" onclick="toggleDownloadPanel(false)">关闭</button></div><div id="downloadItems" class="d-note">暂无下载记录</div></div>
@@ -1476,6 +1577,7 @@
 <script src="assets/app/nacos-service.js"></script>
 <script src="assets/app/container-service.js"></script>
 <script src="assets/app/machine-info.js"></script>
+<script src="assets/app/resource-tune.js"></script>
 <script src="assets/app/disks.js"></script>
 <script src="assets/app/system-packages.js"></script>
 <script src="assets/app/server-info.js"></script>

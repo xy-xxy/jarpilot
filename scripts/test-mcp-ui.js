@@ -51,6 +51,23 @@ window.fetch = async (url, options = {}) => {
     mcpTest.state.tokens = [item, ...mcpTest.state.tokens];
     return response({ token: 'jpmcp_TESTTOKENWXYZ', item }, 201);
   }
+  if (url.startsWith('/api/mcp/tokens/') && url.endsWith('/reset') && request.method === 'POST') {
+    const id = url.slice('/api/mcp/tokens/'.length, -'/reset'.length);
+    const target = mcpTest.state.tokens.find(t => t.id === id);
+    if (!target) return response({ error: '令牌不存在' }, 404);
+    if (target.expired) return response({ error: '该令牌已过期，请撤销后重新生成' }, 400);
+    target.hint = 'R999';
+    delete target.last_used_at;
+    delete target.last_ip;
+    return response({ token: 'jpmcp_RESETTOKENR999', item: { ...target } });
+  }
+  if (url.startsWith('/api/mcp/tokens/') && !url.endsWith('/reset') && request.method === 'PUT') {
+    const id = url.slice('/api/mcp/tokens/'.length);
+    const target = mcpTest.state.tokens.find(t => t.id === id);
+    if (!target) return response({ error: '令牌不存在' }, 404);
+    target.name = request.body.name.trim();
+    return response({ item: { ...target } });
+  }
   if (url.startsWith('/api/mcp/tokens/') && request.method === 'DELETE') {
     mcpTest.state.tokens = mcpTest.state.tokens.filter(t => '/api/mcp/tokens/' + t.id !== url);
     return response({ result: 'deleted' });
@@ -70,6 +87,7 @@ window.fetch = async (url, options = {}) => {
       { time: '2026-11-27 11:58:03', username: 'admin', role: 'admin', ip: '10.0.0.7', method: 'END', path: '/api/nodes/n1/terminal/r1', command_id: 'r1', status: 200, duration_ms: 3000, exit: { code: 0 } },
       { time: '2026-11-27 11:58:00', username: 'admin', role: 'admin', ip: '10.0.0.7', method: 'POST', path: '/api/nodes/n1/terminal/start', command_id: 'r1', status: 200 }] });
   if (url.startsWith('/api/audit')) return response({ entries: [
+    ...(mcpTest.extraAudit || []),
     { time: '2026-11-27 12:00:02', username: 'admin', role: 'admin', ip: '10.0.0.7', method: 'MCP', path: '/api/nodes/n1/services', tool: '列出机器上的服务', via: 'MCP · 运维助手 <b>x</b>', status: 200 },
     { time: '2026-11-27 12:00:01', username: 'admin', role: 'admin', ip: '10.0.0.7', method: 'POST', path: '/api/nodes/n1/services/app/restart', via: 'MCP · 运维助手', status: 200 },
     { time: '2026-11-27 12:00:00', username: 'admin', role: 'admin', ip: '10.0.0.8', method: 'POST', path: '/api/nodes/n1/services/app/stop', status: 200 },
@@ -171,7 +189,7 @@ const run = `<script>
   assert(created && created.body.username === 'ops1' && created.body.read_only === true && created.body.expires_days === 30 && created.body.name === '张三的 Claude Code', 'token request wrong: ' + JSON.stringify(created && created.body));
   await until(() => el('mcpToken'), 'issued token not shown');
   const issued = el('mcpIssued').textContent;
-  assert(el('mcpToken').textContent === 'jpmcp_TESTTOKENWXYZ' && issued.includes('只显示这一次') && issued.includes('只读'), 'issued panel incomplete');
+  assert(el('mcpToken').textContent === 'jpmcp_TESTTOKENWXYZ' && issued.includes('只显示这一次') && issued.includes('重置密钥') && issued.includes('只读'), 'issued panel incomplete');
   assert(el('mcpCfg0').textContent.startsWith('claude mcp add --transport http jarpilot ') && el('mcpCfg0').textContent.includes('Authorization: Bearer jpmcp_TESTTOKENWXYZ'), 'Claude Code command wrong: ' + el('mcpCfg0').textContent);
   const json = JSON.parse(el('mcpCfg1').textContent);
   assert(json.mcpServers.jarpilot.type === 'http' && json.mcpServers.jarpilot.url.endsWith('/mcp') && json.mcpServers.jarpilot.headers.Authorization === 'Bearer jpmcp_TESTTOKENWXYZ', 'JSON config wrong');
@@ -245,10 +263,74 @@ const run = `<script>
   assert(!el('auditDetailDialog').open, 'detail does not close');
   el('auditFilter').value = ''; auditFilterChanged();
 
+  // Inline rename: Escape cancels without closing #mcpDrawer, empty check, draft survives refresh, XSS stays literal.
+  const rowOf = id => el('mcpRows').querySelector('tr[data-id="' + id + '"]');
+  const btnOf = (id, label) => [...rowOf(id).querySelectorAll('button')].find(b => b.textContent === label);
+  btnOf('t1', '改名').click(); await sleep(0);
+  let renameInput = rowOf('t1').querySelector('.mcp-rename-input');
+  assert(renameInput && document.activeElement === renameInput && renameInput.value.includes('<img src=x'), 'inline rename did not prefill and focus');
+  renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await sleep(0);
+  assert(!el('mcpRows').querySelector('.mcp-rename-input') && el('mcpDrawer').classList.contains('open'), 'Escape did not cancel inline rename or unexpectedly closed #mcpDrawer');
+
+  btnOf('t1', '改名').click(); await sleep(0);
+  renameInput = rowOf('t1').querySelector('.mcp-rename-input');
+  // Unchanged name exits without sending PUT.
+  btnOf('t1', '保存').click(); await sleep(0);
+  assert(!el('mcpRows').querySelector('.mcp-rename-input') && !mcpTest.calls.some(c => c.url === '/api/mcp/tokens/t1' && c.method === 'PUT'), 'unchanged rename should not send PUT');
+
+  btnOf('t1', '改名').click(); await sleep(0);
+  renameInput = rowOf('t1').querySelector('.mcp-rename-input');
+  renameInput.value = '   ';
+  btnOf('t1', '保存').click(); await sleep(0);
+  assert(rowOf('t1').querySelector('.mcp-rename-note').textContent.includes('不能为空') && !mcpTest.calls.some(c => c.url === '/api/mcp/tokens/t1' && c.method === 'PUT'), 'empty rename validation failed');
+
+  // Typing clears error and survives periodic reload (even when sibling rows change, including an expired token).
+  renameInput.value = '草稿名称 <img src=x onerror="window.mcpInjected=1">';
+  renameInput.dispatchEvent(new Event('input', { bubbles: true }));
+  renameInput.focus();
+  renameInput.setSelectionRange(1, 3);
+  mcpTest.state.tokens.push(token('t_exp', '已过期令牌', { expires_at: '2026-11-01T00:00:00Z', expired: true, hint: '0000' }));
+  await reloadMCP(); await sleep(0);
+  assert(document.activeElement === renameInput && renameInput.value.startsWith('草稿名称 <img') && renameInput.selectionStart === 1 && renameInput.selectionEnd === 3, 'periodic refresh destroyed inline rename input or focus');
+  const expResetBtn = btnOf('t_exp', '重置密钥');
+  assert(expResetBtn && expResetBtn.disabled && expResetBtn.title.includes('已过期'), 'expired token reset button is not disabled');
+
+  renameInput.value = '新运维令牌 <img src=x onerror="window.mcpInjected=1">';
+  renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await until(() => !el('mcpRows').querySelector('.mcp-rename-input'), 'rename did not finish');
+  const renameCall = mcpTest.calls.find(c => c.url === '/api/mcp/tokens/t1' && c.method === 'PUT');
+  assert(renameCall && renameCall.body.name === '新运维令牌 <img src=x onerror="window.mcpInjected=1">', 'PUT rename call wrong: ' + JSON.stringify(renameCall));
+  assert(!window.mcpInjected && !el('mcpRows').querySelector('img') && rowOf('t1').textContent.includes('新运维令牌 <img'), 'renamed token missing or became markup');
+
+  // Reset secret: cancel confirm sends nothing; confirming displays one-time rotated banner, updates hint & clears last_used_at.
+  mcpTest.confirmAnswer = false;
+  btnOf('t1', '重置密钥').click(); await sleep(0);
+  assert(mcpTest.confirms.at(-1).includes('新运维令牌') && mcpTest.confirms.at(-1).includes('原密钥') && !mcpTest.calls.some(c => c.url === '/api/mcp/tokens/t1/reset'), 'cancelled reset still sent');
+  mcpTest.confirmAnswer = true;
+  btnOf('t1', '重置密钥').click();
+  await until(() => el('mcpToken') && el('mcpToken').textContent === 'jpmcp_RESETTOKENR999', 'reset secret banner not shown');
+  assert(el('mcpIssued').textContent.includes('密钥已重置') && el('mcpCfg0').textContent.includes('Bearer jpmcp_RESETTOKENR999') && JSON.parse(el('mcpCfg1').textContent).mcpServers.jarpilot.headers.Authorization === 'Bearer jpmcp_RESETTOKENR999', 'reset banner or configs wrong');
+  assert(rowOf('t1').textContent.includes('…R999') && rowOf('t1').textContent.includes('未使用') && !rowOf('t1').textContent.includes('10.0.0.7'), 'reset did not update hint or clear last_used_at');
+  // Renaming while #mcpIssued is open updates the banner's token name without losing the displayed secret.
+  btnOf('t1', '改名').click(); await sleep(0);
+  rowOf('t1').querySelector('.mcp-rename-input').value = '轮换后令牌';
+  btnOf('t1', '保存').click();
+  await until(() => !el('mcpRows').querySelector('.mcp-rename-input'), 'second rename did not finish');
+  assert(el('mcpIssued').textContent.includes('令牌「轮换后令牌」密钥已重置') && el('mcpToken').textContent === 'jpmcp_RESETTOKENR999', 'renaming did not sync open #mcpIssued banner');
+
+  // Audit labels for rename and reset.
+  mcpTest.extraAudit = [
+    { time: '2026-11-27 12:05:01', username: 'admin', role: 'admin', ip: '10.0.0.8', method: 'POST', path: '/api/mcp/tokens/t1/reset', status: 200, result: '新运维令牌（账号 admin，新尾号 …R999）' },
+    { time: '2026-11-27 12:05:00', username: 'admin', role: 'admin', ip: '10.0.0.8', method: 'PUT', path: '/api/mcp/tokens/t1', status: 200, result: '旧令牌 -> 新运维令牌（账号 admin）' },
+  ];
+  await renderAudit(); await sleep(0);
+  assert(auditRows()[0].textContent.includes('重置 MCP 令牌密钥') && auditRows()[0].textContent.includes('…R999'), 'audit label for reset missing: ' + auditRows()[0].textContent);
+  assert(auditRows()[1].textContent.includes('修改 MCP 令牌名称') && auditRows()[1].textContent.includes('旧令牌 -> 新运维令牌'), 'audit label for rename missing: ' + auditRows()[1].textContent);
+
   // Revoking asks and deletes.
   await revokeMCPToken('t1'); await sleep(0);
   assert(mcpTest.confirms.at(-1).includes('撤销令牌') && mcpTest.calls.some(call => call.method === 'DELETE' && call.url === '/api/mcp/tokens/t1'), 'revoke not confirmed or sent');
-  await until(() => !el('mcpRows').textContent.includes('旧令牌'), 'revoked token still listed');
+  await until(() => !el('mcpRows').textContent.includes('轮换后令牌') && !el('mcpToken'), 'revoked token still listed or issued banner still open');
 
   applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer);
   parent.document.documentElement.setAttribute('data-mcp-test', 'PASS');

@@ -57,9 +57,23 @@ func sqlOpenWithTimeout(c proto.DBConn, ioTimeout time.Duration) (*sql.DB, error
 	}
 	var driver, dsn string
 	switch c.Type {
-	case "mysql":
+	case "mysql", "mariadb":
 		driver = "mysql"
 		dsn = mysqlDSN(c, ioTimeout)
+	case "sqlite":
+		if _, err := checkSQLiteExistingFile(c.DBName); err != nil {
+			return nil, err
+		}
+		if !sqliteDriverAvailable {
+			return nil, fmt.Errorf("32 位 Windows Agent 暂不内置 SQLite 查询引擎，请使用 64 位 Agent")
+		}
+		dsn, err := sqliteFileURI(c.DBName)
+		if err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), sqlConnTimeout)
+		defer cancel()
+		return openSQLiteDB(ctx, dsn)
 	case "oracle":
 		driver = "oracle"
 		dsn = goora.BuildUrl(c.Host, c.Port, c.DBName, c.User, c.Password, nil)
@@ -106,6 +120,9 @@ func validateDMConn(c proto.DBConn) error {
 }
 
 func sqlPing(c proto.DBConn) (map[string]any, error) {
+	if c.Type == "sqlite" && !sqliteDriverAvailable {
+		return sqlitePingHeaderOnly(c)
+	}
 	db, err := sqlOpen(c)
 	if err != nil {
 		return map[string]any{"ok": false, "error": redactSQLDataError(c, err).Error()}, nil
@@ -129,6 +146,12 @@ func sqlPing(c proto.DBConn) (map[string]any, error) {
 		q = "SHOW server_version"
 	case "sqlserver":
 		q = "SELECT @@VERSION"
+	case "sqlite":
+		var schemaVer int
+		if schemaErr := db.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&schemaVer); schemaErr != nil {
+			return map[string]any{"ok": false, "error": redactSQLDataError(c, schemaErr).Error()}, nil
+		}
+		q = "SELECT 'SQLite ' || sqlite_version()"
 	}
 	_ = db.QueryRowContext(ctx, q).Scan(&ver)
 	ver = strings.TrimSpace(strings.SplitN(ver, "\n", 2)[0])
@@ -158,6 +181,11 @@ func sqlQuery(c proto.DBConn, query string) (result map[string]any, err error) {
 	query = strings.TrimSpace(strings.TrimRight(query, ";"))
 	if query == "" {
 		return nil, fmt.Errorf("请输入 SQL")
+	}
+	if c.Type == "sqlite" {
+		if err := validateSQLiteStatement(query); err != nil {
+			return nil, err
+		}
 	}
 	db, err := sqlOpenWithTimeout(c, sqlSingleIOTimeout)
 	if err != nil {

@@ -132,6 +132,8 @@ function setNodeTab(key) {
   nodeTab = key;
   const node = nodes.find(n => n.id === selId);
   if (node) renderNodeTabs(node);
+  // A hidden panel has no width to measure; size the table the moment its tab shows.
+  if (visibleNodeTab() === 'services') applyServiceColumnWidths();
   if (key === 'history') loadHistory();
   if (key === 'proxy') loadNgRow(true);
 }

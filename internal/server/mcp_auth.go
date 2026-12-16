@@ -59,14 +59,15 @@ func (a *apiServer) tokenPrincipal(t mcpToken) (principal, error) {
 		return principal{}, errMCPToken
 	}
 	return principal{Username: u.Username, Role: a.accounts.baseRole(u.Role), RoleID: u.Role, Hash: u.Hash,
-		MCPToken: t.ID, MCPName: t.Name, ReadOnly: t.ReadOnly}, nil
+		MCPToken: t.ID, MCPName: t.Name, MCPHash: t.Hash, ReadOnly: t.ReadOnly}, nil
 }
 
 // refreshMCPPrincipal checks again, before each request a tool sends, that
-// MCP is on and the token and its account still exist, and picks up the
-// account's current role: one MCP call can send many requests over minutes.
+// MCP is on and the token (including its current secret hash) and its account
+// still exist, and picks up the token's current name and account's current role:
+// one MCP call can send many requests over minutes.
 func (a *apiServer) refreshMCPPrincipal(p principal) (principal, error) {
-	t, err := a.mcp.current(p.MCPToken, time.Now())
+	t, err := a.mcp.current(p.MCPToken, p.MCPHash, time.Now())
 	if err != nil {
 		return principal{}, err
 	}

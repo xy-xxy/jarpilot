@@ -70,6 +70,12 @@ func validateDBConn(c proto.DBConn) error {
 	if !validDBType(c.Type) {
 		return fmt.Errorf("未知数据库类型 %q（%s）", c.Type, strings.Join(dbTypes, "/"))
 	}
+	if c.Type == "sqlite" {
+		if c.Port < 0 || c.Port > 65535 {
+			return fmt.Errorf("端口须为 0 至 65535")
+		}
+		return validateSQLitePath(c.DBName)
+	}
 	if strings.TrimSpace(c.Host) == "" || c.Port <= 0 || c.Port > 65535 {
 		return fmt.Errorf("主机必填，端口须为 1 至 65535")
 	}
@@ -106,6 +112,11 @@ func (m *DBManager) get(name string) (proto.DBConn, bool) {
 func (m *DBManager) Set(c proto.DBConn) error {
 	if err := validateDBConn(c); err != nil {
 		return err
+	}
+	if c.Type == "sqlite" {
+		if err := m.validateSQLiteTarget(c.DBName); err != nil {
+			return err
+		}
 	}
 	unlock := m.lockDBData(c.Name)
 	defer unlock()
@@ -151,6 +162,11 @@ func (m *DBManager) Rename(oldName string, c proto.DBConn) error {
 	}
 	if err := validateDBConn(c); err != nil {
 		return err
+	}
+	if c.Type == "sqlite" {
+		if err := m.validateSQLiteTarget(c.DBName); err != nil {
+			return err
+		}
 	}
 	names := []string{oldName, c.Name}
 	sort.Strings(names)
@@ -238,6 +254,10 @@ func (m *DBManager) PingExpected(name, expected string) (map[string]any, error) 
 	switch {
 	case c.Type == "redis":
 		return redisPing(c)
+	case c.Type == "mongodb":
+		return mongoPing(c)
+	case c.Type == "cache":
+		return cachePing(c)
 	case isSQLType(c.Type):
 		return sqlPing(c)
 	default:
@@ -280,6 +300,10 @@ func (m *DBManager) QueryExpected(name, query, expected string) (map[string]any,
 	switch {
 	case c.Type == "redis":
 		return redisQuery(c, query)
+	case c.Type == "mongodb":
+		return mongoQuery(c, query)
+	case c.Type == "cache":
+		return nil, fmt.Errorf("%s", errCacheConsoleUnsupported)
 	case isSQLType(c.Type):
 		return sqlQuery(c, query)
 	default:
@@ -295,6 +319,9 @@ func (m *DBManager) QueryBatchExpected(name, query, expected string) (map[string
 	c, _, err := m.getDataConn(name, expected, false)
 	if err != nil {
 		return nil, err
+	}
+	if c.Type == "cache" {
+		return nil, fmt.Errorf("%s", errCacheConsoleUnsupported)
 	}
 	if !isSQLType(c.Type) {
 		return nil, fmt.Errorf("批量事务只支持 SQL 数据库")

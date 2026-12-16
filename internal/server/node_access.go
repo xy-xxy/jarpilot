@@ -40,6 +40,9 @@ func (a *apiServer) canUseDialEndpoint(p principal, endpoint string, allowNew bo
 }
 
 func (a *apiServer) canViewOperationPath(p principal, path string) bool {
+	if p.Role != "admin" && isResourceTunePath(path) {
+		return false
+	}
 	if a.accounts == nil || p.Role == "admin" || a.accounts.allNodes(p.Username) {
 		return true
 	}

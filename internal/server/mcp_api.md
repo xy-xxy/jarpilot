@@ -23,7 +23,7 @@ Items marked `(unverified)` were not confirmed in code; check the response befor
 - **Node IDs**: local machines have 12 lowercase hex characters (Agent `node_id`). Child-server machines appear in `GET /api/nodes` as `<childID>~<childNodeID>`, where childID is 8 hex characters, and can nest (`a~b~node`). They use exactly the same `/api/nodes/{id}/...` endpoints, and the parent forwards them to the child, which applies its stored account's permissions. Exceptions: `POST /api/nodes/{child~id}/group` → 409, and only endpoints this server itself knows are forwarded.
 - **Names in paths**: service names match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`. Escape every path segment with `encodeURIComponent` (the UI does). The server splits the decoded path on `/`, so names containing `/` cannot be addressed. JDK, DB-connection, and role names are path segments too.
 - **Service scope** (file APIs): `""` = the service base directory (the JAR's directory or `workdir`). `web` / `web:N` = the Nth entry of `web_dirs`, where `web` means the first. Paths inside a scope are relative. Machine files use absolute paths.
-- **Capability flags**: `GET /api/nodes` returns per-machine booleans such as `safe_deploy`, `terminal_stream`, `machine_files`, `containers`, `disk_mount`, `system_packages`, `nacos_install`, `binary_service_install`, `web_backups`, `backup_notes`, `db_data`, and `file_download`. If the needed flag is false, the endpoint answers 400 or 409 with a message to upgrade the Agent.
+- **Capability flags**: `GET /api/nodes` returns per-machine booleans such as `safe_deploy`, `terminal_stream`, `machine_files`, `containers`, `disk_mount`, `system_packages`, `nacos_install`, `binary_service_install`, `web_backups`, `backup_notes`, `db_data`, `db_data_v2`, and `file_download`. If the needed flag is false, the endpoint answers 400 or 409 with a message to upgrade the Agent.
 - **Permissions**: each entry lists `act:` (the operation permission that non-GET requests need; `a|b` means either one), `menu:` (needed for GET), and these flags:
   - `admin-only`: only the super admin may mutate.
   - `upload`: the body may be up to 2 GiB.
@@ -363,17 +363,23 @@ The streamed protocol in detail:
 All disk endpoints require `mgr` (even GET), act machine.terminal, and the `disk_mount` capability.
 
 `GET /api/nodes/{id}/disks`: block devices.
-- Response `{supported, reason?, volumes:[{name, device, parent?, type, size, model?, fstype?, label?, uuid?, mount_point?, used?, available?, persistent?, configured_point?, action?:"mount"|"format"|"persist", blocked?}], filesystems?, suggested?}`.
+- Response `{supported, reason?, volumes:[{name, device, parent?, type, size, model?, fstype?, label?, uuid?, mount_point?, mount_read_only?, used?, available?, persistent?, configured_point?, action?:"mount"|"format"|"persist", actions?:["remount"|"unmount"|"reformat"|"persist"], blocked?}], filesystems?, suggested?}`.
+  - `action` retains legacy semantics (`"mount"` or `"format"` for unmounted volumes; `"persist"` for mounted volumes without `/etc/fstab`).
+  - `actions` is populated by newer Agents on safely manageable mounted data volumes (never on `/`, `/boot`, `/var`, system mounts, multi-mounted devices, or swap; volumes hosting the running Agent or containing child submounts only offer `"remount"` and optional `"persist"`).
+  - `mount_read_only` is `true` when `mountinfo` reports `ro` on the active mount or superblock.
 
 `POST /api/nodes/{id}/disks/dirs`: browse candidate mount points.
 - Body `{path}`. Response `{path, usable?, reason?, dirs:[{name, path, usable?, mounted?, reason?}], truncated?}`.
 
-`POST /api/nodes/{id}/disks/mount`: mount, format, or persist a volume. Timeout 35 minutes.
+`POST /api/nodes/{id}/disks/mount`: mount, format, persist, remount, unmount, or reformat a volume. Timeout 35 minutes.
 - Body `{device, size, uuid?, action, mount_point?, fstype?, confirm?, persistent?}`.
   - `size` and `uuid` must repeat the values from the list.
-  - `format` needs `fstype` and `confirm` = the device name.
-  - `persist` takes no mount_point.
-- Response `{device, mount_point, fstype, uuid, formatted?, persistent?, warning?}`.
+  - `action` is one of `"mount"`, `"format"`, `"persist"`, `"remount"`, `"unmount"`, `"reformat"` (as advertised by `action` or `actions`).
+  - `format` (blank disk) and `reformat` (mounted data disk; unmounts first, wipes all data) need `mount_point`, `fstype` (`"xfs"` or `"ext4"`), and `confirm` = the device name (`volume.name`).
+  - `remount` takes `mount_point` (same as current `mount_point` for in-place `mount -o remount,rw`, or a new empty/non-existent directory to unmount and move with automatic rollback on failure) and `persistent` (adds/updates or removes `/etc/fstab`).
+  - `unmount` unmounts the volume (`persistent: false` also removes its `/etc/fstab` entry; `persistent: true` keeps it).
+  - `persist` takes no `mount_point`.
+- Response `{device, mount_point, previous_point?, fstype, uuid, formatted?, unmounted?, persistent?, warning?}`.
 
 ## System packages (Linux)
 
@@ -477,9 +483,11 @@ All proxy endpoints: act proxy.manage, menu proxy (developers allowed).
 
 ## Databases
 
-Connections are stored on the Agent. Types come from the node's `db_types`; Agents that do not send it support redis, mysql, oracle, and dm, and postgresql and sqlserver are also recognised.
+Connections are stored on the Agent. Types come from the node's `db_types` (`0.68.2+`: `redis`, `mysql`, `mariadb`, `postgresql`, `oracle`, `sqlserver`, `dm`, `sqlite`, `mongodb`, `cache`; older Agents without `db_types` fall back to `redis`, `mysql`, `oracle`, and `dm`).
 - `expected` = the connection's `revision` from the list. It guards against concurrent edits; developers must send it on queries.
-- Developers may run SQL on SQL connections, add new connections, or edit with a matching `revision`. Other mutations need `mgr`.
+- Developers may run SQL on SQL connections (`mysql`, `mariadb`, `postgresql`, `oracle`, `sqlserver`, `dm`, `sqlite`), and add, edit, or rename non-`sqlite` connections with a matching `revision`, never Redis or MongoDB commands and never adding, editing, or renaming `sqlite` connections (`403`). Other mutations need `mgr`.
+- `cache` (InterSystems Caché, default port 1972) supports connection config, TCP `ping` (`version:"TCP 连通"`), and browser `/api/db-proxy` only, not `/query` or `/data`.
+- `sqlite` (`mgr` only to create/update/rename) has no network port (`host:""`, `port:0`, `db_name` = existing local absolute file path on the Agent machine outside the Agent data directory; no UNC paths, `?`/`#`, or `.`/`..` segments; `ATTACH`, `DETACH`, `VACUUM INTO`, and extension loading are blocked; will not auto-create missing files; cannot open `/api/db-proxy`; 32-bit `386` Agents support header-only `ping` without `/query` or `/data`).
 
 `GET /api/nodes/{id}/db`: list connections.
 - Response `{conns:[{name, type, host, port, user?, db_name?, revision}]}`. Passwords are blanked. menu database.
@@ -487,7 +495,7 @@ Connections are stored on the Agent. Types come from the node's `db_types`; Agen
 `POST /api/nodes/{id}/db`: create or update a connection.
 - Body `{name, type, host, port, user?, password?, password_set?:bool, db_name?, revision?, create_only?}`.
   - On update, `password_set:true` replaces the password (empty clears it). Otherwise the stored password is kept.
-  - `db_name` means: redis database number; mysql/postgresql/sqlserver database; oracle service name or SID; dm default schema.
+  - `db_name` means: `redis` database number; `mysql`/`mariadb`/`postgresql`/`sqlserver` database; `oracle` service name or SID; `dm` default schema; `sqlite` existing absolute file path (required); `mongodb` database (defaults to `admin`); `cache` Namespace.
 - act database.manage.
 
 `POST /api/nodes/{id}/db/{name}/rename`: rename a connection.
@@ -497,18 +505,19 @@ Connections are stored on the Agent. Types come from the node's `db_types`; Agen
 
 `GET /api/nodes/{id}/db/{name}/ping?expected=` (or POST `{expected}`): test the connection. Timeout 30 s.
 
-`POST /api/nodes/{id}/db/{name}/query`: run SQL or a Redis command. act database.query.
-- Body `{query* (at most 1 MiB (1048576 bytes); SQL, or a Redis command line), expected?, batch?:bool}`. Timeout 60 s; 210 s for batch.
-- SQL SELECT → `{columns, rows, truncated}` (at most 500 rows). Other SQL → `{affected, text}`. `batch` (2–200 statements in one transaction; needs `sql_batch`) → `{results:[…]}` (at most 500 rows across the batch). Redis → `{text}`.
+`POST /api/nodes/{id}/db/{name}/query`: run SQL, a Redis command, or a MongoDB command. act database.query.
+- Body `{query* (at most 1 MiB (1048576 bytes); SQL, a Redis command line, or a MongoDB command), expected?, batch?:bool}`. Timeout 60 s; 210 s for batch.
+- SQL SELECT → `{columns, rows, truncated}` (at most 500 rows). Other SQL → `{affected, text}`. `batch` (2–200 SQL statements in one transaction; SQL types only, needs `sql_batch`) → `{results:[…]}` (at most 500 rows across the batch). Redis → `{text}`. MongoDB (JSON `runCommand`, `show dbs|databases|collections|tables`, `db.getCollectionNames()`, or `db.<coll>.find/findOne/count/countDocuments(...)` with `.sort/.limit/.skip`; `batch` must be false) → `{columns, rows, truncated}`.
 
-`GET /api/nodes/{id}/db/{name}/data`: structured reads. Needs `db_data`.
-- Query: `op` = `tables`, `schema`, `rows`, `get`, or `scan`, plus `expected` and the parameters for the op:
+`GET /api/nodes/{id}/db/{name}/data`: structured reads. Needs `db_data` (`dm` visual tables, `op=count`, and `filters` also need `db_data_v2`; `mongodb`, `cache`, and 32-bit `sqlite` do not support `/data`).
+- Query: `op` = `tables`, `schema`, `rows`, `count` (`db_data_v2`), `get`, or `scan`, plus `expected` and the parameters for the op:
   - `table`; `limit` (1–200); `offset` (≤100000).
-  - `filter_column`, `filter_op` (eq|contains|is_null|not_null), `filter_value`.
+  - Single legacy filter: `filter_column`, `filter_op` (`eq|contains|is_null|not_null`), `filter_value`.
+  - V2 multi-condition / range filter (`db_data_v2`, mutually exclusive with `filter_column`/`filter_op`/`filter_value`): `filters` = JSON array `[{column, op, value?}]` (1–8 `AND` conditions), where `op` is `eq|ne|gt|gte|lt|lte|contains|starts_with|ends_with|is_null|not_null` (boolean/JSON columns reject range ops; non-text/non-JSON columns reject `contains`/`starts_with`/`ends_with`; `is_null`/`not_null` omit `value`).
   - `sort_column`, `sort_desc`.
   - Redis: `key`, `pattern`, `cursor`.
   - Each parameter at most once.
-- `rows` → `{…, rows, offset, limit, has_more, next_offset}`. `schema` → `{table, table_type, columns, primary_key, read_only_reason}`. `scan` → `{keys, cursor, expected, skipped_binary_or_large_keys}`. Every response adds `elapsed_ms`.
+- `rows` → `{…, rows, offset, limit, has_more, next_offset}`. `count` → `{table, total, expected}`. `schema` → `{table, table_type, columns, primary_key, read_only_reason}`. `scan` → `{keys, cursor, expected, skipped_binary_or_large_keys}`. Every response adds `elapsed_ms`.
 
 `POST /api/nodes/{id}/db/{name}/data`: structured writes. act database.manage.
 - Body `{op:"insert"|"update"|"delete"|"set"|"expire", expected*, table?, values?:{col:string|null}, row_token?, key?, value?, key_type?, entries?:[{field, value, score?}], ttl?:int}`.
@@ -547,10 +556,11 @@ Every non-GET `/api/*` request, except `/api/operations/*`, is an operation whil
 - No separate job ID is returned. The response of the original request is the result.
 - To follow one request, send the header `X-JarPilot-Client-Operation: <id>` (`[A-Za-z0-9-]`, at most 64 characters; anything else is ignored) on that request, and poll concurrently.
 
-OperationView: `{id:"<n>", client_id?, username, role, ip, method, path, started_at, phase, upload_bytes?, upload_total?, transfer_bytes?, transfer_total?, transfer_node?, transfer_workers?, transfer_workers_estimated?, current?, total?, cancellable, cancel_requested?}`.
+OperationView: `{id:"<n>", client_id?, username, role, ip, method, path, started_at, phase, upload_bytes?, upload_total?, transfer_bytes?, transfer_total?, transfer_node?, transfer_workers?, transfer_workers_estimated?, current?, total?, cancellable, cancel_requested?, pausable?, paused?}`.
 - `phase` is a Chinese text, such as `接收上传文件`, `执行中`, `正在部署 JAR：<node>`, or `正在分发到 <node>`.
 - `current`/`total` count machines in a batch.
-- `transfer_*` describes the file being copied to an Agent.
+- `transfer_*` describes the file being copied to an Agent or forwarded to a child controller.
+- `pausable`: the distribution can be paused now. `paused`: it is paused, until it is continued or cancelled (0.68.2+).
 
 `GET /api/operations/mine[?client_id=<id>]`: the caller's in-flight operations (same username and role), optionally filtered by client id.
 - Response `{active:[OperationView], send_limit}`. An empty list means the request finished, or has not reached the server yet. `send_limit` is the server's send limit in bytes per second (0: none). Any signed-in account.
@@ -559,11 +569,18 @@ OperationView: `{id:"<n>", client_id?, username, role, ip, method, path, started
 - Body `{operation_id, client_id}` (both required). Only operations on upload routes qualify.
 - Response **202** `{message}`. 404 if not found; 409 if not cancellable or already requested. Any signed-in account.
 
+`POST /api/operations/mine/pause`: pause or continue the distribution of one of the caller's own **upload** operations (0.68.2+).
+- Body `{operation_id, client_id, paused:bool}` (all required; `true` pauses, `false` continues). Only operations on upload routes qualify.
+- Response `{ok:true, paused}`; asking for the state it is already in succeeds. 400 if a field is missing; 404 if not found; 409 if it cannot be paused now or is being cancelled. Any signed-in account.
+
 `GET /api/operations`: everything in flight. Menu operations (machines the account cannot see are left out).
 - Response `{active:[OperationView], recent:[AuditEntry ×20], upgrade:{id, state, message, username, updated_at}}`.
 
 `POST /api/operations/{id}/cancel`: cancel any visible operation. `mgr`, act operations.cancel.
 - Response **202** `{message}`; 409 `当前步骤已下发，无法安全终止` when not cancellable.
+
+`POST /api/operations/{id}/pause`: pause or continue the distribution of any visible operation (0.68.2+). `mgr`, act operations.cancel.
+- Body `{paused:bool}` (required). Response `{ok:true, paused}`; 409 when it cannot be paused now or is being cancelled.
 
 When an operation can be cancelled:
 - While its upload is being received.
@@ -571,6 +588,14 @@ When an operation can be cancelled:
 - While a file is being transferred to an Agent.
 
 It cannot be cancelled once a single step has been sent to the Agent, nor at all for `/api/server/upgrade` after the upload. A cancelled request ends with 409 `操作已终止`, or a batch returns its `results` with `skipped:true` entries and `cancelled:true`.
+
+When an operation can be paused (`pausable`):
+- While a file is being transferred to an Agent or forwarded to a child controller. What has arrived is kept.
+- Between machines of a batch: the next machine waits until the operation is continued.
+
+A paused operation can be cancelled directly. The original request stays open until it is continued or cancelled. Meanwhile neither the server nor that machine's Agent can be upgraded, other JAR updates and rollbacks on that machine wait for a paused JAR update, and a paused Agent upgrade keeps every other change away from that machine.
+- Time spent paused does not count against transfer time limits with an Agent whose node has `transfer_pause:true` (0.68.2+). Older Agents give up by themselves after about 9 minutes of continuous pause.
+- Child controllers before 0.68.2 drop the upload after a pause of more than 30 minutes.
 
 ## Audit
 
@@ -646,6 +671,13 @@ Endpoint formats:
 
 `POST /api/dial/remove`: remove an endpoint. Body `{endpoint}`. act machine.remove.
 
+`POST /api/dial/edit`: change a saved endpoint in place (address, port, path, `via://` jump node, TLS on or off). act machine.remove.
+- Body `{old_endpoint, endpoint, clear_cert?:bool}`, or **multipart** with fields `old_endpoint`, `endpoint`, optional `clear_cert` (`1`), optional `file` (new Agent CRT, at most 256 KiB).
+- The old connection is dropped and the new address is dialed at once. `reboot_allowed` moves with the endpoint. Sending the same address reconnects it.
+- Pinned CRT: a new `file` replaces it (the endpoint must use TLS). Without one it is kept when it still matches the new target host, and dropped when `clear_cert` is set or the new endpoint does not use TLS. A different target host with neither `file` nor `clear_cert` is refused (400) and nothing changes.
+- 404 unknown `old_endpoint` (also one of a machine the account cannot see); 409 `endpoint` already saved; 403 when either address is `legacy://` and the account is not the super admin.
+- Response `{result:"ok", endpoint}`.
+
 `POST /api/dial/reconnect`: reconnect now. Body `{endpoint}`. Response `{result:"reconnecting"}`. act machine.add.
 
 `POST /api/dial/reboot`: allow or forbid machine reboots for this endpoint. Body `{endpoint, allowed:bool}`. `mgr`. Response `{allowed}`.
@@ -708,7 +740,7 @@ Reading needs `mgr` and an account that sees all machines. Changes are super adm
 `GET /api/server/backup`: download the controller's data. admin.
 - A zip (`Content-Disposition` attachment) with accounts, roles, machines, groups, dial endpoints, releases, and server.yaml, **including the Agent token**.
 
-`POST /api/server/restore`: stage a restore. **multipart** `file` (the backup zip, at most 4 MiB). admin.
+`POST /api/server/restore`: stage a restore. **multipart** `file` (the backup zip, at most 4 MiB), or a staged upload (Appendix B, 0.68.2+; `init` refuses a size over 4 MiB). admin.
 - Response `{staged:[file names], restart_required:true}`. Applied at the next restart.
 
 `GET /api/server/restore`: whether a restore is staged. Response `{pending:bool}`. admin.
@@ -770,3 +802,7 @@ This alternative works for any `upload` endpoint. All steps go to the **same pat
 3. Final: `POST <url>` (same query) with header `X-JarPilot-Staged-Upload: <upload_id>` and an empty body. Add `X-JarPilot-Client-Operation` here to track it. It returns the endpoint's normal response.
 
 To abandon an upload: `POST <url>?upload_stage=cancel` with `X-JarPilot-Upload-ID`. Staged uploads expire after 30 minutes idle; at most 16 at a time.
+
+To keep an upload that is sending no chunks for a while (a paused upload): `POST <url>?upload_stage=keepalive` with `X-JarPilot-Upload-ID` and an empty body (0.68.2+).
+- Response `{ok:true, rate_limit}` and another 30 minutes before the upload expires; `rate_limit` is the upload limit as it is now.
+- 404 when the upload does not exist, has expired or was cancelled, or belongs to another account or another path and query.

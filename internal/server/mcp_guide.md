@@ -57,7 +57,7 @@ claude mcp add --transport http jarpilot http://控制端IP:7700/mcp --header "A
 }
 ```
 
-生成令牌后，首页卡片会显示填好地址和令牌的配置，直接复制即可。
+生成令牌或点列表中“重置密钥”后，卡片会显示填好地址和令牌的配置，直接复制即可（也可在列表中随时对令牌“改名”）。
 
 **令牌的身份**：令牌绑定一个账号，用这个账号的角色、操作权限和可见机器（含下级控制端的机器），与该账号登录网页时完全相同。令牌分两种：
 
@@ -408,14 +408,14 @@ Content-Disposition: …（只有下载类接口才有这一行）
 | `GET /api/server/logs`、`POST /api/server/logs/clear` | 控制端日志 |
 | `GET /api/events`、`POST /api/events/ack` | 告警事件、确认告警（需要“确认告警”权限） |
 | `GET /api/nodes/{id}/metrics?range=1h\|6h\|24h\|7d` | 资源历史曲线 |
-| `GET /api/operations`、`/api/operations/mine`、`POST …/cancel` | 进行中的操作、终止操作 |
+| `GET /api/operations`、`/api/operations/mine`、`POST …/cancel`、`POST …/pause` | 进行中的操作、终止操作、暂停或继续文件分发 |
 | `GET /api/audit` | 操作记录 |
 
 ### 4.9 主动连接、下级控制端、升级、控制端
 
 | 接口 | 说明 |
 |---|---|
-| `GET/POST /api/dial`、`…/dial/cert`、`…/dial/remove`、`…/dial/reconnect`、`…/dial/reboot` | 控制端主动连接 Agent 的地址 |
+| `GET/POST /api/dial`、`…/dial/cert`、`…/dial/edit`、`…/dial/remove`、`…/dial/reconnect`、`…/dial/reboot` | 控制端主动连接 Agent 的地址（`edit` 原地修改已保存的地址，重启开关保留） |
 | `GET/POST /api/children`、`…/children/remove` \| `reconnect` \| `retrust` | 下级控制端 |
 | `GET …/children/upgrade-info`、`POST …/children/upgrade`、`GET …/children/upgrade-status` | 升级下级控制端 |
 | `POST /api/nodes/{id}/agent`、`POST /api/agents/upgrade` | 升级一台或多台机器的 Agent |
@@ -526,7 +526,7 @@ curl -H "Authorization: Bearer $T" -F "note=修复导出超时" -F "file=@yx-adm
 
 | HTTP | 报错 | 处理 |
 |---|---|---|
-| 401 | MCP 令牌无效、已撤销或已过期 | 检查请求头是否为 `Authorization: Bearer 令牌`；令牌丢失或过期时重新生成 |
+| 401 | MCP 令牌无效、已撤销或已过期 | 检查请求头是否为 `Authorization: Bearer 令牌`；令牌丢失时可在列表中点“重置密钥”（已过期或已撤销时重新生成） |
 | 403 | MCP 访问未开启… | 超级管理员在首页“MCP 接入”勾选“开启 MCP 接入” |
 | 403 | MCP 只允许局域网地址访问… | 客户端不在局域网地址段；经过反向代理时把代理地址加进 `server.yaml` 的 `trusted_proxies`；确需外网访问时取消“仅允许局域网地址” |
 | 403 | 拒绝跨站请求 | 浏览器网页里发起的跨站请求，命令行和 AI 客户端不会遇到 |

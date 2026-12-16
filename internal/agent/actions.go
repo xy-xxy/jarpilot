@@ -54,6 +54,8 @@ func init() {
 		proto.ActionAgentUpdate:          handleAgentUpdate,
 		proto.ActionAgentLog:             handleAgentLog,
 		proto.ActionExportSpecs:          handleExportSpecs,
+		proto.ActionResourceTuneGet:      handleResourceTuneGet,
+		proto.ActionResourceTuneSet:      handleResourceTuneSet,
 		// service
 		proto.ActionJarPreflight:    handleJarPreflight,
 		proto.ActionClearLogs:       handleClearLogs,

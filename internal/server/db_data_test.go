@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -143,6 +144,95 @@ func TestDatabaseCommandAndConfigIdentity(t *testing.T) {
 			if !strings.Contains(string((*calls)[before].Payload), `"revision"`) {
 				t.Fatal("connection revision was not forwarded")
 			}
+		}
+	}
+}
+
+func TestDatabaseDataV2FiltersCountAndLegacyAgentGuard(t *testing.T) {
+	hub, handler, calls := webBackupTestServer(t, false)
+	hub.nodes["n"].info.DBData = true
+	hub.nodes["n"].info.DBDataV2 = true
+
+	if !hub.Nodes()[0].DBDataV2 {
+		t.Fatal("db_data_v2 capability missing from NodeView")
+	}
+
+	filtersJSON := url.QueryEscape(`[{"column":"amount","op":"gte","value":"100"},{"column":"code","op":"starts_with","value":"ORD_"},{"column":"deleted_at","op":"is_null"}]`)
+	for _, tc := range []struct {
+		method, suffix, body string
+		status               int
+		errContains          string
+	}{
+		{"GET", "?op=count&table=orders&expected=rev1", "", 200, ""},
+		{"GET", "?op=count&table=orders&filters=" + filtersJSON, "", 200, ""},
+		{"GET", "?op=rows&table=orders&filters=" + filtersJSON, "", 200, ""},
+		{"GET", "?op=rows&table=orders&filter_column=amount&filter_op=lt&filter_value=50", "", 200, ""},
+		{"GET", "?op=rows&table=orders&filter_column=code&filter_op=ends_with&filter_value=X", "", 200, ""},
+		{"GET", "?op=rows&table=orders&filter_column=code&filter_op=ne&filter_value=OLD", "", 200, ""},
+		{"GET", "?op=count", "", 400, "请选择数据表"},
+		{"GET", "?op=rows&table=orders&filters=null", "", 400, "筛选条件格式无效"},
+		{"GET", "?op=rows&table=orders&filters=" + url.QueryEscape(`[{"column":"","op":"eq","value":"1"}]`), "", 400, "筛选字段不能为空"},
+		{"GET", "?op=rows&table=orders&filters=" + url.QueryEscape(`[{"column":"id","op":"bad_op","value":"1"}]`), "", 400, "不支持的筛选方式"},
+		{"GET", "?op=rows&table=orders&filters=" + url.QueryEscape(`[{"column":"id","op":"eq","unknown":1}]`), "", 400, ""},
+		{"GET", "?op=rows&table=orders&filter_column=id&filter_value=1&filters=" + url.QueryEscape(`[{"column":"id","op":"eq","value":"1"}]`), "", 400, "混用"},
+		{"GET", "?op=rows&table=orders&filters=" + url.QueryEscape(`[{"column":"c1","op":"eq"},{"column":"c2","op":"eq"},{"column":"c3","op":"eq"},{"column":"c4","op":"eq"},{"column":"c5","op":"eq"},{"column":"c6","op":"eq"},{"column":"c7","op":"eq"},{"column":"c8","op":"eq"},{"column":"c9","op":"eq"}]`), "", 400, "筛选条件最多 8 条"},
+		{"POST", "", `{"op":"insert","table":"orders","values":{},"expected":"rev1","filters":[{"column":"id","op":"eq","value":"1"}]}`, 400, ""},
+	} {
+		before := len(*calls)
+		r := httptest.NewRequest(tc.method, "http://console.example/api/nodes/n/db/main/data"+tc.suffix, strings.NewReader(tc.body))
+		r.SetBasicAuth("u", "admin")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%s %s: got %d (%s), want %d", tc.method, tc.suffix, w.Code, w.Body.String(), tc.status)
+		}
+		if tc.status != 200 {
+			if len(*calls) != before {
+				t.Fatalf("rejected V2 request reached Agent: %s", tc.suffix)
+			}
+			if tc.errContains != "" && !strings.Contains(w.Body.String(), tc.errContains) {
+				t.Fatalf("expected error containing %q, got %s", tc.errContains, w.Body.String())
+			}
+			continue
+		}
+		if len(*calls) != before+1 {
+			t.Fatalf("expected RPC call for %s", tc.suffix)
+		}
+		var sent proto.DBDataPayload
+		if err := json.Unmarshal((*calls)[before].Payload, &sent); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(tc.suffix, "filters=") && len(sent.Filters) != 3 {
+			t.Fatalf("filters were not forwarded to Agent: %+v", sent)
+		}
+	}
+
+	// Legacy V1 Agent (DBData=true, DBDataV2=false): legacy requests pass, V2 features are blocked with 400.
+	hub.nodes["n"].info.DBDataV2 = false
+	if hub.Nodes()[0].DBDataV2 {
+		t.Fatal("db_data_v2 should be false for legacy V1 Agent")
+	}
+	rLegacy := httptest.NewRequest("GET", "http://console.example/api/nodes/n/db/main/data?op=rows&table=orders&filter_column=name&filter_op=contains&filter_value=abc", nil)
+	rLegacy.SetBasicAuth("u", "viewer")
+	wLegacy := httptest.NewRecorder()
+	handler.ServeHTTP(wLegacy, rLegacy)
+	if wLegacy.Code != 200 {
+		t.Fatalf("legacy V1 request failed on V1 Agent: %d %s", wLegacy.Code, wLegacy.Body.String())
+	}
+
+	for _, v2Suffix := range []string{
+		"?op=count&table=orders",
+		"?op=rows&table=orders&filters=" + filtersJSON,
+		"?op=rows&table=orders&filter_column=amount&filter_op=gt&filter_value=10",
+		"?op=rows&table=orders&filter_column=code&filter_op=starts_with&filter_value=A",
+	} {
+		before := len(*calls)
+		r := httptest.NewRequest("GET", "http://console.example/api/nodes/n/db/main/data"+v2Suffix, nil)
+		r.SetBasicAuth("u", "viewer")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != 400 || len(*calls) != before || !strings.Contains(w.Body.String(), "不支持高级筛选或总行数统计") {
+			t.Fatalf("V2 request %s was not blocked for legacy V1 Agent: code=%d calls=%d body=%s", v2Suffix, w.Code, len(*calls)-before, w.Body.String())
 		}
 	}
 }

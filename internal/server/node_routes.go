@@ -47,7 +47,7 @@ func (a *apiServer) writeAgentReply(w http.ResponseWriter, nodeID string, data j
 // included, because it lists directories of the whole machine.
 func diskRoute(action string, timeout time.Duration) nodeHandler {
 	return func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
-		if !canManage(a.roleOf(r)) {
+		if !canManage(a.roleOf(r)) || !a.mayRunTerminal(r) {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("仅超级管理员或管理员可管理磁盘"))
 			return
 		}
@@ -119,6 +119,8 @@ func buildNodeRoutes() []nodeRoute {
 		{pattern: "disks", method: get, serve: diskRoute(proto.ActionDiskList, 60*time.Second)},
 		{pattern: "disks/dirs", method: post, serve: diskRoute(proto.ActionDiskDirs, 30*time.Second)},
 		{pattern: "disks/mount", method: post, serve: diskRoute(proto.ActionDiskMount, 35*time.Minute)},
+		{pattern: "resource-tune", method: get, serve: resourceTuneRoute(proto.ActionResourceTuneGet)},
+		{pattern: "resource-tune", method: post, serve: resourceTuneRoute(proto.ActionResourceTuneSet)},
 		{pattern: "system-packages", method: get, serve: func(a *apiServer, w http.ResponseWriter, r *http.Request, nodeID string, _ []string) {
 			a.handleSystemPkgInfo(w, r, nodeID)
 		}},

@@ -15,7 +15,7 @@ const browser = process.env.BROWSER_BIN || [
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
 
 const setup = `<script>
-window.updateTest = { confirm: true, prompts: [], uploads: [], inits: [], chunks: [], cancels: 0, reloads: 0, statusReads: 0, aborts: 0,
+window.updateTest = { confirm: true, prompts: [], uploads: [], inits: [], chunks: [], cancels: 0, reloads: 0, statusReads: 0, aborts: 0, holdChunk: false, heldChunks: 0, droppedChunks: 0,
   status: { id: 'job', state: 'preparing' }, statusMode: 'normal',
   info: { version: '1.0', sysinfo: { os: 'linux', arch: 'amd64' }, upgrade: { supported: true, busy: false, mode: 'service' } } };
 const mockResponse = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(data) });
@@ -31,7 +31,15 @@ window.fetch = async (url, options = {}) => {
     updateTest.inits.push(JSON.parse(options.body));
     return mockResponse({ upload_id: '0123456789abcdef.bin', chunk_size: 2097152, chunks: 1 }, 201);
   }
-  if (url === '/api/server/upgrade?upload_stage=chunk') { updateTest.chunks.push(options.headers); return mockResponse({ index: 0 }); }
+  if (url === '/api/server/upgrade?upload_stage=chunk') {
+    updateTest.chunks.push(options.headers);
+    // A chunk on its way until the upload is paused or ended.
+    if (updateTest.holdChunk) {
+      updateTest.heldChunks++;
+      await new Promise((resolve, reject) => options.signal.addEventListener('abort', () => { updateTest.droppedChunks++; reject(new DOMException('Aborted', 'AbortError')); }, { once: true }));
+    }
+    return mockResponse({ index: 0 });
+  }
   if (url === '/api/server/upgrade?upload_stage=cancel') { updateTest.cancels++; return mockResponse({ cancelled: true }); }
   if (url === '/api/server/upgrade') return new Promise(resolve => updateTest.uploads.push({
     headers: options.headers, finish: (data, status) => resolve(mockResponse(data, status)) }));
@@ -102,6 +110,27 @@ const run = `<script>
   finishUpload(upload, { error: 'wrong platform' }, 400);
   await rejected;
   assert(!buttonDisabled() && message().includes('wrong platform'), 'upload failure did not restore entry/report error');
+  assert(document.getElementById('prog').style.display === 'none', 'progress bar left after the failed upload');
+
+  // Pausing shows in the card; a paused upload is ended without continuing it.
+  updateTest.holdChunk = true;
+  const paused = uploadServerUpgrade(file);
+  await until(() => updateTest.heldChunks === 1, 'chunk of the upload to pause did not start');
+  assert(!document.getElementById('progPause').hidden && document.getElementById('progPause').textContent === '暂停上传', 'pause button missing while uploading the Server');
+  document.getElementById('progPause').click();
+  assert(message() === '上传已暂停（0%）' && svUpgrade.busy && buttonDisabled(), 'card does not show the paused upload: ' + message());
+  await sleep(50);
+  assert(updateTest.droppedChunks === 1 && updateTest.heldChunks === 1 && message() === '上传已暂停（0%）', 'paused upload kept sending');
+  document.getElementById('progPause').click();
+  await until(() => updateTest.heldChunks === 2, 'continued upload did not send its chunk again');
+  assert(message() === '分片上传控制端文件：0%', 'card does not show the continued upload: ' + message());
+  document.getElementById('progPause').click();
+  const cancelsBefore = updateTest.cancels;
+  document.getElementById('progCancel').click();
+  await paused;
+  assert(!buttonDisabled() && message().includes('上传已终止') && updateTest.cancels === cancelsBefore + 1 && updateTest.uploads.length === 1, 'ending the paused upload: ' + message());
+  assert(document.getElementById('prog').style.display === 'none' && document.getElementById('progPause').hidden && document.getElementById('progCancel').hidden, 'progress bar left after ending the paused upload');
+  updateTest.holdChunk = false;
 
   const waiting = uploadServerUpgrade(file);
   await until(() => updateTest.uploads.length === 2, 'second staged upload did not reach the final request');
@@ -192,7 +221,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-server-update-ui-')
       const failure = result.stdout.match(/<pre id="server-update-test-error">([\s\S]*?)<\/pre>/);
       throw new Error(failure ? failure[1] : result.stderr || 'Browser tests did not complete');
     }
-    console.log('PASS: syntax; admin/viewer/support; confirmation; staged upload/progress; refresh-safe busy; 202/polling; task identity; disconnect/restart/rollback/failure/success; reload recovery; request and two-minute timeout.');
+    console.log('PASS: syntax; admin/viewer/support; confirmation; staged upload/progress; pause/continue/end shown in the card; refresh-safe busy; 202/polling; task identity; disconnect/restart/rollback/failure/success; reload recovery; request and two-minute timeout.');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

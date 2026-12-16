@@ -174,6 +174,8 @@ func (c *Connector) AgentUpdate(p proto.PutFilePayload, downloaders ...fileDownl
 	accepted = true
 	log.Printf("agent 升级就绪（%s），业务进程保持运行，2 秒后交由新 Agent 接管", newVer)
 	time.AfterFunc(2*time.Second, func() {
+		// The next version might not know how to clean up after this one.
+		c.stopResourceTune(resourceTuneUpgradeTimeout)
 		log.Printf("agent 退出以完成升级")
 		os.Exit(0)
 	})

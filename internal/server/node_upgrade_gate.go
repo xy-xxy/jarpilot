@@ -99,7 +99,7 @@ func readOnlyControlAction(action string) bool {
 	case proto.ActionPing, proto.ActionList, proto.ActionGet, proto.ActionSysInfo, proto.ActionLogs,
 		proto.ActionAgentLog, proto.ActionJdkList, proto.ActionDBList, proto.ActionDBPing,
 		proto.ActionMachineRebootStatus, proto.ActionMachineEnvGet, proto.ActionSystemTimeGet, proto.ActionContainerInfo,
-		proto.ActionSystemPkgInfo, proto.ActionSystemPkgOutput:
+		proto.ActionSystemPkgInfo, proto.ActionSystemPkgOutput, proto.ActionResourceTuneGet:
 		return true
 	}
 	return false

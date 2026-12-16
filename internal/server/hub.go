@@ -86,6 +86,7 @@ type NodeView struct {
 	BackupDelete           bool            `json:"backup_delete,omitempty"`
 	BackupNotes            bool            `json:"backup_notes,omitempty"`
 	DBData                 bool            `json:"db_data,omitempty"`
+	DBDataV2               bool            `json:"db_data_v2,omitempty"`
 	DBTypes                []string        `json:"db_types,omitempty"`
 	SQLBatch               bool            `json:"sql_batch,omitempty"`
 	MachineReboot          bool            `json:"machine_reboot,omitempty"`
@@ -128,6 +129,8 @@ type NodeView struct {
 	MachineWebProxy        bool            `json:"machine_web_proxy,omitempty"`
 	AgentUpgrading         bool            `json:"agent_upgrading,omitempty"`
 	EncryptedControl       bool            `json:"encrypted_control,omitempty"`
+	TransferPause          bool            `json:"transfer_pause,omitempty"`
+	ResourceTune           bool            `json:"resource_tune,omitempty"`
 }
 
 type Hub struct {
@@ -465,30 +468,70 @@ func (h *Hub) dispatchLoop(nodeID string, conn *agentConn, readMsg func() (*prot
 	fileRequests := make(chan fileRequest, 64)
 	fileWriterDone := make(chan struct{})
 	stopFiles := make(chan struct{})
-	go func() {
-		defer close(fileWriterDone)
-		drain := func() {
-			for range fileRequests {
+	stopped := func() bool {
+		select {
+		case <-stopFiles:
+			return true
+		default:
+			return false
+		}
+	}
+	// One chunk at a time is read, waits for the limit and is sent, also when
+	// requests held through a pause are all let go at once.
+	var sendMu sync.Mutex
+	// answer returns false when the connection can send no more.
+	answer := func(request fileRequest) bool {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		reply, paused := conn.answerFileRequest(request.msg)
+		// A paused reply carries no data and takes nothing from the limit.
+		if limit := h.fileSendLimit.Load(); limit != nil && reply.OK && !paused {
+			if stopped() {
+				return false
+			}
+			if !limit.waitUntil(stopFiles, len(reply.Data)+fileChunkMessageOverhead, request.received.Add(fileRequestStale)) {
+				return !stopped() // or the Agent has given up on this chunk
 			}
 		}
-		for request := range fileRequests {
-			reply := conn.fileResponse(request.msg)
-			if limit := h.fileSendLimit.Load(); limit != nil && reply.OK {
-				select {
-				case <-stopFiles:
-					drain()
-					return
-				default:
-				}
-				if !limit.waitUntil(stopFiles, len(reply.Data)+fileChunkMessageOverhead, request.received.Add(fileRequestStale)) {
-					continue // stopped, or the Agent has given up on this chunk
-				}
+		if err := conn.send(reply); err != nil {
+			if conn.closeFn != nil {
+				conn.closeFn()
 			}
-			if err := conn.send(reply); err != nil {
-				if conn.closeFn != nil {
-					conn.closeFn()
+			return false
+		}
+		return true
+	}
+	// Requests of older Agents wait out a pause here, each on its own: the
+	// writer goes on with the other files on this connection.
+	var held sync.WaitGroup
+	hold := func(request fileRequest, resumed <-chan struct{}) {
+		defer held.Done()
+		for resumed != nil {
+			select {
+			case <-resumed:
+			case <-stopFiles:
+				return
+			}
+			resumed = conn.fileRequestHeld(request.msg)
+		}
+		if time.Since(request.received) >= fileRequestStale {
+			return // the Agent asks for this chunk again, or already has
+		}
+		if !stopped() {
+			answer(request)
+		}
+	}
+	go func() {
+		defer close(fileWriterDone)
+		for request := range fileRequests {
+			if resumed := conn.fileRequestHeld(request.msg); resumed != nil {
+				held.Add(1)
+				go hold(request, resumed)
+				continue
+			}
+			if !answer(request) {
+				for range fileRequests {
 				}
-				drain()
 				return
 			}
 		}
@@ -497,6 +540,7 @@ func (h *Hub) dispatchLoop(nodeID string, conn *agentConn, readMsg func() (*prot
 		close(stopFiles)
 		close(fileRequests)
 		<-fileWriterDone
+		held.Wait()
 	}()
 	for {
 		msg, err := readMsg()
@@ -590,8 +634,8 @@ func (h *Hub) Nodes() []NodeView {
 			ID: e.info.ID, Name: e.info.Name, Label: e.label, GroupID: h.nodeGroups[e.info.ID], OS: e.info.OS, Arch: e.info.Arch,
 			Version: e.info.Version, DataDir: e.info.DataDir, IP: nodeIP(e),
 			Online: e.conn != nil, LastSeen: e.lastSeen, Services: e.services,
-			PreserveUpgrade: e.info.PreserveUpgrade, AgentCompressedUpgrade: e.info.AgentCompressedUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirectorySync: e.info.WebDirectorySync, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, SQLBatch: e.info.SQLBatch, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename, NginxInstall: e.info.NginxInstall,
-			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, TomcatInstall: e.info.TomcatInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, BinaryPackages: e.info.BinaryPackages, NacosMode: e.info.NacosMode, NacosDatabase: e.info.NacosDatabase, DBTypes: e.info.DBTypes, RemoveFiles: e.info.RemoveFiles, DiskMount: e.info.DiskMount, SystemPackages: e.info.SystemPackages, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, CrestDiscovery: e.info.CrestDiscovery, JdkCertImport: e.info.JdkCertImport, JdkRegister: e.info.JdkRegister, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec, TerminalStream: e.info.TerminalStream, Containers: e.info.Containers, MachineFiles: e.info.MachineFiles, MachineFileAdvanced: e.info.MachineFileAdvanced, MachineFileMkdir: e.info.MachineFileMkdir, MachineWebProxy: e.info.MachineWebProxy, AgentUpgrading: h.upgradingNodes[e.info.ID] != nil, EncryptedControl: e.info.EncryptedControl,
+			PreserveUpgrade: e.info.PreserveUpgrade, AgentCompressedUpgrade: e.info.AgentCompressedUpgrade, ExistingServices: e.info.ExistingServices, ManagedProcesses: e.info.ManagedProcesses, StartDependencies: e.info.StartDependencies, WebBackups: e.info.WebBackups, WebDirectorySync: e.info.WebDirectorySync, WebDirNotes: e.info.WebDirNotes, WebRollback: e.info.WebRollback, BackupDelete: e.info.BackupDelete, BackupNotes: e.info.BackupNotes, DBData: e.info.DBData, DBDataV2: e.info.DBDataV2, SQLBatch: e.info.SQLBatch, MachineReboot: e.info.MachineReboot, RebootControl: e.info.RebootControl, FileManage: e.info.FileManage, FileDownload: e.info.FileDownload, FrontendOnly: e.info.FrontendOnly, NginxDirManage: e.info.NginxDirManage, NginxFileRename: e.info.NginxFileRename, NginxInstall: e.info.NginxInstall,
+			LatencyProbe: e.info.LatencyProbe, LatencyMs: e.latencyMs, LatencyError: e.latencyError, JarPreflight: e.info.JarPreflight, SafeDeploy: e.info.SafeDeploy, NacosInstall: e.info.NacosInstall, TomcatInstall: e.info.TomcatInstall, NacosManage: e.info.NacosManage, BinaryServiceInstall: e.info.BinaryServiceInstall, BinaryPackages: e.info.BinaryPackages, NacosMode: e.info.NacosMode, NacosDatabase: e.info.NacosDatabase, DBTypes: e.info.DBTypes, RemoveFiles: e.info.RemoveFiles, DiskMount: e.info.DiskMount, SystemPackages: e.info.SystemPackages, ServiceConsole: e.info.ServiceConsole, CrestConsole: e.info.CrestConsole, CrestDiscovery: e.info.CrestDiscovery, JdkCertImport: e.info.JdkCertImport, JdkRegister: e.info.JdkRegister, MachineEnv: e.info.MachineEnv, SystemTime: e.info.SystemTime, TerminalExec: e.info.TerminalExec, TerminalStream: e.info.TerminalStream, Containers: e.info.Containers, MachineFiles: e.info.MachineFiles, MachineFileAdvanced: e.info.MachineFileAdvanced, MachineFileMkdir: e.info.MachineFileMkdir, MachineWebProxy: e.info.MachineWebProxy, AgentUpgrading: h.upgradingNodes[e.info.ID] != nil, EncryptedControl: e.info.EncryptedControl, TransferPause: e.info.TransferPause, ResourceTune: e.info.ResourceTune,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -701,6 +745,14 @@ func (h *Hub) callConn(conn *agentConn, action, name string, payload any, timeou
 }
 
 func (h *Hub) callConnCancel(conn *agentConn, action, name string, payload any, timeout time.Duration, cancelled <-chan struct{}) (json.RawMessage, error) {
+	return h.callConnTransfer(conn, action, name, payload, timeout, cancelled, nil)
+}
+
+// callConnTransfer is callConnCancel for a call whose file distribution can be
+// paused: the time spent paused does not count against timeout. pause returns
+// a channel that closes when the pause going on now ends (nil when there is
+// none), and how long the call has been paused in all.
+func (h *Hub) callConnTransfer(conn *agentConn, action, name string, payload any, timeout time.Duration, cancelled <-chan struct{}, pause func() (<-chan struct{}, time.Duration)) (json.RawMessage, error) {
 	var raw json.RawMessage
 	if payload != nil {
 		b, err := json.Marshal(payload)
@@ -729,20 +781,38 @@ func (h *Hub) callConnCancel(conn *agentConn, action, name string, payload any, 
 		cleanup()
 		return nil, fmt.Errorf("发送失败: %w", err)
 	}
-	select {
-	case resp, ok := <-ch:
-		if !ok {
-			return nil, fmt.Errorf("节点连接已断开")
+	baseDeadline := time.Now().Add(timeout)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	var resumed <-chan struct{} // set once the time is up during a pause
+	for {
+		select {
+		case resp, ok := <-ch:
+			if !ok {
+				return nil, fmt.Errorf("节点连接已断开")
+			}
+			if !resp.OK {
+				return nil, fmt.Errorf("%s", resp.Error)
+			}
+			return resp.Data, nil
+		case <-cancelled:
+			cleanup()
+			return nil, errOperationCancelled
+		case <-timer.C:
+		case <-resumed:
 		}
-		if !resp.OK {
-			return nil, fmt.Errorf("%s", resp.Error)
+		// The timer has run out, or a pause that outlasted it has ended.
+		var paused time.Duration
+		if pause != nil {
+			if resumed, paused = pause(); resumed != nil {
+				continue
+			}
 		}
-		return resp.Data, nil
-	case <-time.After(timeout):
-		cleanup()
-		return nil, fmt.Errorf("等待节点响应超时")
-	case <-cancelled:
-		cleanup()
-		return nil, errOperationCancelled
+		remaining := time.Until(baseDeadline.Add(paused))
+		if remaining <= 0 {
+			cleanup()
+			return nil, fmt.Errorf("等待节点响应超时")
+		}
+		timer.Reset(remaining)
 	}
 }

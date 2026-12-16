@@ -84,15 +84,19 @@ func (a *apiServer) handleDatabaseProxy(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusBadGateway, fmt.Errorf("Agent 数据库连接列表无效"))
 			return
 		}
-		found := false
-		for _, connection := range list.Conns {
-			if connection.Name == input.Connection {
-				found = true
+		var targetConn *proto.DBConn
+		for i := range list.Conns {
+			if list.Conns[i].Name == input.Connection {
+				targetConn = &list.Conns[i]
 				break
 			}
 		}
-		if !found {
+		if targetConn == nil {
 			writeErr(w, http.StatusNotFound, fmt.Errorf("已配置的数据库连接不存在"))
+			return
+		}
+		if targetConn.Type == "sqlite" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("SQLite 是本机文件数据库，不支持开启网络端口代理"))
 			return
 		}
 		probe, err := newDatabaseProxyConn(a.hub, input.NodeID, input.Connection)

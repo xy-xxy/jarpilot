@@ -136,7 +136,13 @@ func (c *Connector) handleRelay(action string, raw json.RawMessage) (json.RawMes
 			}
 			name := strings.TrimPrefix(p.Service, "@db:")
 			configured, ok := c.dbmgr.get(name)
-			if !ok || !validDBType(configured.Type) || configured.Host == "" || configured.Port < 1 || configured.Port > 65535 {
+			if !ok || !validDBType(configured.Type) {
+				return nil, fmt.Errorf("数据库连接 %q 不存在或无效", name)
+			}
+			if configured.Type == "sqlite" {
+				return nil, fmt.Errorf("SQLite 是本机文件数据库，不支持开启网络端口代理")
+			}
+			if configured.Host == "" || configured.Port < 1 || configured.Port > 65535 {
 				return nil, fmt.Errorf("数据库连接 %q 不存在或无效", name)
 			}
 			p.Address = net.JoinHostPort(configured.Host, strconv.Itoa(configured.Port))

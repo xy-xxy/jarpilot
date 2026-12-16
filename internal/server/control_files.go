@@ -19,7 +19,7 @@ type fileGrant struct {
 	file             *os.File
 	fileID           string
 	size             int64
-	expires          time.Time
+	expires          time.Time // without the time spent paused, see expired
 	progress         func(int64) bool
 	workers          func(int)
 	lastWorkers      int
@@ -27,6 +27,64 @@ type fileGrant struct {
 	chunkLimit       int64
 	readBytes        int64
 	readChunks       map[int64]bool
+	// pausedDuration says how long the distribution has been paused since the
+	// grant was given, and paused returns a channel that closes when the pause
+	// going on now ends, nil when there is none. Both are nil for a transfer
+	// that cannot be paused.
+	pausedDuration func() time.Duration
+	paused         func() <-chan struct{}
+	// replyPaused: the Agent understands FileChunk.Paused. An older one takes
+	// it for a broken chunk, so its requests wait here instead.
+	replyPaused bool
+}
+
+// pausedChunkRetryMS is how soon an Agent asks again for a chunk it was not
+// sent because the distribution is paused.
+const pausedChunkRetryMS = 500
+
+// expired: the time a transfer may take does not run while it is paused.
+func (g *fileGrant) expired() bool {
+	expires := g.expires
+	if g.pausedDuration != nil {
+		expires = expires.Add(g.pausedDuration())
+	}
+	return !time.Now().Before(expires)
+}
+
+// held returns a channel that closes when chunks may be sent again, nil when
+// they may be now. A file that has been sent in full is not held back any
+// more: a chunk asked for once more only lets this Agent finish.
+func (g *fileGrant) held() <-chan struct{} {
+	if g.paused == nil || g.progress != nil && g.readBytes >= g.size {
+		return nil
+	}
+	return g.paused()
+}
+
+// setFilePause lets the distribution behind a grant be paused.
+func (c *agentConn) setFilePause(id string, replyPaused bool, paused func() <-chan struct{}, pausedDuration func() time.Duration) {
+	c.fileMu.Lock()
+	defer c.fileMu.Unlock()
+	if grant := c.files[id]; grant != nil {
+		grant.replyPaused, grant.paused, grant.pausedDuration = replyPaused, paused, pausedDuration
+	}
+}
+
+// fileRequestHeld returns a channel to wait for before answering a chunk
+// request, nil to answer it now. Only requests of Agents that do not
+// understand a paused reply are held.
+func (c *agentConn) fileRequestHeld(msg *proto.Message) <-chan struct{} {
+	var p proto.FileChunkRequest
+	if err := json.Unmarshal(msg.Payload, &p); err != nil {
+		return nil
+	}
+	c.fileMu.Lock()
+	defer c.fileMu.Unlock()
+	g := c.files[p.TransferID]
+	if g == nil || g.fileID != p.FileID || g.replyPaused {
+		return nil
+	}
+	return g.held()
 }
 
 func controlWriteTimeout(m *proto.Message) time.Duration {
@@ -106,18 +164,26 @@ func (c *agentConn) closeFiles() {
 }
 
 func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
+	reply, _ := c.answerFileRequest(msg)
+	return reply
+}
+
+// answerFileRequest answers one chunk request. While the distribution is
+// paused the reply has no data and paused is true: nothing is read, and the
+// chunk does not count as sent.
+func (c *agentConn) answerFileRequest(msg *proto.Message) (reply *proto.Message, paused bool) {
 	out := &proto.Message{Type: proto.TypeFileResponse, ID: msg.ID}
 	var p proto.FileChunkRequest
 	if err := json.Unmarshal(msg.Payload, &p); err != nil {
 		out.Error = "非法文件读取请求"
-		return out
+		return out, false
 	}
 	c.fileMu.Lock()
 	defer c.fileMu.Unlock()
 	g := c.files[p.TransferID]
-	if g == nil || g.fileID != p.FileID || !time.Now().Before(g.expires) {
+	if g == nil || g.fileID != p.FileID || g.expired() {
 		out.Error = "文件传输授权不存在或已过期"
-		return out
+		return out, false
 	}
 	if g.workers != nil && p.Concurrency >= 1 && p.Concurrency <= 64 && (p.ConcurrencyEpoch > g.lastWorkersEpoch || g.lastWorkers == 0) {
 		g.lastWorkers = p.Concurrency
@@ -126,7 +192,7 @@ func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
 	}
 	if p.Offset < 0 || p.Offset > g.size {
 		out.Error = "文件读取偏移无效"
-		return out
+		return out, false
 	}
 	step := int64(proto.FileChunkSize)
 	if g.chunkLimit > 0 {
@@ -134,7 +200,12 @@ func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
 	}
 	if p.Offset%step != 0 {
 		out.Error = "文件读取偏移未按分块对齐"
-		return out
+		return out, false
+	}
+	if g.replyPaused && g.held() != nil {
+		out.Data, _ = json.Marshal(proto.FileChunk{TransferID: p.TransferID, FileID: p.FileID, Offset: p.Offset, Paused: true, RetryAfterMS: pausedChunkRetryMS})
+		out.OK = true
+		return out, true
 	}
 	size := g.size - p.Offset
 	if size > proto.FileChunkSize {
@@ -147,7 +218,7 @@ func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
 	n, err := g.file.ReadAt(buf, p.Offset)
 	if err != nil && err != io.EOF || int64(n) != size {
 		out.Error = "读取暂存文件失败"
-		return out
+		return out, false
 	}
 	if g.progress != nil {
 		if g.readChunks == nil {
@@ -158,11 +229,11 @@ func (c *agentConn) fileResponse(msg *proto.Message) *proto.Message {
 			g.readBytes += int64(n)
 			if !g.progress(g.readBytes) {
 				out.Error = "文件传输已终止"
-				return out
+				return out, false
 			}
 		}
 	}
 	out.Data, _ = json.Marshal(proto.FileChunk{TransferID: p.TransferID, FileID: p.FileID, Offset: p.Offset, Data: buf[:n], EOF: p.Offset+int64(n) == g.size})
 	out.OK = true
-	return out
+	return out, false
 }

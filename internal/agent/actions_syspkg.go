@@ -1,11 +1,9 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 
@@ -84,7 +82,7 @@ func downloadSysPkgControlFile(f *controlFileClient, fileID, dst, wantSHA string
 	if size < 0 || size > proto.MaxFileSize {
 		return fmt.Errorf("文件大小超出限制")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), proto.FileTransferTimeout(size))
+	clock, ctx, cancel := newTransferClock(proto.FileTransferTimeout(size))
 	defer cancel()
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -99,51 +97,19 @@ func downloadSysPkgControlFile(f *controlFileClient, fileID, dst, wantSHA string
 			_ = os.Remove(dst)
 		}
 	}()
-	chunkSize := int64(proto.FileChunkSize)
+	transfer := &chunkTransfer{files: f, transferID: transferID, fileID: fileID, size: size, chunkSize: proto.FileChunkSize,
+		chunkTimeout: f.chunkTimeout, retries: 2, clock: clock}
 	for offset := int64(0); ; {
-		var msg *proto.Message
-		var reqErr error
-		for attempt := 0; ; attempt++ {
-			msg, reqErr = f.requestWithTimeout(ctx, proto.FileChunkRequest{
-				TransferID:  transferID,
-				FileID:      fileID,
-				Offset:      offset,
-				Concurrency: 1,
-			}, f.chunkTimeout)
-			if reqErr == nil || attempt >= 2 || !errors.Is(reqErr, errFileChunkTimeout) {
-				break
-			}
-		}
-		if reqErr != nil {
-			return reqErr
-		}
-		if !msg.OK {
-			return fmt.Errorf("控制端文件传输失败: %s", msg.Error)
-		}
-		var chunk proto.FileChunk
-		if err := json.Unmarshal(msg.Data, &chunk); err != nil {
+		data, _, err := transfer.fetch(ctx, offset)
+		if err != nil {
 			return err
 		}
-		expected := chunkSize
-		if remaining := size - offset; remaining < expected {
-			expected = remaining
+		if err := writeChunk(out, data, offset); err != nil {
+			return err
 		}
-		if chunk.TransferID != transferID || chunk.FileID != fileID || chunk.Offset != offset || int64(len(chunk.Data)) != expected || chunk.EOF != (offset+expected == size) {
-			return fmt.Errorf("文件分块大小、标识或偏移不匹配")
-		}
-		if expected > 0 {
-			n, err := out.WriteAt(chunk.Data, offset)
-			if err != nil {
-				return err
-			}
-			if int64(n) != expected {
-				return io.ErrShortWrite
-			}
-		}
-		offset += expected
-		if chunk.EOF || offset >= size {
-			break
+		offset += int64(len(data))
+		if offset >= size {
+			return nil
 		}
 	}
-	return nil
 }

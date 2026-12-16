@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -1510,5 +1511,298 @@ func TestMCPUploadTicketDynamicLifecycleAndSamePathGet(t *testing.T) {
 	}
 	if w := uploadJar("10.1.2.3:9000"); w.Code != http.StatusForbidden {
 		t.Fatalf("downgraded viewer jpupl_ upload: got %d, want 403", w.Code)
+	}
+}
+
+func TestMCPTokenRenameAndReset(t *testing.T) {
+	s := newMCPTestServer(t)
+	s.fixture.hub.mu.Lock()
+	s.fixture.hub.nodes["n1"].info.SafeDeploy = true
+	s.fixture.hub.nodes["n1"].info.ControlFiles = true
+	origWrite := s.fixture.hub.nodes["n1"].conn.writeFn
+	conn := s.fixture.hub.nodes["n1"].conn
+	s.fixture.hub.mu.Unlock()
+	conn.writeFn = func(m *proto.Message) error {
+		if m.Action == proto.ActionList {
+			go func() {
+				conn.pendingMu.Lock()
+				ch := conn.pending[m.ID]
+				delete(conn.pending, m.ID)
+				conn.pendingMu.Unlock()
+				if ch != nil {
+					ch <- &proto.Message{Type: proto.TypeResp, ID: m.ID, OK: true, Data: json.RawMessage(`[{"name":"app","state":"running"}]`)}
+				}
+			}()
+			return nil
+		}
+		return origWrite(m)
+	}
+
+	// Create a non-admin manager account to verify 403 enforcement.
+	createMgr, _ := json.Marshal(map[string]string{"username": "mgr1", "role": "manager", "password": "mgr1-password-123"})
+	if w := basicRequest(t, s.h, http.MethodPost, "/api/users", "admin", mcpTestAdmin, createMgr); w.Code != http.StatusCreated {
+		t.Fatalf("create mgr1: %d %s", w.Code, w.Body.String())
+	}
+
+	// Create a token with expiration and use it once so LastUsedAt / LastIP are populated.
+	createTok, _ := json.Marshal(map[string]any{"name": "初始令牌", "username": "admin", "read_only": false, "expires_days": 30})
+	createW := basicRequest(t, s.h, http.MethodPost, "/api/mcp/tokens", "admin", mcpTestAdmin, createTok)
+	var created struct {
+		Token string       `json:"token"`
+		Item  mcpTokenView `json:"item"`
+	}
+	if createW.Code != http.StatusCreated || json.Unmarshal(createW.Body.Bytes(), &created) != nil {
+		t.Fatalf("create token: %d %s", createW.Code, createW.Body.String())
+	}
+	oldToken := created.Token
+	tokID := created.Item.ID
+
+	// Use the token to record LastUsedAt/LastIP and mint a jpupl_ upload ticket.
+	prompt, isError := s.call(oldToken, "jarpilot_large_upload", map[string]any{"machine": "n1", "service": "app"})
+	if isError {
+		t.Fatalf("jarpilot_large_upload: %s", prompt)
+	}
+	ticket := regexp.MustCompile(`jpupl_[A-Za-z0-9_-]+`).FindString(prompt)
+	if ticket == "" {
+		t.Fatalf("missing jpupl_ ticket in prompt: %s", prompt)
+	}
+
+	uploadWithTicket := func(tk string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, _ := mw.CreateFormFile("file", "app.jar")
+		_, _ = fw.Write([]byte("PK\x03\x04jar"))
+		_ = mw.Close()
+		r := httptest.NewRequest(http.MethodPost, "http://ctl.example/api/nodes/n1/services/app/jar", &buf)
+		r.RemoteAddr = "10.1.2.3:50000"
+		r.Header.Set("Authorization", "Bearer "+tk)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, r)
+		return w
+	}
+
+	// Capture an in-flight principal before renaming.
+	authReq := httptest.NewRequest(http.MethodPost, "http://ctl.example/mcp", nil)
+	authReq.RemoteAddr = "10.1.2.3:50000"
+	authReq.Header.Set("Authorization", "Bearer "+oldToken)
+	preRenamePrincipal, err := s.fixture.api.mcpPrincipal(authReq)
+	if err != nil || preRenamePrincipal.MCPName != "初始令牌" || preRenamePrincipal.MCPHash == "" {
+		t.Fatalf("pre-rename principal = %+v, err = %v", preRenamePrincipal, err)
+	}
+
+	// 1. Permission & validation guards for PUT /api/mcp/tokens/{id} and POST /api/mcp/tokens/{id}/reset.
+	if w := basicRequest(t, s.h, http.MethodPut, "/api/mcp/tokens/"+tokID, "mgr1", "mgr1-password-123", []byte(`{"name":"x"}`)); w.Code != http.StatusForbidden {
+		t.Fatalf("manager rename: got %d, want 403", w.Code)
+	}
+	if w := basicRequest(t, s.h, http.MethodPost, "/api/mcp/tokens/"+tokID+"/reset", "mgr1", "mgr1-password-123", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("manager reset: got %d, want 403", w.Code)
+	}
+	// MCP token itself cannot call rename or reset (REST or via jarpilot_api).
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPut, "/api/mcp/tokens/" + tokID},
+		{http.MethodPost, "/api/mcp/tokens/" + tokID + "/reset"},
+	} {
+		r := httptest.NewRequest(tc.method, "http://ctl.example"+tc.path, strings.NewReader(`{"name":"self"}`))
+		r.RemoteAddr = "10.1.2.3:50000"
+		r.Header.Set("Authorization", "Bearer "+oldToken)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("MCP token self-call %s %s: got %d, want 403", tc.method, tc.path, w.Code)
+		}
+		if text, isErr := s.call(oldToken, "jarpilot_api", map[string]any{"method": tc.method, "path": tc.path, "body": map[string]any{"name": "self"}}); !isErr || !strings.Contains(text, "不能管理 MCP") {
+			t.Fatalf("jarpilot_api self-call %s %s: isErr=%v text=%q", tc.method, tc.path, isErr, text)
+		}
+	}
+
+	// Invalid names, unknown fields, unknown IDs, and malformed multi-segment paths.
+	for _, badBody := range []string{
+		`{}`,
+		`{"name":"   "}`,
+		`{"name":"` + strings.Repeat("字", 41) + `"}`,
+		`{"name":"bad\nname"}`,
+		`{"name":"bad\u007fname"}`,
+		`{"name":"ok","extra":1}`,
+	} {
+		if w := basicRequest(t, s.h, http.MethodPut, "/api/mcp/tokens/"+tokID, "admin", mcpTestAdmin, []byte(badBody)); w.Code != http.StatusBadRequest {
+			t.Fatalf("PUT bad body %s: got %d, want 400 (%s)", badBody, w.Code, w.Body.String())
+		}
+	}
+	if w := basicRequest(t, s.h, http.MethodPut, "/api/mcp/tokens/nonexistent", "admin", mcpTestAdmin, []byte(`{"name":"ok"}`)); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "令牌不存在") {
+		t.Fatalf("PUT unknown id: %d %s", w.Code, w.Body.String())
+	}
+	if w := basicRequest(t, s.h, http.MethodPost, "/api/mcp/tokens/nonexistent/reset", "admin", mcpTestAdmin, nil); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "令牌不存在") {
+		t.Fatalf("POST reset unknown id: %d %s", w.Code, w.Body.String())
+	}
+	for _, badPath := range []string{"/api/mcp/tokens/a/b", "/api/mcp/tokens/" + tokID + "/extra"} {
+		if w := basicRequest(t, s.h, http.MethodPut, badPath, "admin", mcpTestAdmin, []byte(`{"name":"ok"}`)); w.Code != http.StatusNotFound {
+			t.Fatalf("PUT multi-segment path %s: got %d, want 404", badPath, w.Code)
+		}
+	}
+	for _, badPath := range []string{"/api/mcp/tokens/reset", "/api/mcp/tokens/a/b/reset"} {
+		if w := basicRequest(t, s.h, http.MethodPost, badPath, "admin", mcpTestAdmin, nil); w.Code != http.StatusNotFound {
+			t.Fatalf("POST multi-segment reset %s: got %d, want 404", badPath, w.Code)
+		}
+	}
+
+	// 2. Rename succeeds, preserves secret / LastUsedAt / jpupl_ ticket, updates in-flight MCPName and audit via.
+	renameW := basicRequest(t, s.h, http.MethodPut, "/api/mcp/tokens/"+tokID, "admin", mcpTestAdmin, []byte(`{"name":"  改名后助手  "}`))
+	var renamed struct {
+		Item mcpTokenView `json:"item"`
+	}
+	if renameW.Code != http.StatusOK || json.Unmarshal(renameW.Body.Bytes(), &renamed) != nil {
+		t.Fatalf("rename: %d %s", renameW.Code, renameW.Body.String())
+	}
+	if renamed.Item.Name != "改名后助手" || renamed.Item.ID != tokID || renamed.Item.Hint != created.Item.Hint || renamed.Item.LastUsedAt == nil || renamed.Item.ExpiresAt == nil {
+		t.Fatalf("renamed item unexpected: %+v", renamed.Item)
+	}
+	refreshedAfterRename, err := s.fixture.api.refreshMCPPrincipal(preRenamePrincipal)
+	if err != nil || refreshedAfterRename.MCPName != "改名后助手" || refreshedAfterRename.MCPHash != preRenamePrincipal.MCPHash {
+		t.Fatalf("refreshMCPPrincipal after rename = %+v, err = %v", refreshedAfterRename, err)
+	}
+	if w := uploadWithTicket(ticket); w.Code != http.StatusOK {
+		t.Fatalf("jpupl_ ticket after rename: got %d, want 200 (%s)", w.Code, w.Body.String())
+	}
+	if text, isErr := s.call(oldToken, "jarpilot_api", map[string]any{"method": "POST", "path": "/api/nodes/n1/services/app/restart"}); isErr || !strings.HasPrefix(text, "HTTP 200") {
+		t.Fatalf("old token after rename failed: %q", text)
+	}
+	auditRenameBytes := basicRequest(t, s.h, http.MethodGet, "/api/audit?n=10", "admin", mcpTestAdmin, nil).Body.Bytes()
+	var auditAfterRename struct {
+		Entries []struct {
+			Via    string `json:"via"`
+			Result string `json:"result"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(auditRenameBytes, &auditAfterRename); err != nil {
+		t.Fatalf("unmarshal audit: %v", err)
+	}
+	foundNewVia, foundRenameResult := false, false
+	for _, entry := range auditAfterRename.Entries {
+		if entry.Via == "MCP · 改名后助手" {
+			foundNewVia = true
+		}
+		if entry.Result == "初始令牌 -> 改名后助手（账号 admin）" {
+			foundRenameResult = true
+		}
+	}
+	if !foundNewVia || !foundRenameResult {
+		t.Fatalf("audit after rename missing updated via (%v) or summary (%v): %s", foundNewVia, foundRenameResult, string(auditRenameBytes))
+	}
+
+	// 3. Reset secret (empty body first, then with optional name): rotates secret, clears LastUsedAt, invalidates old secret, old jpupl_, and in-flight principal.
+	resetW := basicRequest(t, s.h, http.MethodPost, "/api/mcp/tokens/"+tokID+"/reset", "admin", mcpTestAdmin, nil)
+	var resetOut struct {
+		Token string       `json:"token"`
+		Item  mcpTokenView `json:"item"`
+	}
+	if resetW.Code != http.StatusOK || json.Unmarshal(resetW.Body.Bytes(), &resetOut) != nil {
+		t.Fatalf("reset empty body: %d %s", resetW.Code, resetW.Body.String())
+	}
+	newToken := resetOut.Token
+	if !strings.HasPrefix(newToken, mcpTokenPrefix) || newToken == oldToken || resetOut.Item.Hint != newToken[len(newToken)-4:] {
+		t.Fatalf("reset token invalid: token=%q old=%q item=%+v", newToken, oldToken, resetOut.Item)
+	}
+	if resetOut.Item.ID != tokID || resetOut.Item.Name != "改名后助手" || resetOut.Item.Username != "admin" || resetOut.Item.ReadOnly != false ||
+		resetOut.Item.LastUsedAt != nil || resetOut.Item.LastIP != "" || resetOut.Item.ExpiresAt == nil || !resetOut.Item.ExpiresAt.Equal(*created.Item.ExpiresAt) {
+		t.Fatalf("reset metadata mismatch: got %+v, created %+v", resetOut.Item, created.Item)
+	}
+
+	// Old secret, old jpupl_ upload ticket, and in-flight principal holding old MCPHash must fail immediately.
+	if w := s.post(oldToken, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); w.Code != http.StatusUnauthorized {
+		t.Fatalf("old token after reset: got %d, want 401 (%s)", w.Code, w.Body.String())
+	}
+	if w := uploadWithTicket(ticket); w.Code != http.StatusUnauthorized {
+		t.Fatalf("old jpupl_ ticket after reset: got %d, want 401 (%s)", w.Code, w.Body.String())
+	}
+	if _, err := s.fixture.api.refreshMCPPrincipal(refreshedAfterRename); err == nil {
+		t.Fatal("refreshMCPPrincipal with old MCPHash succeeded after secret reset")
+	}
+
+	// New secret works immediately and preserves account / expiry.
+	if w := s.post(newToken, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); w.Code != http.StatusOK {
+		t.Fatalf("new token ping: %d %s", w.Code, w.Body.String())
+	}
+
+	// Reset with simultaneous rename in JSON body.
+	resetRenameW := basicRequest(t, s.h, http.MethodPost, "/api/mcp/tokens/"+tokID+"/reset", "admin", mcpTestAdmin, []byte(`{"name":"轮换后新名"}`))
+	var resetRenameOut struct {
+		Token string       `json:"token"`
+		Item  mcpTokenView `json:"item"`
+	}
+	if resetRenameW.Code != http.StatusOK || json.Unmarshal(resetRenameW.Body.Bytes(), &resetRenameOut) != nil {
+		t.Fatalf("reset with name: %d %s", resetRenameW.Code, resetRenameW.Body.String())
+	}
+	if resetRenameOut.Token == newToken || resetRenameOut.Item.Name != "轮换后新名" || resetRenameOut.Item.LastUsedAt != nil {
+		t.Fatalf("reset with name unexpected: %+v", resetRenameOut)
+	}
+	if w := s.post(newToken, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); w.Code != http.StatusUnauthorized {
+		t.Fatalf("previous rotated token still accepted: %d", w.Code)
+	}
+	if w := s.post(resetRenameOut.Token, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); w.Code != http.StatusOK {
+		t.Fatalf("second rotated token ping failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Audit log and mcp.json must NEVER contain clear-text new secrets, while recording the new hint summary.
+	auditAfterReset := basicRequest(t, s.h, http.MethodGet, "/api/audit?n=20", "admin", mcpTestAdmin, nil).Body.String()
+	if strings.Contains(auditAfterReset, newToken) || strings.Contains(auditAfterReset, resetRenameOut.Token) {
+		t.Fatal("audit response leaked clear-text rotated token")
+	}
+	if !strings.Contains(auditAfterReset, "…"+resetOut.Item.Hint) || !strings.Contains(auditAfterReset, "…"+resetRenameOut.Item.Hint) {
+		t.Fatalf("audit response missing rotated hint summary: %s", auditAfterReset)
+	}
+	if rawFile, _ := os.ReadFile(s.fixture.api.mcp.path); strings.Contains(string(rawFile), newToken) || strings.Contains(string(rawFile), resetRenameOut.Token) {
+		t.Fatal("mcp.json stored rotated token in clear text")
+	}
+
+	// Disk write failure rolls back both rename and reset in memory without breaking the active secret or jpupl_ tickets.
+	activeToken := resetRenameOut.Token
+	rollPrompt, isErr := s.call(activeToken, "jarpilot_large_upload", map[string]any{"machine": "n1", "service": "app"})
+	if isErr {
+		t.Fatal(rollPrompt)
+	}
+	rollTicket := regexp.MustCompile(`jpupl_[A-Za-z0-9_-]+`).FindString(rollPrompt)
+	store := s.fixture.api.mcp
+	origPath := store.path
+	store.mu.Lock()
+	store.path = filepath.Join(t.TempDir(), "missing-parent", "subdir", "mcp.json")
+	// Make missing-parent a regular file so WriteFile/Mkdir fails deterministically even as root.
+	_ = os.WriteFile(filepath.Dir(filepath.Dir(store.path)), []byte("file"), 0o600)
+	store.mu.Unlock()
+	if w := basicRequest(t, s.h, http.MethodPut, "/api/mcp/tokens/"+tokID, "admin", mcpTestAdmin, []byte(`{"name":"失败改名"}`)); w.Code != http.StatusInternalServerError {
+		t.Fatalf("rename on unwritable path: got %d, want 500", w.Code)
+	}
+	if w := basicRequest(t, s.h, http.MethodPost, "/api/mcp/tokens/"+tokID+"/reset", "admin", mcpTestAdmin, nil); w.Code != http.StatusInternalServerError {
+		t.Fatalf("reset on unwritable path: got %d, want 500", w.Code)
+	}
+	store.mu.Lock()
+	store.path = origPath
+	store.mu.Unlock()
+	if w := s.post(activeToken, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); w.Code != http.StatusOK {
+		t.Fatalf("active token broken after failed reset rollback: %d %s", w.Code, w.Body.String())
+	}
+	if w := uploadWithTicket(rollTicket); w.Code != http.StatusOK {
+		t.Fatalf("active jpupl_ ticket broken after failed reset rollback: %d %s", w.Code, w.Body.String())
+	}
+	views, _ := store.list()
+	for _, v := range views {
+		if v.ID == tokID && v.Name != "轮换后新名" {
+			t.Fatalf("failed rename was not rolled back: got %q", v.Name)
+		}
+	}
+
+	// 4. Expired token cannot be reset (400).
+	store.mu.Lock()
+	for i := range store.file.Tokens {
+		if store.file.Tokens[i].ID == tokID {
+			past := time.Now().Add(-time.Minute)
+			store.file.Tokens[i].ExpiresAt = &past
+		}
+	}
+	store.mu.Unlock()
+	expResetW := basicRequest(t, s.h, http.MethodPost, "/api/mcp/tokens/"+tokID+"/reset", "admin", mcpTestAdmin, nil)
+	if expResetW.Code != http.StatusBadRequest || !strings.Contains(expResetW.Body.String(), "已过期") {
+		t.Fatalf("expired token reset: got %d %s, want 400", expResetW.Code, expResetW.Body.String())
 	}
 }

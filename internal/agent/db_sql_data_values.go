@@ -78,6 +78,10 @@ func sqlColumnKind(dialect, dataType string) string {
 		return postgresColumnKind(t)
 	case "sqlserver":
 		return sqlServerColumnKind(t)
+	case "dm":
+		return dmColumnKind(t)
+	case "sqlite":
+		return sqliteColumnKind(dataType)
 	}
 	switch t {
 	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
@@ -110,12 +114,16 @@ func sqlDataSelectColumns(dialect string, schema sqlDataSchema) string {
 		}
 		if column.kind != "unsupported" {
 			switch dialect {
-			case "mysql":
+			case "mysql", "mariadb":
 				expr = fmt.Sprintf("LEFT(CAST(%s AS CHAR CHARACTER SET utf8mb4), %d)", name, sqlDataCellMax+1)
 			case "postgresql":
 				expr = postgresSelectExpr(name)
 			case "sqlserver":
 				expr = sqlServerSelectExpr(column, name)
+			case "dm":
+				expr = dmSelectExpr(column, name)
+			case "sqlite":
+				expr = sqliteSelectExpr(name)
 			default:
 				switch column.kind {
 				case "number":
@@ -257,11 +265,11 @@ func sqlDataBind(dialect string, column sqlDataColumn, input *string, position i
 		if !ok {
 			return bad()
 		}
-		bits := map[string]uint{"tinyint": 8, "smallint": 16, "mediumint": 24, "int": 32, "integer": 32, "bigint": 64}[column.baseType]
+		bits := map[string]uint{"byte": 8, "tinyint": 8, "smallint": 16, "mediumint": 24, "int": 32, "integer": 32, "bigint": 64}[column.baseType]
 		if bits == 0 {
 			return bad()
 		}
-		unsigned := strings.Contains(strings.ToLower(column.DataType), "unsigned") || dialect == "sqlserver" && column.baseType == "tinyint"
+		unsigned := dialect != "sqlite" && strings.Contains(strings.ToLower(column.DataType), "unsigned") || dialect == "sqlserver" && column.baseType == "tinyint"
 		if unsigned {
 			if number.Sign() < 0 || number.BitLen() > int(bits) {
 				return bad()
@@ -323,7 +331,7 @@ func sqlDataBind(dialect string, column sqlDataColumn, input *string, position i
 			return bad()
 		}
 	case "time":
-		if dialect != "mysql" {
+		if !isMySQLFamily(dialect) {
 			if !sqlClockValue.MatchString(value) {
 				return bad()
 			}
@@ -385,30 +393,50 @@ func sqlSortExpr(dialect string, column sqlDataColumn) string {
 	return name
 }
 
-func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayload, limit int) (string, []any, error) {
+func sqlDataWhere(dialect string, schema sqlDataSchema, p proto.DBDataPayload) (string, []any, error) {
+	var filters []proto.DBDataFilter
+	if len(p.Filters) > 0 {
+		if len(p.Filters) > 8 {
+			return "", nil, fmt.Errorf("筛选条件最多 8 条")
+		}
+		if p.FilterColumn != "" || (p.FilterOp != "" && p.FilterOp != "eq") || p.FilterValue != "" {
+			return "", nil, fmt.Errorf("请勿混用新版多条件筛选与旧版单字段筛选")
+		}
+		filters = p.Filters
+	} else {
+		if p.FilterColumn == "" {
+			if (p.FilterOp != "" && p.FilterOp != "eq") || p.FilterValue != "" {
+				return "", nil, fmt.Errorf("请先选择筛选字段")
+			}
+			return "", nil, nil
+		}
+		filters = []proto.DBDataFilter{{Column: p.FilterColumn, Op: p.FilterOp, Value: p.FilterValue}}
+	}
 	columns := map[string]sqlDataColumn{}
 	for _, column := range schema.Columns {
 		columns[column.Name] = column
 	}
-	query := "SELECT " + sqlDataSelectColumns(dialect, schema) + " FROM " + sqlIdentifier(dialect, schema.Table.Name)
+	var clauses []string
 	var args []any
-	if p.FilterColumn != "" {
-		column, ok := columns[p.FilterColumn]
+	for _, f := range filters {
+		column, ok := columns[f.Column]
 		if !ok || column.kind == "unsupported" {
 			return "", nil, fmt.Errorf("筛选字段不存在或类型不支持")
 		}
 		name := sqlIdentifier(dialect, column.Name)
-		op := p.FilterOp
+		op := f.Op
 		if op == "" {
 			op = "eq"
 		}
+		pos := len(args) + 1
 		switch op {
 		case "is_null":
-			query += " WHERE " + name + " IS NULL"
+			clauses = append(clauses, name+" IS NULL")
 		case "not_null":
-			query += " WHERE " + name + " IS NOT NULL"
-		case "eq":
-			value, bind, err := sqlDataBind(dialect, column, &p.FilterValue, 1)
+			clauses = append(clauses, name+" IS NOT NULL")
+		case "eq", "ne":
+			val := f.Value
+			value, bind, err := sqlDataBind(dialect, column, &val, pos)
 			if err != nil {
 				return "", nil, err
 			}
@@ -416,32 +444,76 @@ func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayloa
 				name, bind = "CAST("+name+" AS jsonb)", "CAST("+bind+" AS jsonb)"
 			}
 			if value == nil {
-				return "", nil, fmt.Errorf("Oracle 空字符串等同 NULL，请使用为空筛选")
+				return "", nil, fmt.Errorf("Oracle 空字符串等同 NULL，请使用为空或不为空筛选")
 			}
-			query += " WHERE " + name + "=" + bind
+			cmp := "="
+			if op == "ne" {
+				cmp = "<>"
+			}
+			clauses = append(clauses, name+cmp+bind)
 			args = append(args, value)
-		case "contains":
-			if column.kind != "text" && column.kind != "json" {
-				return "", nil, fmt.Errorf("包含筛选仅支持文本字段")
+		case "gt", "gte", "lt", "lte":
+			if column.kind == "boolean" || column.kind == "json" {
+				return "", nil, fmt.Errorf("范围比较不支持布尔或 JSON 字段")
 			}
-			if !utf8.ValidString(p.FilterValue) || utf8.RuneCountInString(p.FilterValue) > sqlDataCellMax {
+			val := f.Value
+			value, bind, err := sqlDataBind(dialect, column, &val, pos)
+			if err != nil {
+				return "", nil, err
+			}
+			if value == nil {
+				return "", nil, fmt.Errorf("Oracle 空字符串等同 NULL，不能用于范围比较")
+			}
+			cmp := map[string]string{"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
+			clauses = append(clauses, name+cmp+bind)
+			args = append(args, value)
+		case "contains", "starts_with", "ends_with":
+			if column.kind != "text" && column.kind != "json" {
+				return "", nil, fmt.Errorf("模糊筛选仅支持文本或 JSON 字段")
+			}
+			if !utf8.ValidString(f.Value) || utf8.RuneCountInString(f.Value) > sqlDataCellMax {
 				return "", nil, fmt.Errorf("筛选值过长或编码无效")
 			}
-			value := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(p.FilterValue)
+			escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(f.Value)
 			if dialect == "sqlserver" { // [ opens a character class
-				value = strings.ReplaceAll(value, "[", "![")
+				escaped = strings.ReplaceAll(escaped, "[", "![")
 			}
 			if dialect == "postgresql" && column.kind == "json" {
 				name = "CAST(" + name + " AS text)"
 			}
-			query += " WHERE " + name + " LIKE " + sqlPlaceholder(dialect, 1) + " ESCAPE '!'"
-			args = append(args, "%"+value+"%")
+			pattern := "%" + escaped + "%"
+			if op == "starts_with" {
+				pattern = escaped + "%"
+			} else if op == "ends_with" {
+				pattern = "%" + escaped
+			}
+			clauses = append(clauses, name+" LIKE "+sqlPlaceholder(dialect, pos)+" ESCAPE '!'")
+			args = append(args, pattern)
 		default:
 			return "", nil, fmt.Errorf("不支持的筛选方式 %q", op)
 		}
-	} else if (p.FilterOp != "" && p.FilterOp != "eq") || p.FilterValue != "" {
-		return "", nil, fmt.Errorf("请先选择筛选字段")
 	}
+	return " WHERE " + strings.Join(clauses, " AND "), args, nil
+}
+
+func sqlDataCountQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayload) (string, []any, error) {
+	where, args, err := sqlDataWhere(dialect, schema, p)
+	if err != nil {
+		return "", nil, err
+	}
+	return "SELECT COUNT(*) FROM " + sqlIdentifier(dialect, schema.Table.Name) + where, args, nil
+}
+
+func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayload, limit int) (string, []any, error) {
+	columns := map[string]sqlDataColumn{}
+	for _, column := range schema.Columns {
+		columns[column.Name] = column
+	}
+	where, args, err := sqlDataWhere(dialect, schema, p)
+	if err != nil {
+		return "", nil, err
+	}
+	query := "SELECT " + sqlDataSelectColumns(dialect, schema) + " FROM " + sqlIdentifier(dialect, schema.Table.Name) + where
 	var order []string
 	used := map[string]bool{}
 	if p.SortColumn != "" {
@@ -474,9 +546,9 @@ func sqlDataRowsQuery(dialect string, schema sqlDataSchema, p proto.DBDataPayloa
 		query += " ORDER BY " + strings.Join(order, ", ")
 	}
 	switch dialect {
-	case "mysql":
+	case "mysql", "mariadb":
 		return query + " LIMIT ? OFFSET ?", append(args, limit+1, p.Offset), nil
-	case "postgresql":
+	case "postgresql", "sqlite", "dm":
 		return fmt.Sprintf("%s LIMIT %d OFFSET %d", query, limit+1, p.Offset), args, nil
 	}
 	pageColumn := "JP_PAGE_0"

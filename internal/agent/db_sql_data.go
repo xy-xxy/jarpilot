@@ -75,7 +75,7 @@ func (m *DBManager) SQLData(p proto.DBDataPayload) (out map[string]any, err erro
 	unlock := m.lockDBData(p.Name)
 	defer unlock()
 	write := p.Op == "insert" || p.Op == "update" || p.Op == "delete"
-	if !write && p.Op != "tables" && p.Op != "schema" && p.Op != "rows" {
+	if !write && p.Op != "tables" && p.Op != "schema" && p.Op != "rows" && p.Op != "count" {
 		return nil, fmt.Errorf("不支持的 SQL 数据操作 %q", p.Op)
 	}
 	c, revision, err := m.getDataConn(p.Name, p.Expected, write)
@@ -85,8 +85,8 @@ func (m *DBManager) SQLData(p proto.DBDataPayload) (out map[string]any, err erro
 	if !sqlDataSupported(c.Type) {
 		return nil, fmt.Errorf("该连接不支持可视化表格管理")
 	}
-	if c.Type == "mysql" && c.DBName == "" {
-		return nil, fmt.Errorf("请先在 MySQL 连接中填写数据库名")
+	if isMySQLFamily(c.Type) && c.DBName == "" {
+		return nil, fmt.Errorf("请先在 %s 连接中填写数据库名", dbTypeLabel(c.Type))
 	}
 	defer func() {
 		if err != nil {
@@ -120,7 +120,7 @@ func redactSQLDataError(c proto.DBConn, err error) error {
 
 func sqlIdentifier(dialect, name string) string {
 	switch dialect {
-	case "mysql":
+	case "mysql", "mariadb":
 		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 	case "sqlserver":
 		return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
@@ -130,7 +130,7 @@ func sqlIdentifier(dialect, name string) string {
 
 func sqlPlaceholder(dialect string, position int) string {
 	switch dialect {
-	case "mysql":
+	case "mysql", "mariadb", "dm", "sqlite":
 		return "?"
 	case "postgresql":
 		return fmt.Sprintf("$%d", position)
@@ -141,7 +141,8 @@ func sqlPlaceholder(dialect string, position int) string {
 }
 
 func sqlCatalogQuery(dialect string, single bool) string {
-	if dialect == "postgresql" || dialect == "sqlserver" {
+	switch dialect {
+	case "postgresql", "sqlserver":
 		schema := "current_schema()"
 		if dialect == "sqlserver" {
 			schema = "SCHEMA_NAME()"
@@ -151,13 +152,24 @@ func sqlCatalogQuery(dialect string, single bool) string {
 			q += " AND TABLE_NAME=" + sqlPlaceholder(dialect, 1)
 		}
 		return q + " ORDER BY TABLE_NAME"
-	}
-	if dialect == "mysql" {
+	case "mysql", "mariadb":
 		q := "SELECT TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE,'') FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE()"
 		if single {
 			q += " AND TABLE_NAME=?"
 		}
 		return q + " ORDER BY TABLE_NAME"
+	case "sqlite":
+		q := "SELECT name, UPPER(type), '' FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'"
+		if single {
+			q += " AND name = ?"
+		}
+		return q + " ORDER BY name"
+	case "dm":
+		q := "SELECT o.OBJECT_NAME, o.OBJECT_TYPE, COALESCE(t.TEMPORARY,'N') FROM ALL_OBJECTS o LEFT JOIN ALL_TABLES t ON t.OWNER=o.OWNER AND t.TABLE_NAME=o.OBJECT_NAME WHERE o.OWNER=SYS_CONTEXT('USERENV','CURRENT_SCHEMA') AND o.OBJECT_TYPE IN ('TABLE','VIEW','MATERIALIZED VIEW')"
+		if single {
+			q += " AND o.OBJECT_NAME=?"
+		}
+		return q + " ORDER BY o.OBJECT_NAME, CASE WHEN o.OBJECT_TYPE='TABLE' THEN 1 ELSE 0 END"
 	}
 	q := "SELECT o.OBJECT_NAME, o.OBJECT_TYPE, NVL(t.TEMPORARY,'N') FROM USER_OBJECTS o LEFT JOIN USER_TABLES t ON t.TABLE_NAME=o.OBJECT_NAME WHERE o.OBJECT_TYPE IN ('TABLE','VIEW','MATERIALIZED VIEW')"
 	if single {
@@ -213,87 +225,114 @@ func loadSQLDataSchema(ctx context.Context, q sqlDataQuerier, dialect, table str
 		return schema, fmt.Errorf("数据表不存在或不属于当前数据库/用户")
 	}
 	schema.Table = tables[0]
-	rows, err := q.QueryContext(ctx, sqlColumnsQuery(dialect), table)
-	if err != nil {
-		return schema, err
-	}
-	for rows.Next() {
-		var column sqlDataColumn
-		var dataType, nullable, extra string
-		var defaultValue sql.NullString
-		var length sql.NullInt64
-		if dialect != "oracle" {
-			err = rows.Scan(&column.Name, &dataType, &column.DataType, &nullable, &defaultValue, &extra, &length)
-			column.Generated = strings.Contains(strings.ToLower(extra), "auto_increment") || strings.Contains(strings.ToUpper(extra), "VIRTUAL GENERATED") || strings.Contains(strings.ToUpper(extra), "STORED GENERATED")
-		} else {
-			err = rows.Scan(&column.Name, &dataType, &nullable, &defaultValue, &extra, &length)
-			column.DataType = dataType
-			column.Generated = extra == "YES" || strings.Contains(strings.ToUpper(defaultValue.String), ".NEXTVAL")
+	if dialect == "sqlite" {
+		if err := loadSQLiteColumnsAndKeys(ctx, q, &schema); err != nil {
+			return schema, err
 		}
+	} else {
+		rows, err := q.QueryContext(ctx, sqlColumnsQuery(dialect), table)
 		if err != nil {
-			rows.Close()
 			return schema, err
 		}
-		if len(schema.Columns) >= sqlDataColumnMax {
-			rows.Close()
-			return schema, fmt.Errorf("数据表超过 %d 列，暂不支持可视化浏览", sqlDataColumnMax)
+		for rows.Next() {
+			var column sqlDataColumn
+			var dataType, nullable, extra string
+			var defaultValue sql.NullString
+			var length sql.NullInt64
+			if dialect != "oracle" {
+				err = rows.Scan(&column.Name, &dataType, &column.DataType, &nullable, &defaultValue, &extra, &length)
+				column.Generated = strings.Contains(strings.ToLower(extra), "auto_increment") || strings.Contains(strings.ToUpper(extra), "VIRTUAL GENERATED") || strings.Contains(strings.ToUpper(extra), "STORED GENERATED")
+			} else {
+				err = rows.Scan(&column.Name, &dataType, &nullable, &defaultValue, &extra, &length)
+				column.DataType = dataType
+				column.Generated = extra == "YES" || strings.Contains(strings.ToUpper(defaultValue.String), ".NEXTVAL")
+			}
+			if err != nil {
+				rows.Close()
+				return schema, err
+			}
+			if len(schema.Columns) >= sqlDataColumnMax {
+				rows.Close()
+				return schema, fmt.Errorf("数据表超过 %d 列，暂不支持可视化浏览", sqlDataColumnMax)
+			}
+			column.Nullable = nullable == "YES" || nullable == "Y"
+			column.HasDefault = defaultValue.Valid || column.Generated
+			baseType := strings.ToLower(strings.TrimSpace(dataType))
+			if i := strings.IndexByte(baseType, '('); i >= 0 {
+				baseType = strings.TrimSpace(baseType[:i])
+			}
+			column.baseType, column.maxChars = baseType, length.Int64
+			column.kind = sqlColumnKind(dialect, dataType)
+			column.Writable = !column.Generated && column.kind != "unsupported"
+			schema.Columns = append(schema.Columns, column)
 		}
-		column.Nullable = nullable == "YES" || nullable == "Y"
-		column.HasDefault = defaultValue.Valid || column.Generated
-		column.baseType, column.maxChars = strings.ToLower(dataType), length.Int64
-		column.kind = sqlColumnKind(dialect, dataType)
-		column.Writable = !column.Generated && column.kind != "unsupported"
-		schema.Columns = append(schema.Columns, column)
-	}
-	err = rows.Err()
-	closeErr := rows.Close()
-	if err != nil {
-		return schema, err
-	}
-	if closeErr != nil {
-		return schema, closeErr
-	}
-	if len(schema.Columns) == 0 {
-		return schema, fmt.Errorf("无法读取表字段")
-	}
-	keys, err := q.QueryContext(ctx, sqlPrimaryKeyQuery(dialect), table)
-	if err != nil {
-		return schema, err
-	}
-	for keys.Next() {
-		var name string
-		if err := keys.Scan(&name); err != nil {
-			keys.Close()
+		err = rows.Err()
+		closeErr := rows.Close()
+		if err != nil {
 			return schema, err
 		}
-		found := false
-		for i := range schema.Columns {
-			if schema.Columns[i].Name == name {
-				schema.Columns[i].PrimaryKey = true
-				found = true
-				break
+		if closeErr != nil {
+			return schema, closeErr
+		}
+		if len(schema.Columns) == 0 {
+			return schema, fmt.Errorf("无法读取表字段")
+		}
+		if dialect == "dm" {
+			if idRows, idErr := q.QueryContext(ctx, dmIdentityColumnsQuery, table); idErr == nil {
+				for idRows.Next() {
+					var idName string
+					if idRows.Scan(&idName) == nil {
+						for i := range schema.Columns {
+							if schema.Columns[i].Name == idName {
+								schema.Columns[i].Generated = true
+								schema.Columns[i].HasDefault = true
+								schema.Columns[i].Writable = false
+							}
+						}
+					}
+				}
+				_ = idRows.Close()
 			}
 		}
-		if !found {
-			schema.ReadOnlyReason = "主键包含不可读取的字段，仅支持浏览"
+		keys, err := q.QueryContext(ctx, sqlPrimaryKeyQuery(dialect), table)
+		if err != nil {
+			return schema, err
 		}
-		schema.PrimaryKey = append(schema.PrimaryKey, name)
-	}
-	err = keys.Err()
-	closeErr = keys.Close()
-	if err != nil {
-		return schema, err
-	}
-	if closeErr != nil {
-		return schema, closeErr
+		for keys.Next() {
+			var name string
+			if err := keys.Scan(&name); err != nil {
+				keys.Close()
+				return schema, err
+			}
+			found := false
+			for i := range schema.Columns {
+				if schema.Columns[i].Name == name {
+					schema.Columns[i].PrimaryKey = true
+					found = true
+					break
+				}
+			}
+			if !found {
+				schema.ReadOnlyReason = "主键包含不可读取的字段，仅支持浏览"
+			}
+			schema.PrimaryKey = append(schema.PrimaryKey, name)
+		}
+		err = keys.Err()
+		closeErr = keys.Close()
+		if err != nil {
+			return schema, err
+		}
+		if closeErr != nil {
+			return schema, closeErr
+		}
 	}
 	if len(schema.PrimaryKey) == 0 {
 		schema.ReadOnlyReason = "没有可验证的主键，仅支持浏览"
 	}
-	if dialect == "mysql" && !strings.EqualFold(schema.Table.engine, "InnoDB") {
+	if isMySQLFamily(dialect) && !strings.EqualFold(schema.Table.engine, "InnoDB") {
 		schema.ReadOnlyReason = "可视化写入需要 InnoDB 事务表"
 	}
-	if dialect == "oracle" && schema.Table.engine == "Y" {
+	if (dialect == "oracle" || dialect == "dm") && schema.Table.engine == "Y" {
 		schema.ReadOnlyReason = "临时表仅支持浏览"
 	}
 	for _, column := range schema.Columns {
@@ -334,6 +373,17 @@ func (m *DBManager) sqlDataOnConnection(ctx context.Context, conn *sql.Conn, c p
 	schema, err := loadSQLDataSchema(ctx, conn, c.Type, p.Table)
 	if err != nil {
 		return nil, err
+	}
+	if p.Op == "count" {
+		query, args, err := sqlDataCountQuery(c.Type, schema, p)
+		if err != nil {
+			return nil, err
+		}
+		var total int64
+		if err := conn.QueryRowContext(ctx, query, args...).Scan(&total); err != nil {
+			return nil, err
+		}
+		return map[string]any{"table": schema.Table.Name, "total": total, "expected": revision}, nil
 	}
 	out := schema.response()
 	out["expected"] = revision
@@ -412,7 +462,7 @@ func (m *DBManager) sqlDataMutate(ctx context.Context, conn *sql.Conn, c proto.D
 	}
 	// Use one physical connection: strict mode must apply to the transaction,
 	// preventing permissive MySQL configurations from silently truncating input.
-	if c.Type == "mysql" {
+	if isMySQLFamily(c.Type) {
 		if _, err := conn.ExecContext(ctx, "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_ALL_TABLES')"); err != nil {
 			return nil, err
 		}
@@ -442,6 +492,8 @@ func (m *DBManager) sqlDataMutate(ctx context.Context, conn *sql.Conn, c proto.D
 		from, lock := sqlIdentifier(c.Type, schema.Table.Name), " FOR UPDATE"
 		if c.Type == "sqlserver" {
 			from, lock = from+" WITH (UPDLOCK, ROWLOCK, HOLDLOCK)", ""
+		} else if c.Type == "sqlite" {
+			lock = ""
 		}
 		query := "SELECT " + sqlDataSelectColumns(c.Type, schema) + " FROM " + from + " WHERE " + where + lock
 		rows, err := tx.QueryContext(ctx, query, keyArgs...)
@@ -548,9 +600,9 @@ func sqlDataMutationQuery(dialect string, schema sqlDataSchema, p proto.DBDataPa
 	case "insert":
 		if len(names) == 0 {
 			switch dialect {
-			case "mysql":
+			case "mysql", "mariadb":
 				return "INSERT INTO " + table + " () VALUES ()", nil, nil
-			case "postgresql", "sqlserver":
+			case "postgresql", "sqlserver", "sqlite":
 				return "INSERT INTO " + table + " DEFAULT VALUES", nil, nil
 			}
 			return "INSERT INTO " + table + " (" + sqlIdentifier(dialect, schema.Columns[0].Name) + ") VALUES (DEFAULT)", nil, nil

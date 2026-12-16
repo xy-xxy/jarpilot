@@ -103,6 +103,34 @@ const run = `<script>
   const finishColumnResize = async () => { document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); await sleep(0); };
   const sameWidth = (key, width, text) => assert(Math.abs(columnWidth(key) - width) <= 2, text + ': ' + columnWidth(key) + ' != ' + width + ' col=' + document.querySelector('#serviceTable col[data-col="' + key + '"]')?.style.width + '/' + document.querySelector('#serviceTable col[data-col="' + key + '"]')?.getBoundingClientRect().width + ' table=' + el('serviceTable').style.width + '/' + el('serviceTable').getBoundingClientRect().width + ' saved=' + JSON.stringify(serviceColumnWidths));
   const stopTimers = () => { applyPageRefresh(0); if (svTimer) clearInterval(svTimer); if (siTimer) clearInterval(siTimer); stopLogTimer(); };
+  const scrollBox = () => document.querySelector('.service-table-scroll');
+  const tableWidth = () => el('serviceTable').getBoundingClientRect().width;
+  const serviceCol = key => document.querySelector('#serviceTable col[data-col="' + key + '"]');
+  const fillsScroll = text => assert(scrollBox().clientWidth > 0 && Math.abs(tableWidth() - scrollBox().clientWidth) <= 2, text + ': table=' + tableWidth() + ' (style ' + el('serviceTable').style.width + ') card=' + scrollBox().clientWidth);
+  // Default widths give the spare room to the name and file columns in equal parts.
+  const flexColumnsExpanded = (text, base = 1098) => {
+    const extra = scrollBox().clientWidth - base;
+    assert(extra > 100, text + ': no spare width to share (' + scrollBox().clientWidth + ')');
+    sameWidth('name', 138 + extra / 2, text + ' (name)'); sameWidth('jar', 108 + extra / 2, text + ' (file)');
+  };
+  // One finished frame: layout and its ResizeObserver callbacks have run, with no window resize and no refresh.
+  // Frames follow real time while timers follow Chrome's virtual clock, which races ahead whenever the page
+  // idles. Untimed message tasks keep the page busy until the frame is done, so no refresh timer fires meanwhile.
+  const frame = async () => {
+    const reads = layoutAPI.nodeReads;
+    await new Promise(resolve => {
+      const channel = new MessageChannel(); let painted = false;
+      channel.port1.onmessage = () => { if (painted) { channel.port1.close(); resolve(); } else channel.port2.postMessage(0); };
+      requestAnimationFrame(() => { painted = true; });
+      channel.port2.postMessage(0);
+    });
+    assert(layoutAPI.nodeReads === reads, 'a refresh ran while waiting for one frame');
+  };
+  const renderWhileMainHidden = () => {
+    el('main').style.display = 'none'; renderMain();
+    assert(scrollBox().clientWidth === 0 && !/px$/.test(el('serviceTable').style.width), 'table rendered in a hidden container was locked to a pixel width: ' + el('serviceTable').style.width);
+    el('main').style.display = '';
+  };
   await refresh(); await sleep(0);
   assert(document.querySelector('.home-server-card') && document.querySelectorAll('.header-control-group').length === 3 && document.querySelector('.sidebar-search')?.contains(el('nodeSearch')), 'home/header/sidebar islands are missing');
   await clickNode('n1');
@@ -153,6 +181,104 @@ const run = `<script>
   if (parent.layoutStage === 0) {
     expectedOrder(['alpha', 'beta', 'gamma'], 'default order is not natural name order');
     assert(column('select') && !columnGrip('select') && columnGrip('name'), 'column resize controls are missing or selection column is resizable');
+
+    // Default widths must fill the card the moment the table shows, without waiting for the next periodic refresh.
+    assert(!serviceColumnWidths && innerWidth === 1920, 'default-width checks need a fresh 1920 page');
+    fillsScroll('default-width table does not fill its card'); flexColumnsExpanded('default columns did not share the spare width');
+    // 1. Rendered while another tab is open (node switch, then a refresh), then the service tab shows for the first time.
+    setNodeTab('database'); await clickNode('n2');
+    assert(el('nodePanelServices').hidden && scrollBox().clientWidth === 0 && !/px$/.test(el('serviceTable').style.width), 'table rendered in a hidden tab was locked to a pixel width: ' + el('serviceTable').style.width);
+    setNodeTab('services');
+    fillsScroll('table did not fill its card when the service tab first showed after a node switch'); flexColumnsExpanded('columns stayed narrow when the service tab first showed after a node switch');
+    assert(serviceTableScroll === scrollBox(), 'the table rebuilt for another node is not the one watched for width changes');
+    setNodeTab('proxy'); await refresh();
+    assert(el('nodePanelServices').hidden && !/px$/.test(el('serviceTable').style.width), 'refresh in a hidden tab locked the table to a pixel width: ' + el('serviceTable').style.width);
+    setNodeTab('services');
+    fillsScroll('table did not fill its card when the service tab showed after a hidden refresh'); flexColumnsExpanded('columns stayed narrow when the service tab showed after a hidden refresh');
+    await clickNode('n1');
+    // 2. Rendered while an outer container is hidden, then the container shows.
+    renderWhileMainHidden(); await frame();
+    fillsScroll('table did not fill its card after its container became visible'); flexColumnsExpanded('columns were not sized again after the container became visible');
+    // The card can also change width with no window resize, e.g. the sidebar hidden for a role.
+    const cardWidth = scrollBox().clientWidth;
+    el('nodeSidebar').dataset.roleHidden = '1'; await frame();
+    assert(scrollBox().clientWidth > cardWidth + 100, 'hiding the sidebar did not widen the card');
+    fillsScroll('table did not follow its card when the sidebar was hidden'); flexColumnsExpanded('columns did not follow the card when the sidebar was hidden');
+    delete el('nodeSidebar').dataset.roleHidden; await frame();
+    assert(scrollBox().clientWidth === cardWidth, 'showing the sidebar again did not restore the card width');
+    fillsScroll('table did not follow its card when the sidebar returned');
+    // 3. Manual sorting hides the selection column; the default layout must not leave its 38px as a gap.
+    el('svcManualSort').click();
+    assert(serviceView(selId).reorderMode && !serviceColumnWidths && getComputedStyle(column('select')).display === 'none', 'manual sorting did not start with default widths');
+    fillsScroll('manual sorting left a gap beside the default-width table'); flexColumnsExpanded('manual sorting did not share the spare width', 1060);
+    setNodeTab('database'); await refresh(); setNodeTab('services');
+    fillsScroll('manual sorting table did not fill its card after a hidden refresh');
+    renderWhileMainHidden(); await frame();
+    fillsScroll('manual sorting table did not fill its card after its container became visible'); flexColumnsExpanded('manual sorting columns were not sized again', 1060);
+    el('svcManualSort').click();
+    assert(!serviceView(selId).reorderMode, 'manual sorting did not end');
+    fillsScroll('leaving manual sorting did not restore the full-width table'); flexColumnsExpanded('leaving manual sorting did not restore the default columns');
+    // Resizing columns during manual sorting (when select is hidden at 0px) must keep select at 38px after exiting.
+    el('svcManualSort').click();
+    assert(serviceView(selId).reorderMode && !serviceColumnWidths, 'manual sorting resize check did not start from default widths');
+    const reorderJar = columnWidth('jar');
+    columnGrip('jar').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    sameWidth('jar', reorderJar + 16, 'keyboard resize in manual sorting did not apply');
+    assert(JSON.parse(localStorage.getItem('jp_service_column_widths') || '{}').select === 38, 'keyboard resize in manual sorting persisted a collapsed selection column');
+    el('svcManualSort').click();
+    assert(!serviceView(selId).reorderMode && el('svcManualSort').textContent === '手动排序', 'manual sorting did not exit after keyboard resize');
+    sameWidth('select', 38, 'selection column collapsed after keyboard resize in manual sorting');
+    el('svcResetWidths').click(); await frame();
+    el('svcManualSort').click();
+    assert(serviceView(selId).reorderMode && !serviceColumnWidths, 'manual sorting mouse resize check did not start from default widths');
+    columnGrip('jar').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    const reorderName = columnWidth('name');
+    beginColumnResize('name', 24); await finishColumnResize();
+    sameWidth('name', reorderName + 24, 'mouse resize in manual sorting did not apply');
+    el('svcManualSort').click();
+    assert(!serviceView(selId).reorderMode && el('svcManualSort').textContent === '手动排序', 'manual sorting did not exit after mouse resize');
+    sameWidth('select', 38, 'selection column collapsed after keyboard and mouse resize in manual sorting');
+    assert(JSON.parse(localStorage.getItem('jp_service_column_widths') || '{}').select === 38, 'persisted column widths did not keep select === 38 after manual sorting resize');
+    el('svcResetWidths').click(); await frame();
+    assert(!serviceColumnWidths && localStorage.getItem('jp_service_column_widths') === null, 'svcResetWidths did not clear manual-sorting custom widths');
+    // Keyboard sizing right after a hidden render starts from the widths on screen.
+    renderWhileMainHidden();
+    assert(serviceCol('name').style.width === '' && serviceCol('jar').style.width === '' && serviceCol('state').style.width === '82px', 'hidden render did not leave the name and file columns to share the spare width');
+    fillsScroll('table rendered in a hidden container did not fill its card before the next frame');
+    const shownName = columnWidth('name'), shownJar = columnWidth('jar');
+    columnGrip('name').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    sameWidth('name', shownName + 16, 'keyboard resize after a hidden render did not start from the shown width'); sameWidth('jar', shownJar, 'keyboard resize after a hidden render moved another column');
+    resetServiceColumnWidths(); await frame();
+    assert(!serviceColumnWidths && localStorage.getItem('jp_service_column_widths') === null, 'restoring default widths left custom widths behind');
+    fillsScroll('restored default widths do not fill the card'); flexColumnsExpanded('restored default widths did not share the spare width');
+    // Below the card's minimum the table keeps its minimum width and scrolls; phone cards never overflow.
+    await resize(1024);
+    renderWhileMainHidden();
+    assert(Math.abs(tableWidth() - 1098) <= 2 && scrollBox().scrollWidth > scrollBox().clientWidth, 'narrow desktop table rendered in a hidden container lost its minimum width: ' + tableWidth());
+    await frame();
+    assert(Math.abs(tableWidth() - 1098) <= 2, 'narrow desktop table changed width after its container became visible: ' + tableWidth());
+    beginColumnResize('name', -20); await finishColumnResize();
+    assert(serviceColumnWidths && Math.abs(tableWidth() - 1078) <= 2, 'columns dragged below the default total were held at the default minimum width: ' + tableWidth());
+    resetServiceColumnWidths();
+    assert(!serviceColumnWidths && Math.abs(tableWidth() - 1098) <= 2, 'restoring default widths on a narrow desktop gave the wrong table width: ' + tableWidth());
+    el('svcManualSort').click(); renderWhileMainHidden();
+    assert(Math.abs(tableWidth() - 1060) <= 2, 'narrow desktop manual sorting table rendered in a hidden container has the wrong minimum width: ' + tableWidth());
+    await frame();
+    assert(Math.abs(tableWidth() - 1060) <= 2, 'narrow desktop manual sorting table changed width after its container became visible: ' + tableWidth());
+    el('svcManualSort').click();
+    await resize(390);
+    renderWhileMainHidden();
+    noOverflow('phone page after a hidden render');
+    assert(scrollBox().scrollWidth <= scrollBox().clientWidth + 1 && row('alpha').getBoundingClientRect().right <= scrollBox().getBoundingClientRect().right + 1, 'phone service cards overflow after a hidden render');
+    await frame(); noOverflow('phone page one frame after a hidden render');
+    el('svcManualSort').click(); renderWhileMainHidden();
+    noOverflow('phone manual sorting page after a hidden render');
+    await frame(); noOverflow('phone manual sorting page one frame after a hidden render');
+    el('svcManualSort').click();
+    await resize(1920);
+    assert(!serviceColumnWidths && !serviceView(selId).reorderMode && visibleNodeTab() === 'services' && selId === 'n1', 'default-width checks left state behind');
+    fillsScroll('default-width table does not fill its card after the viewport checks');
+
     const initialNameWidth = columnWidth('name');
     const sizing = beginColumnResize('name', 96);
     await refresh(); await sleep(0);
@@ -261,6 +387,8 @@ const run = `<script>
     expectedOrder(['beta', 'alpha', 'gamma'], 'drop after refresh lost manual order');
     el('svcManualSort').click();
     assert(el('svcManualSort').textContent === '手动排序' && getComputedStyle(el('svcSelectAll').closest('th')).display !== 'none' && getComputedStyle(handle('alpha')).display === 'none', 'done did not restore checkboxes and hide drag handles');
+    sameWidth('select', 38, 'done did not restore 38px selection column width');
+    assert(JSON.parse(localStorage.getItem('jp_service_column_widths') || '{}').select === 38, 'manual sorting custom widths did not persist select === 38');
     el('svcManualSort').click();
 
     el('si_name').closest('th').click();
@@ -361,6 +489,7 @@ const run = `<script>
   [...el('dbDrawer').querySelectorAll('button')].forEach(button => withinViewport(button, 'query drawer action is clipped'));
   [...el('dbDrawer').querySelectorAll('button')].find(button => button.textContent === '关闭').click();
   document.querySelector('header h1').click(); await sleep(0);
+  assert(serviceTableScroll === null, 'the service table removed with the machine page is still watched for width changes');
   await loadServerInfo();
   assert(el('svData').querySelectorAll('.cpu-core-chart rect').length === 4 && el('svData').querySelector('.memory-ring') && el('svData').querySelectorAll('.physical-disk-row').length === 2, 'server home resource cards did not show the same inline charts');
   assert(el('svData').querySelector('.cpu-summary') && [...el('svData').querySelectorAll('.memory-amounts span')].map(line => line.textContent.slice(0, 3)).join(',') === '已用：,总计：', 'server home CPU or memory labels differ from Agent cards');
@@ -455,6 +584,6 @@ resizeLayoutFrame(1920, 900); frame.srcdoc = ${innerLiteral};
       child.on('exit', () => { if (!done && !stdout) finish(new Error(stderr || 'Browser exited without output')); });
     });
     if (!result.stdout.includes('data-layout-test="PASS"')) { const failure = result.stdout.match(/<pre id="layout-test-error">([\s\S]*?)<\/pre>/); throw new Error(failure ? failure[1] : result.stderr || 'Tests did not finish'); }
-    console.log('PASS: 1920/1366/1024/768/683/390 CSS viewports; internal service/DB/audit table scrolling; JAR/Tomcat/existing drawer tabs; reachable resized drawers; mobile dial/query; mouse/keyboard column sizing, Escape cancellation, reset/adaptive defaults, shared persistence and storage failure; real row drag/keyboard and header clicks; refresh during resize/drag/focus; filters; per-node persisted ordering across page reload; service additions/removals; no sorting mutation APIs.');
+    console.log('PASS: 1920/1366/1024/768/683/390 CSS viewports; internal service/DB/audit table scrolling; JAR/Tomcat/existing drawer tabs; reachable resized drawers; mobile dial/query; mouse/keyboard column sizing, Escape cancellation, reset/adaptive defaults, shared persistence and storage failure; default widths filling the card right after hidden-tab and hidden-container renders, sidebar width changes and manual sorting; real row drag/keyboard and header clicks; refresh during resize/drag/focus; filters; per-node persisted ordering across page reload; service additions/removals; no sorting mutation APIs.');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

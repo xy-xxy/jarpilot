@@ -523,6 +523,20 @@ function rememberCommandHistory(kind, scope, command) {
   const entries = [command, ...readCommandHistory(kind, scope).filter(value => value !== command)].slice(0, commandHistoryLimit);
   try { localStorage.setItem(commandHistoryKey(kind, scope), JSON.stringify(entries)); } catch (_) {}
 }
+function removeCommandHistory(kind, scope, index) {
+  if (!myUsername || !scope) return;
+  const entries = readCommandHistory(kind, scope);
+  if (!Number.isInteger(index) || index < 0 || index >= entries.length) return;
+  entries.splice(index, 1);
+  try {
+    if (entries.length) localStorage.setItem(commandHistoryKey(kind, scope), JSON.stringify(entries));
+    else localStorage.removeItem(commandHistoryKey(kind, scope));
+  } catch (_) {}
+}
+function clearCommandHistory(kind, scope) {
+  if (!myUsername || !scope) return;
+  try { localStorage.removeItem(commandHistoryKey(kind, scope)); } catch (_) {}
+}
 function closeNodeActionsMenu() { const menu = document.getElementById('nodeActionsMenu'); if (menu) menu.open = false; }
 document.addEventListener('click', event => { const menu = document.getElementById('nodeActionsMenu'); if (menu && !menu.contains(event.target)) menu.open = false; });
 function browserTimeZone() { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Etc/UTC'; }
@@ -653,6 +667,7 @@ function openDrawer(id) {
   if (id !== 'machineWebDrawer') machineWebState = null;
   if (id !== 'diskDrawer') diskState = null;
   if (id !== 'sysPkgDrawer') closeSystemPackagesDrawer();
+  if (id !== 'resourceTuneDrawer') closeResourceTune();
   if (id !== 'nacosManageDrawer') nacosManageState = null;
   if (id !== 'serviceDrawer') closeServiceDrawer();
   document.querySelectorAll('.drawer.open').forEach(drawer => { if (drawer.id !== id) drawer.classList.remove('open'); });
@@ -701,6 +716,7 @@ function closeDrawers() {
   machineWebState = null;
   diskState = null;
   closeSystemPackagesDrawer();
+  closeResourceTune();
   document.getElementById('terminalCommand').value = '';
   document.getElementById('terminalOutput').textContent = '';
   document.getElementById('machineEnvText').value = '';

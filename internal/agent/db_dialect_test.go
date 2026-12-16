@@ -15,6 +15,9 @@ func TestSplitSQLStatementsPerDialect(t *testing.T) {
 	}{
 		{"mysql", `SELECT 'a\';b'; SELECT 2 # x;y`, []string{`SELECT 'a\';b'`, `SELECT 2 # x;y`}},
 		{"mysql", "SELECT 5--1; SELECT `a;b`", []string{"SELECT 5--1", "SELECT `a;b`"}},
+		{"mariadb", `SELECT 'a\';b'; SELECT 2 # x;y`, []string{`SELECT 'a\';b'`, `SELECT 2 # x;y`}},
+		{"mariadb", "SELECT 5--1; SELECT `a;b`", []string{"SELECT 5--1", "SELECT `a;b`"}},
+		{"sqlite", `SELECT 'C:\'; SELECT "a;b" FROM t`, []string{`SELECT 'C:\'`, `SELECT "a;b" FROM t`}},
 		// A backslash is an ordinary character in standard strings.
 		{"postgresql", `SELECT 'C:\'; SELECT 2`, []string{`SELECT 'C:\'`, `SELECT 2`}},
 		{"postgresql", `SELECT E'a\';b'; SELECT 2`, []string{`SELECT E'a\';b'`, `SELECT 2`}},
@@ -37,13 +40,36 @@ func TestSplitSQLStatementsPerDialect(t *testing.T) {
 }
 
 func TestDatabaseTypes(t *testing.T) {
-	for _, kind := range []string{"redis", "mysql", "postgresql", "oracle", "sqlserver", "dm"} {
-		if !validDBType(kind) || isSQLType(kind) != (kind != "redis") || sqlDataSupported(kind) != (kind != "redis" && kind != "dm") {
-			t.Errorf("%s is not classified correctly", kind)
+	wantTypes := []string{"redis", "mysql", "mariadb", "postgresql", "oracle", "sqlserver", "dm", "sqlite", "mongodb", "cache"}
+	if !reflect.DeepEqual(dbTypes, wantTypes) {
+		t.Fatalf("dbTypes = %v, want %v", dbTypes, wantTypes)
+	}
+	nonSQL := map[string]bool{"redis": true, "mongodb": true, "cache": true}
+	for _, kind := range wantTypes {
+		wantSQL := !nonSQL[kind]
+		if !validDBType(kind) || isSQLType(kind) != wantSQL || sqlDataSupported(kind) != wantSQL {
+			t.Errorf("%s is not classified correctly: valid=%v sql=%v data=%v", kind, validDBType(kind), isSQLType(kind), sqlDataSupported(kind))
 		}
 	}
-	if validDBType("sqlite") || isSQLType("") || sqlDataSupported("mongodb") {
-		t.Error("unknown type accepted")
+	for _, unknown := range []string{"", "cassandra", "clickhouse", "unknown"} {
+		if validDBType(unknown) || isSQLType(unknown) || sqlDataSupported(unknown) {
+			t.Errorf("unknown type %q accepted", unknown)
+		}
+	}
+	for kind, label := range map[string]string{
+		"mysql":      "MySQL",
+		"mariadb":    "MariaDB",
+		"postgresql": "PostgreSQL",
+		"oracle":     "Oracle",
+		"sqlserver":  "SQL Server",
+		"dm":         "达梦",
+		"sqlite":     "SQLite",
+		"mongodb":    "MongoDB",
+		"cache":      "InterSystems Caché",
+	} {
+		if got := dbTypeLabel(kind); got != label {
+			t.Errorf("dbTypeLabel(%q) = %q, want %q", kind, got, label)
+		}
 	}
 	// Without a user the drivers would log in as the Agent's own account.
 	for _, kind := range []string{"postgresql", "sqlserver"} {
