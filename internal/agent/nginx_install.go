@@ -1,12 +1,13 @@
 package agent
 
 import (
-	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -62,10 +63,19 @@ func (c *Connector) nginxInstall(p proto.PutFilePayload, downloaders ...fileDown
 		}
 		return nil, err
 	}
+	// The download takes as long as the link does; from then on, until the
+	// settings point to the new program, nothing else may start or stop one.
+	locked := false
+	lock := func() { c.nginxOpMu.Lock(); locked = true }
+	defer func() {
+		if locked {
+			c.nginxOpMu.Unlock()
+		}
+	}()
 	extracted := 0
 	if p.Extract {
 		p.StripTop = true
-		out, err := c.downloadAndExtract(p, dir, true, downloaders...)
+		out, err := c.downloadThenExtract(p, dir, true, lock, downloaders...)
 		if err != nil {
 			return fail(err)
 		}
@@ -76,6 +86,7 @@ func (c *Connector) nginxInstall(p proto.PutFilePayload, downloaders ...fileDown
 			_ = os.Remove(tmp)
 			return fail(err)
 		}
+		lock()
 		if err := os.Rename(tmp, program); err != nil {
 			_ = os.Remove(tmp)
 			return fail(fmt.Errorf("写入 %s 失败（程序正在运行时请先停止）: %w", program, err))
@@ -92,13 +103,13 @@ func (c *Connector) nginxInstall(p proto.PutFilePayload, downloaders ...fileDown
 		}
 		return fail(fmt.Errorf("安装包里没有 %s：%s", kind+exeSuffix(), hint))
 	}
-	cfg := NginxConfig{Type: kind, Bin: program}
+	cfg := NginxConfig{Type: kind, Bin: program, AutoRestart: p.AutoRestart}
 	if kind == "nginx" {
 		cfg.Prefix = dir
 	} else {
 		cfg.ConfFile = filepath.Join(dir, "crest.yml")
 	}
-	out, err := c.NginxSet(cfg)
+	out, err := c.nginxSetLocked(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -112,25 +123,95 @@ func (c *Connector) nginxInstall(p proto.PutFilePayload, downloaders ...fileDown
 // foreground.
 var nginxStartSettle = 3 * time.Second
 
-// lockedBuffer collects a process's output while it may still be writing.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
+// nginxConsoleLimit is how much of a failed start's output is reported.
+const nginxConsoleLimit = 64 << 10
 
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.buf.Len() > 64<<10 {
-		return len(p), nil
+var errUnsafeConsoleLog = errors.New("不是普通文件（可能是符号链接），已拒绝写入；请删除或移走它后重试")
+
+// openNginxConsole opens the file the proxy writes its output to. The program
+// gets the file itself, not a pipe the Agent reads: a pipe breaks when the
+// Agent exits for an upgrade, and the next line Crest printed killed it with
+// SIGPIPE. The file is in the directory the page lists logs from; a system
+// nginx without a prefix, or a directory the Agent cannot write to, uses the
+// Agent's own logs directory.
+func (c *Connector) openNginxConsole(ng NginxConfig) (*os.File, error) {
+	dir := ""
+	if ng.Type == "crest" {
+		if binDir := filepath.Dir(ng.Bin); binDir != "." && binDir != "" {
+			dir = filepath.Join(binDir, "log")
+		}
+	} else if info, err := os.Stat(ng.Prefix); ng.Prefix != "" && err == nil && info.IsDir() {
+		// A prefix that is not there is a wrong setting, not one to create.
+		dir = filepath.Join(ng.Prefix, "logs")
 	}
-	return b.buf.Write(p)
+	if dir != "" {
+		f, err := openConsoleLog(dir, "console.log")
+		if err == nil || errors.Is(err, errUnsafeConsoleLog) {
+			return f, err
+		}
+		log.Printf("反向代理的输出无法写入 %s，改用 Agent 日志目录: %v", filepath.Join(dir, "console.log"), err)
+	}
+	return openConsoleLog(c.paths.LogsDir(), "nginx-console.log")
 }
 
-func (b *lockedBuffer) text() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := b.buf.Bytes()
+// openConsoleLog opens dir/name for appending, and rotates it first when it
+// has grown past the size service logs rotate at. A link or special file in
+// its place is refused: the Agent often runs as root, and would write through
+// it.
+func openConsoleLog(dir, name string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, name)
+	info, err := os.Lstat(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s %w", path, errUnsafeConsoleLog)
+		}
+		if info.Size() > maxLogSize {
+			_ = os.Remove(path + ".1")
+			_ = os.Rename(path, path+".1")
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	// It may have been swapped for a link since it was checked.
+	opened, openedErr := f.Stat()
+	current, currentErr := os.Lstat(path)
+	if openedErr != nil || currentErr != nil || !current.Mode().IsRegular() || !os.SameFile(opened, current) {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s %w", path, errUnsafeConsoleLog)
+	}
+	return f, nil
+}
+
+// nginxConsoleOutput returns what was written to the console log from offset
+// on, for a start that ended at once.
+func nginxConsoleOutput(path string, offset int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	out, err := io.ReadAll(io.NewSectionReader(f, offset, nginxConsoleLimit))
+	if err != nil {
+		return ""
+	}
+	if len(out) == nginxConsoleLimit {
+		// The limit may fall inside a character, which alone does not make
+		// the rest GBK.
+		for cut := out; len(out)-len(cut) < utf8.UTFMax; cut = cut[:len(cut)-1] {
+			if utf8.Valid(cut) {
+				out = cut
+				break
+			}
+		}
+	}
 	if !utf8.Valid(out) {
 		if decoded, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), out); err == nil {
 			out = decoded

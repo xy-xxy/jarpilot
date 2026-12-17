@@ -173,6 +173,12 @@ func (c *Connector) failJarDeployment(sup *Supervisor, spec *ServiceSpec, backup
 
 // downloadAndExtract 下载 zip 并解压到 targetDir（覆盖同名文件，不做逐个 .bak）
 func (c *Connector) downloadAndExtract(p proto.PutFilePayload, targetDir string, chmodBin bool, downloaders ...fileDownloader) (map[string]any, error) {
+	return c.downloadThenExtract(p, targetDir, chmodBin, nil, downloaders...)
+}
+
+// downloadThenExtract calls downloaded, when given, between the two: what must
+// not happen while files are replaced need not wait for the transfer.
+func (c *Connector) downloadThenExtract(p proto.PutFilePayload, targetDir string, chmodBin bool, downloaded func(), downloaders ...fileDownloader) (map[string]any, error) {
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建目录失败: %w", err)
 	}
@@ -183,6 +189,9 @@ func (c *Connector) downloadAndExtract(p proto.PutFilePayload, targetDir string,
 	defer os.Remove(arc)
 	if err := c.downloadPayload(p.FileID, arc, p.SHA256, p.Size, p.TransferID, p.DownloadBaseURL, downloaders...); err != nil {
 		return nil, err
+	}
+	if downloaded != nil {
+		downloaded()
 	}
 	n, err := extractZip(arc, targetDir, p.StripTop)
 	if err != nil {

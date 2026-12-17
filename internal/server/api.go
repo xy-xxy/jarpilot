@@ -680,6 +680,7 @@ func (a *apiServer) handleNginxUpload(w http.ResponseWriter, r *http.Request, no
 	if payload.Dest == "install" {
 		// Installing nginx or Crest: path is the install directory on the machine.
 		payload.Path, payload.ProxyType, payload.Overwrite = strings.TrimSpace(fields["path"]), fields["proxy_type"], fields["overwrite"] == "1"
+		payload.AutoRestart = fields["auto_restart"] == "1"
 		if payload.Path == "" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("请填写安装目录"))
 			return

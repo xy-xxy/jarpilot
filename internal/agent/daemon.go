@@ -170,6 +170,9 @@ func (p *Program) serve() {
 		go p.connector.ServeControlWSListener(p.ctlWSListener, p.ctlStop)
 	}
 	go p.mgr.RunContainerReconcile(p.dailyStop)
+	if p.connector != nil {
+		go p.connector.RunNginxWatch(p.dailyStop)
+	}
 	p.mgr.StartAutoStart()
 	if p.connector != nil && p.loadedCfg != nil && p.loadedCfg.ServerURL != "" {
 		go p.connector.Run()

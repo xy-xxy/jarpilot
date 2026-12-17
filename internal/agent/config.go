@@ -62,6 +62,9 @@ type NginxConfig struct {
 	// ConsoleURL is Crest's full local management URL, including its /ui path and token.
 	ConsoleURL      string `yaml:"console_url,omitempty" json:"console_url,omitempty"`
 	ClearConsoleURL bool   `yaml:"-" json:"clear_console_url,omitempty"`
+	// AutoRestart: the Agent starts the proxy again when it ended without
+	// being stopped on the page, and after the machine restarted.
+	AutoRestart bool `yaml:"auto_restart,omitempty" json:"auto_restart,omitempty"`
 }
 
 // Resolved 补全默认值后的生效配置

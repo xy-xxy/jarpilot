@@ -18,7 +18,14 @@ import (
 // state directory.
 const fakeDockerEnv = "JARPILOT_FAKE_DOCKER"
 
+// testPrograms are other programs the test binary stands in for when it is run
+// through a link of that name.
+var testPrograms = map[string]func(args []string) int{}
+
 func TestMain(m *testing.M) {
+	if run := testPrograms[filepath.Base(os.Args[0])]; run != nil {
+		os.Exit(run(os.Args[1:]))
+	}
 	if dir := os.Getenv(fakeDockerEnv); dir != "" {
 		os.Exit(fakeDocker(dir, os.Args[1:]))
 	}

@@ -12,7 +12,8 @@ const proxyConfig = root => ({ type: 'nginx', bin: '/usr/sbin/nginx', prefix: '/
 window.ngTest = { calls: [], uploads: [], downloads: [], copied: [], pendingUploads: [], pendingTrees: [], pendingReads: [], pendingWrites: [], choices: [], prompts: [], renamePrompts: [], promptAnswer: null, confirm: true,
   holdTree: null, holdRead: false, holdWrite: false, holdUpload: false, testOK: true, rootOverride: null, deleted: new Set(),
   configs: { n1: proxyConfig('/etc/nginx'), n2: proxyConfig('/srv/proxy'), old: proxyConfig('/legacy/conf') },
-  nodes: ['n1', 'n2', 'old'].map(id => ({ id, name: id === 'n1' ? 'First node' : id === 'n2' ? 'Second node' : 'Old Agent', online: true, os: 'linux', arch: 'amd64', version: '0.21.0', preserve_upgrade: true, file_download: id !== 'old', nginx_dir_manage: id !== 'old', nginx_file_rename: id !== 'old', crest_discovery: id !== 'old', services: [] })) };
+  nodes: ['n1', 'n2', 'old'].map(id => ({ id, name: id === 'n1' ? 'First node' : id === 'n2' ? 'Second node' : 'Old Agent', online: true, os: 'linux', arch: 'amd64', version: '0.21.0', preserve_upgrade: true, file_download: id !== 'old', nginx_dir_manage: id !== 'old', nginx_file_rename: id !== 'old', crest_discovery: id !== 'old', proxy_auto_restart: id !== 'old', services: [] })) };
+ngTest.status = {}; ngTest.dropAutoRestart = false;
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>ngTest.copied.push(value)}});
 const file = name => ({ name, editable: true, is_regular: true, size: 12, mod_time: '2026-10-12 09:00:00' });
@@ -45,8 +46,8 @@ window.fetch = async (url, options = {}) => {
   const parsed = new URL(url, 'https://test.invalid'), match = parsed.pathname.match(/^\\/api\\/nodes\\/([^/]+)\\/nginx(?:\\/(.*))?$/);
   if (!match) throw new Error('Unexpected API: ' + method + ' ' + url);
   const node = decodeURIComponent(match[1]), action = match[2] || '';
-  if (!action && method === 'GET') return response({ configured: true, conf_ok: true, bin_ok: true, file_ok: true, config: { ...ngTest.configs[node] }, raw: { ...ngTest.configs[node] } });
-  if (!action && method === 'PUT') { ngTest.configs[node] = { ...body }; return response({ config: { ...body } }); }
+  if (!action && method === 'GET') return response({ configured: true, conf_ok: true, bin_ok: true, file_ok: true, config: { ...ngTest.configs[node] }, raw: { ...ngTest.configs[node] }, ...ngTest.status });
+  if (!action && method === 'PUT') { if (ngTest.dropAutoRestart) delete body.auto_restart; ngTest.configs[node] = { ...body }; return response({ config: { ...body } }); }
   if (action === 'discover') return response({ processes: node === 'old' ? [] : [{ pid: 123, type:'nginx', bin: '/opt/nginx/sbin/nginx', prefix: '/opt/nginx', conf_dir: '/opt/nginx/conf', conf_file: '/opt/nginx/conf/custom.conf' }, { pid:456, type:'crest', bin:'/opt/crest/crest', conf_dir:'/opt/crest', conf_file:'/opt/crest/crest.yml' }] });
   if (action === 'files') {
     const path = parsed.searchParams.get('path') || '', offset = Number(parsed.searchParams.get('offset') || 0), data = treeData(node, path, offset);
@@ -252,6 +253,56 @@ const run = `<script>
   assert(posts().at(-1).url === '/api/nodes/n1/nginx/delete-dir' && posts().at(-1).body.path === 'empty' && ngTest.prompts.at(-1).includes('所有文件'), 'folder deletion did not confirm recursive target');
   assert(!button('delete-dir', 'empty'), 'deleted folder remained in tree');
 
+  // Automatic restart: saved with the settings, filled in again, and its state
+  // and last failure shown in the drawer and on the machine page.
+  await open('n1'); ngRender('setup');
+  assert(el('ng_auto_restart') && !el('ng_auto_restart').checked && !el('ng_auto_restart').disabled, 'automatic restart not offered, or on by itself');
+  el('ng_auto_restart').click(); await ngSaveSetup(); await sleep(0);
+  let saved = ngTest.calls.filter(call => call.method === 'PUT').at(-1);
+  assert(saved.url === '/api/nodes/n1/nginx' && saved.body.auto_restart === true && ngView === 'main', 'automatic restart was not saved: ' + JSON.stringify(saved.body));
+  ngRender('setup'); assert(el('ng_auto_restart').checked, 'saved automatic restart was not filled in');
+  ngTest.dropAutoRestart = true; await ngSaveSetup(); ngTest.dropAutoRestart = false;
+  assert(el('toast').textContent.includes('版本过旧') && ngView === 'setup', 'an Agent that dropped the automatic restart went unnoticed');
+  el('ng_auto_restart').checked = false; await ngSaveSetup(); await sleep(0);
+  saved = ngTest.calls.filter(call => call.method === 'PUT').at(-1);
+  assert(saved.body.auto_restart === false && el('ngBody').textContent.includes('自动拉起: 未开启'), 'automatic restart was not switched off');
+
+  const on = { config: { auto_restart: true } };
+  for (const [data, want] of [
+    [null, '未开启'], [{ config: {}, watch_armed: true, running: true }, '未开启'],
+    [{ ...on, watch_armed: true, running: true }, '守护中'],
+    [{ ...on, watch_armed: true, running: true, watch_restarts: 2 }, '守护中（已自动拉起 2 次）'],
+    [{ ...on, watch_manual_stop: true }, '已暂停（人工停止，启动后恢复）'],
+    [{ ...on, watch_armed: true }, '待拉起'], [{ ...on }, '已开启（启动后进入守护）'],
+    [{ ...on, watch_armed: true, watch_failures: 3 }, '重试中（已失败 3 次）'],
+    [{ ...on, watch_armed: true, watch_failures: 3, watch_retry_in_sec: 20, watch_restarts: 1 }, '重试中（已失败 3 次，约 20s 后重试 · 已拉起 1 次）'],
+  ]) assert(proxyAutoRestartText(data) === want, 'automatic restart state: ' + proxyAutoRestartText(data) + ', want ' + want);
+
+  ngTest.configs.n1.auto_restart = true;
+  ngTest.status = { running: false, watch_armed: true, watch_failures: 2, watch_retry_in_sec: 10, watch_last_error: 'bind() failed <img src=x onerror="window.ngInjected=1">' };
+  await open('n1');
+  const text = '重试中（已失败 2 次，约 10s 后重试）', reason = '最近自动拉起失败：bind() failed <img src=x';
+  assert(el('ngBody').textContent.includes('自动拉起: ' + text) && el('ngBody').querySelector('.err-text').textContent.includes(reason), 'drawer does not show the failed restart');
+  const panel = el('nodePanelProxy');
+  setNodeTab('proxy'); await waitFor(() => panel.querySelector('.kv-grid')?.textContent.includes('重试中'), 'proxy panel');
+  assert(panel.querySelector('.kv-grid').textContent.includes('自动拉起' + text) && panel.querySelector('.err-text').textContent.includes(reason), 'machine page does not show the failed restart: ' + panel.textContent);
+  assert(!panel.querySelector('img') && !el('ngBody').querySelector('img') && !window.ngInjected, 'the failure reason became markup');
+  // Starting there shows the new state without waiting for the next refresh.
+  closeDrawers(); ngTest.status = { running: true, pid: 77, watch_armed: true };
+  [...panel.querySelectorAll('button')].find(item => item.getAttribute('onclick') === "ngQuickOp('start')").click();
+  await waitFor(() => panel.querySelector('.kv-grid').textContent.includes('自动拉起守护中'), 'state after starting');
+  assert(posts().at(-1).url === '/api/nodes/n1/nginx/exec' && posts().at(-1).body.op === 'start' && !panel.querySelector('.err-text'), 'start did not refresh the panel');
+  ngTest.status = { running: false, watch_manual_stop: true }; await ngQuickOp('stop');
+  assert(panel.textContent.includes('已暂停（人工停止，启动后恢复）'), 'stop did not refresh the panel');
+  ngTest.status = {}; delete ngTest.configs.n1.auto_restart; setNodeTab('services');
+
+  // An old Agent cannot do it, and refreshing the controls does not offer it.
+  await open('old'); ngRender('setup');
+  assert(el('ng_auto_restart').disabled && !el('ng_auto_restart').checked && el('ngBody').textContent.includes('升级到 0.68.4'), 'an old Agent was offered the automatic restart');
+  refreshNgUploadControls();
+  assert(el('ng_auto_restart').disabled && !el('ng_bin').disabled, 'refreshing the controls offered it to an old Agent');
+  ngRender('main');
+
   await open('old');
   assert(el('ngFileTreeBody').textContent.includes('旧 Agent') && el('ngBody').textContent.includes('/legacy/conf'), 'legacy flat response has no compatibility warning/root');
   assert(!button('rename-dir', 'legacy') && !button('delete-dir', 'legacy') && !button('rename-file', 'legacy.conf') && !button('download', 'legacy.conf') && el('ngFileTreeBody').textContent.includes('更新该节点 Agent'), 'old Agent exposes unsupported file or folder operations');
@@ -289,6 +340,6 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-nginx-tree-ui-'));
       child.on('exit', () => { if (!done && !stdout) finish(new Error(stderr || 'Browser exited without output')); });
     });
     if (!result.stdout.includes('data-nginx-tree-test="PASS"')) { const failure = result.stdout.match(/<pre id="nginx-tree-test-error">([\s\S]*?)<\/pre>/); throw new Error(failure ? failure[1] : result.stderr || 'Tests did not finish'); }
-    console.log('PASS: Nginx lazy/deep/empty/link trees and 1000-item pagination; expansion-preserving refresh; escaped full paths; edit/delete/.bak; save-test-reload sequencing; stale tree/file replies and same-root reopen; node/config chooser and multi-stage upload binding; root-mismatch recovery; legacy flat fallback/same-version upgrade; viewer guards.');
+    console.log('PASS: Nginx lazy/deep/empty/link trees and 1000-item pagination; expansion-preserving refresh; escaped full paths; edit/delete/.bak; save-test-reload sequencing; stale tree/file replies and same-root reopen; node/config chooser and multi-stage upload binding; root-mismatch recovery; automatic restart setting, state, failure reason and old Agents; legacy flat fallback/same-version upgrade; viewer guards.');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

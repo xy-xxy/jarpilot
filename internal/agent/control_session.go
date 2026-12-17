@@ -37,7 +37,7 @@ func (c *Connector) nodeInfo(controlFiles bool) *proto.NodeInfo {
 		PreserveUpgrade: true, AgentCompressedUpgrade: true, ExistingServices: true, ManagedProcesses: true,
 		StartDependencies: true, WebBackups: true, WebDirectorySync: true, WebDirNotes: true, WebRollback: true,
 		BackupDelete: true, BackupNotes: true, DBData: true, DBDataV2: true, DBTypes: dbTypes, SQLBatch: true, MachineReboot: true, RebootControl: true,
-		FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, NginxInstall: true,
+		FileManage: true, FileDownload: true, FrontendOnly: true, NginxDirManage: true, NginxFileRename: true, NginxInstall: true, ProxyAutoRestart: true,
 		LatencyProbe: true, JarPreflight: true, SafeDeploy: true, NacosInstall: true, TomcatInstall: true, NacosManage: true,
 		BinaryServiceInstall: true, BinaryPackages: true, NacosMode: true, NacosDatabase: true, RemoveFiles: true, DiskMount: runtime.GOOS == "linux", SystemPackages: runtime.GOOS == "linux", ServiceConsole: true, CrestConsole: true, CrestDiscovery: true,
 		JdkCertImport: true, JdkRegister: true, MachineEnv: true, SystemTime: true, TerminalExec: true, TerminalStream: true, Containers: true,

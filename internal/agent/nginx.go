@@ -102,7 +102,7 @@ func (c *Connector) NginxGet() (map[string]any, error) {
 	ng.ConsoleURL = ""
 	raw.ConsoleURL = ""
 	running, pid, listen := c.nginxProc(ng, binOK)
-	return map[string]any{
+	out := map[string]any{
 		"configured":         configured,
 		"console_configured": consoleConfigured,
 		"config":             ng,  // 补全默认值后的生效配置（运行态展示用）
@@ -113,7 +113,9 @@ func (c *Connector) NginxGet() (map[string]any, error) {
 		"running":            running,
 		"pid":                pid,
 		"listen":             listen,
-	}, nil
+	}
+	c.addNginxWatch(out)
+	return out, nil
 }
 
 var (
@@ -387,6 +389,13 @@ func (c *Connector) NginxDeleteDir(p proto.FilePathPayload) (map[string]any, err
 }
 
 func (c *Connector) NginxSet(p NginxConfig) (map[string]any, error) {
+	c.nginxOpMu.Lock()
+	defer c.nginxOpMu.Unlock()
+	return c.nginxSetLocked(p)
+}
+
+// nginxSetLocked is NginxSet with nginxOpMu held.
+func (c *Connector) nginxSetLocked(p NginxConfig) (map[string]any, error) {
 	t := strings.TrimSpace(p.Type)
 	if t != "" && t != "nginx" && t != "crest" {
 		return nil, fmt.Errorf("未知反向代理类型 %q", t)
@@ -408,15 +417,17 @@ func (c *Connector) NginxSet(p NginxConfig) (map[string]any, error) {
 			consoleURL = old.ConsoleURL
 		}
 	}
+	before := c.nginxCfg().Resolved()
 	c.cfgMu.Lock()
 	candidate := *c.cfg
 	candidate.Nginx = &NginxConfig{
-		Type:       t,
-		Bin:        strings.TrimSpace(p.Bin),
-		Prefix:     strings.TrimSpace(p.Prefix),
-		ConfDir:    strings.TrimSpace(p.ConfDir),
-		ConfFile:   strings.TrimSpace(p.ConfFile),
-		ConsoleURL: consoleURL,
+		Type:        t,
+		Bin:         strings.TrimSpace(p.Bin),
+		Prefix:      strings.TrimSpace(p.Prefix),
+		ConfDir:     strings.TrimSpace(p.ConfDir),
+		ConfFile:    strings.TrimSpace(p.ConfFile),
+		ConsoleURL:  consoleURL,
+		AutoRestart: p.AutoRestart,
 	}
 	err := SaveAgentConfig(c.paths.AgentConfig(), &candidate)
 	if err == nil {
@@ -426,7 +437,9 @@ func (c *Connector) NginxSet(p NginxConfig) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	created, dirErr := ensureNginxRuntimeDirs(c.nginxCfg().Resolved())
+	ng := c.nginxCfg().Resolved()
+	created, dirErr := ensureNginxRuntimeDirs(ng)
+	c.nginxWatchSettingsSaved(before, ng)
 	out, err := c.NginxGet()
 	if err == nil {
 		addNginxDirsResult(out, created, dirErr)
@@ -567,6 +580,20 @@ func (c *Connector) NginxPutFile(p proto.PutFilePayload, downloaders ...fileDown
 		}
 		base = ng.ConfDir
 	}
+	// Replacing the program waits for a start or stop under way, and keeps the
+	// watch from starting half of it. The download before it does not.
+	locked := false
+	lock := func() {
+		if p.Dest == "bin" {
+			c.nginxOpMu.Lock()
+			locked = true
+		}
+	}
+	defer func() {
+		if locked {
+			c.nginxOpMu.Unlock()
+		}
+	}()
 	// A program put in place may now be one that can tell where it writes.
 	withDirs := func(out map[string]any, err error) (map[string]any, error) {
 		if err == nil && p.Dest == "bin" {
@@ -576,14 +603,14 @@ func (c *Connector) NginxPutFile(p proto.PutFilePayload, downloaders ...fileDown
 		return out, err
 	}
 	if p.Extract && p.Path == "" {
-		return withDirs(c.downloadAndExtract(p, base, p.Dest == "bin", downloaders...))
+		return withDirs(c.downloadThenExtract(p, base, p.Dest == "bin", lock, downloaders...))
 	}
 	target, err := containedPath(base, p.Path)
 	if err != nil {
 		return nil, err
 	}
 	if p.Extract {
-		return withDirs(c.downloadAndExtract(p, target, p.Dest == "bin", downloaders...))
+		return withDirs(c.downloadThenExtract(p, target, p.Dest == "bin", lock, downloaders...))
 	}
 	tmp, err := containedPath(base, p.Path+".jptmp")
 	if err != nil {
@@ -600,6 +627,7 @@ func (c *Connector) NginxPutFile(p proto.PutFilePayload, downloaders ...fileDown
 		_ = os.Remove(tmp)
 		return nil, err
 	}
+	lock()
 	backedUp := false
 	if _, err := os.Stat(target); err == nil {
 		if err := copyFile(target, backup); err != nil {
@@ -664,9 +692,18 @@ func (c *Connector) NginxWrite(p proto.WriteFilePayload) (map[string]any, error)
 
 // NginxExec 只执行配置好的反向代理程序的固定动作，不开放任意命令
 func (c *Connector) NginxExec(p proto.NginxExecPayload) (map[string]any, error) {
+	if p.Op == "start" || p.Op == "stop" || p.Op == "reload" {
+		c.nginxOpMu.Lock()
+		defer c.nginxOpMu.Unlock()
+	}
 	ng, err := c.nginxResolved()
 	if err != nil {
 		return nil, err
+	}
+	if p.Op == "stop" && ng.AutoRestart {
+		// Before the stop, which returns while the proxy is still ending, and
+		// whatever becomes of it: once asked to stop, it is not started again.
+		c.setNginxWatch(false, true)
 	}
 	if err := validateNginxBinary(ng.Bin); err != nil {
 		return nil, err
@@ -684,6 +721,10 @@ func (c *Connector) NginxExec(p proto.NginxExecPayload) (map[string]any, error) 
 	// start：后台拉起反代进程（不占用 agent 生命周期）
 	if p.Op == "start" {
 		out, err := c.nginxStart(ng)
+		if err == nil && out["ok"] == true && ng.AutoRestart {
+			c.nginxComesUp(ng)
+			c.setNginxWatch(true, false)
+		}
 		if err == nil && note != "" {
 			out["output"] = note + "\n" + out["output"].(string)
 		}
@@ -760,48 +801,73 @@ func (c *Connector) NginxExec(p proto.NginxExecPayload) (map[string]any, error) 
 	return res, nil
 }
 
-// nginxStart 后台拉起反代进程：crest 用 -c 前台进程需分离；nginx 无参启动自身会 daemon 化
-func (c *Connector) nginxStart(ng NginxConfig) (map[string]any, error) {
-	var args []string
-	var workDir string
+// nginxStartArgs returns the arguments the proxy is started with, and the
+// directory it is started in ("" for the Agent's).
+func nginxStartArgs(ng NginxConfig) (args []string, workDir string, err error) {
 	if ng.Type == "crest" {
 		if ng.ConfFile == "" {
-			return nil, fmt.Errorf("crest 未配置配置文件路径")
+			return nil, "", fmt.Errorf("crest 未配置配置文件路径")
 		}
-		args = []string{"-c", ng.ConfFile}
 		if d := filepath.Dir(ng.Bin); d != "." {
 			workDir = d
 		}
-	} else {
-		if ng.Prefix != "" {
-			args = append(args, "-p", ng.Prefix)
-			workDir = ng.Prefix
-		}
-		if ng.ConfFile != "" {
-			args = append(args, "-c", ng.ConfFile)
-		}
+		return []string{"-c", ng.ConfFile}, workDir, nil
+	}
+	if ng.Prefix != "" {
+		args = append(args, "-p", ng.Prefix)
+		workDir = ng.Prefix
+	}
+	if ng.ConfFile != "" {
+		args = append(args, "-c", ng.ConfFile)
+	}
+	return args, workDir, nil
+}
+
+// nginxStart 后台拉起反代进程：crest 用 -c 前台进程需分离；nginx 无参启动自身会 daemon 化。
+// 输出直接写入 console.log，Agent 退出后进程不受影响。调用方持有 nginxOpMu。
+func (c *Connector) nginxStart(ng NginxConfig) (map[string]any, error) {
+	args, workDir, err := nginxStartArgs(ng)
+	if err != nil {
+		return nil, err
 	}
 	cmd := exec.Command(ng.Bin, args...)
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	var output lockedBuffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	// 分离进程组，脱离 agent 生命周期
-	applySysProcAttr(cmd)
-	if err := cmd.Start(); err != nil {
+	command := ng.Bin + " " + strings.Join(args, " ")
+	console, err := c.openNginxConsole(ng)
+	if err != nil {
 		return nil, fmt.Errorf("启动失败: %w", err)
 	}
-	command := ng.Bin + " " + strings.Join(args, " ")
-	started := "已在后台启动（未纳入 agent 崩溃拉起；如需完整托管请把反代注册为受管服务）"
+	consolePath := console.Name()
+	fmt.Fprintf(console, "\n--- jarpilot: starting %s at %s ---\n", command, time.Now().Format(time.RFC3339))
+	// From here on the file holds only what the program itself writes.
+	info, err := console.Stat()
+	if err != nil {
+		_ = console.Close()
+		return nil, fmt.Errorf("启动失败: %w", err)
+	}
+	// 必须是 *os.File：其他 io.Writer 会经由 Agent 持有的管道，Agent 退出后写入方收到 SIGPIPE
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, console, console
+	// 独立会话，脱离 agent 生命周期
+	applyDetachedSysProcAttr(cmd)
+	err = cmd.Start()
+	_ = console.Close()
+	if err != nil {
+		return nil, fmt.Errorf("启动失败: %w", err)
+	}
+	started := "已在后台启动（未开启异常退出自动拉起；可在反向代理设置中开启）"
+	if ng.AutoRestart {
+		started = "已在后台启动（已开启异常退出自动拉起）"
+	}
 	// A program that stops at once failed to start, and says why; one still
 	// running after a moment (nginx on Windows, Crest) has started. nginx on
 	// Linux and macOS hands over to its master and its launcher exits.
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done, gone := make(chan error, 1), make(chan struct{})
+	go func() { done <- cmd.Wait(); close(gone) }()
 	select {
 	case err := <-done:
-		text := output.text()
+		text := nginxConsoleOutput(consolePath, info.Size())
 		if err != nil {
 			return map[string]any{"ok": false, "command": command, "output": text, "error": err.Error()}, nil
 		}
@@ -809,6 +875,9 @@ func (c *Connector) nginxStart(ng NginxConfig) (map[string]any, error) {
 			started = text + "\n" + started
 		}
 	case <-time.After(nginxStartSettle):
+		c.nginxWatchMu.Lock()
+		c.nginxWatch.child = &nginxChild{command: command, pid: cmd.Process.Pid, gone: gone}
+		c.nginxWatchMu.Unlock()
 	}
 	return map[string]any{"ok": true, "command": command, "output": started}, nil
 }

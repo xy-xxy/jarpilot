@@ -197,7 +197,8 @@ function renderProxyPanel(node) {
         ${type === 'crest' && canProxyOperate() ? `<button class="svc-action-open" ${ngRowData.running && node.crest_console && ngRowData.console_configured ? '' : `disabled title="${!node.crest_console ? '请先升级目标 Agent' : !ngRowData.running ? '请先启动 Crest' : '请在反向代理设置中填写完整管理页面 URL'}"`} onclick="openCrestConsole()">页面</button>` : ''}
         <button class="svc-action-edit" onclick="openNginx()">管理</button>
       </div></div>
-    <div class="kv-grid">${fact('类型', type)}${fact('PID', ngRowData.running && ngRowData.pid ? String(ngRowData.pid) : '')}${fact('监听', ngRowData.listen)}${fact('程序', cfg.bin)}${fact('配置目录', cfg.conf_dir)}${fact('配置文件', cfg.conf_file)}</div>`;
+    <div class="kv-grid">${fact('类型', type)}${fact('PID', ngRowData.running && ngRowData.pid ? String(ngRowData.pid) : '')}${fact('监听', ngRowData.listen)}${fact('程序', cfg.bin)}${fact('配置目录', cfg.conf_dir)}${fact('配置文件', cfg.conf_file)}${fact('自动拉起', proxyAutoRestartText(ngRowData))}</div>
+    ${cfg.auto_restart && ngRowData.watch_last_error ? `<div class="err-text" style="margin-top:8px">最近自动拉起失败：${esc(ngRowData.watch_last_error)}</div>` : ''}`;
 }
 
 // ---- 删除服务 ----

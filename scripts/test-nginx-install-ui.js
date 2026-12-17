@@ -11,7 +11,7 @@ if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executabl
 const setup = `<script>
 window.niTest = { calls: [], uploads: [], prompts: [], answers: [], testOK: true, configs: {},
   nodes: [
-    { id: 'win', name: 'Windows node', online: true, os: 'windows', arch: 'amd64', version: '0.67.0', nginx_install: true, services: [] },
+    { id: 'win', name: 'Windows node', online: true, os: 'windows', arch: 'amd64', version: '0.67.0', nginx_install: true, proxy_auto_restart: true, services: [] },
     { id: 'old', name: 'Old Agent', online: true, os: 'windows', arch: 'amd64', version: '0.66.2', services: [] },
   ] };
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
@@ -55,7 +55,7 @@ const run = `<script>
   uploadWithProgress = async (url, data) => {
     const f = fields(data); niTest.uploads.push({ url, fields: f, file: data.get('file').name });
     if (!f.overwrite) return { result: 'not_empty', path: f.path, entries: 3 };
-    const config = { type: f.proxy_type, bin: f.path + '\\\\' + f.proxy_type + '.exe', prefix: f.proxy_type === 'nginx' ? f.path : '', conf_dir: f.path + '\\\\conf' };
+    const config = { type: f.proxy_type, auto_restart: f.auto_restart === '1' || undefined, bin: f.path + '\\\\' + f.proxy_type + '.exe', prefix: f.proxy_type === 'nginx' ? f.path : '', conf_dir: f.path + '\\\\conf' };
     niTest.configs[url.split('/')[3]] = config;
     return { result: 'installed', installed: config.bin, extracted: 12, created_dirs: [f.path + '\\\\logs', f.path + '\\\\temp'], config };
   };
@@ -65,6 +65,7 @@ const run = `<script>
   selNode('win'); await sleep(0); await openNginx(); await sleep(0);
   assert(ngView === 'setup' && document.querySelector('input[name="ng_mode"][value="install"]').checked && el('ngi_dir') && !el('ng_bin'), 'setup did not open on the package deploy');
   assert(!el('ngi_deploy').disabled && el('ngi_file_hint').textContent.includes('nginx-1.26.2.zip'), 'deploy not offered or hint missing');
+  assert(!el('ngi_auto_restart').disabled && !el('ngi_auto_restart').checked && !el('ngBody').textContent.includes('升级到 0.68.4'), 'automatic restart not offered, or on by itself');
 
   // The directory must be a full path on the machine.
   el('ngi_dir').value = 'nginx'; ngInstallPlan();
@@ -86,7 +87,7 @@ const run = `<script>
   await ngDeployPackage(); await sleep(0);
   assert(niTest.uploads.length === 1 && niTest.prompts.at(-1).includes('已有 3 个文件') && niTest.prompts.at(-1).includes('conf') && !niTest.configs.win && ngView === 'setup', 'declining the overwrite went on');
   const first = niTest.uploads[0];
-  assert(first.url === '/api/nodes/win/nginx/upload' && first.file === 'nginx-1.26.2.zip' && first.fields.dest === 'install' && first.fields.path === 'D:\\\\nginx' && first.fields.proxy_type === 'nginx' && first.fields.extract === '1' && !first.fields.overwrite, 'upload fields wrong: ' + JSON.stringify(first));
+  assert(first.url === '/api/nodes/win/nginx/upload' && first.file === 'nginx-1.26.2.zip' && first.fields.dest === 'install' && first.fields.path === 'D:\\\\nginx' && first.fields.proxy_type === 'nginx' && first.fields.extract === '1' && !first.fields.overwrite && !('auto_restart' in first.fields), 'upload fields wrong: ' + JSON.stringify(first));
 
   // Confirmed: installed, then tested, and started because the test passed.
   niTest.answers = [true, true];
@@ -112,19 +113,22 @@ const run = `<script>
   ngRender('setup'); await sleep(0); document.querySelector('input[name="ng_mode"][value="install"]').click(); await sleep(0);
   el('ngi_type').value = 'crest'; el('ngi_dir').value = 'D:\\\\crest'; ngInstallPlan();
   assert(el('ngi_plan').textContent.includes('D:\\\\crest\\\\crest.exe') && el('ngi_plan').textContent.includes('D:\\\\crest\\\\crest.yml') && el('ngi_file_hint').textContent.includes('crest.exe'), 'crest plan wrong: ' + el('ngi_plan').textContent);
-  el('ngi_start').checked = false; choose('crest.exe'); niTest.answers = [true, true];
+  el('ngi_start').checked = false; el('ngi_auto_restart').click(); choose('crest.exe'); niTest.answers = [true, true];
   const crestExecs = execs().length;
   await ngDeployPackage(); await sleep(0);
   const crest = niTest.uploads.at(-1);
-  assert(crest.fields.proxy_type === 'crest' && !crest.fields.extract && execs().length === crestExecs, 'crest deploy wrong: ' + JSON.stringify(crest) + ' ' + execs());
+  assert(crest.fields.proxy_type === 'crest' && !crest.fields.extract && crest.fields.overwrite === '1' && crest.fields.auto_restart === '1' && execs().length === crestExecs, 'crest deploy wrong: ' + JSON.stringify(crest) + ' ' + execs());
+
+  assert(el('ngBody').textContent.includes('自动拉起: 已开启（启动后进入守护）'), 'the automatic restart is not shown after deploying with it');
 
   // An Agent that cannot install: the deploy stays off, with the reason.
   selNode('old'); await sleep(0); await openNginx(); await sleep(0);
   assert(document.querySelector('input[name="ng_mode"][value="existing"]').checked, 'an old Agent opened on the package deploy');
   document.querySelector('input[name="ng_mode"][value="install"]').click(); await sleep(0);
   assert(el('ngi_deploy').disabled && el('ngBody').textContent.includes('版本较旧'), 'an old Agent was offered the deploy');
+  assert(el('ngi_auto_restart').disabled && el('ngBody').textContent.includes('升级到 0.68.4'), 'an old Agent was offered the automatic restart');
   refreshNgUploadControls();
-  assert(el('ngi_deploy').disabled, 'refreshing the controls enabled the deploy for an old Agent');
+  assert(el('ngi_deploy').disabled && el('ngi_auto_restart').disabled && !el('ngi_dir').disabled, 'refreshing the controls enabled the deploy for an old Agent');
 
   document.documentElement.setAttribute('data-nginx-install-test', 'PASS');
 })().catch(error => { document.documentElement.setAttribute('data-nginx-install-test', 'FAIL'); const out = document.createElement('pre'); out.id = 'nginx-install-test-error'; out.textContent = error.stack; document.body.appendChild(out); });
@@ -149,6 +153,6 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-nginx-install-ui-')
       child.on('exit', () => { if (!done) finish(stdout ? null : new Error(stderr || 'Browser exited without output')); });
     });
     if (!result.stdout.includes('data-nginx-install-test="PASS"')) { const failure = result.stdout.match(/<pre id="nginx-install-test-error">([\s\S]*?)<\/pre>/); throw new Error(failure ? failure[1] : result.stderr || 'Tests did not finish'); }
-    console.log('PASS: reverse proxy package deploy: opens on it without a proxy, full-path directory and package required, plan escaped, a directory with files confirmed or left alone, fields sent, test then start only when the test passes, Crest program, old Agents kept off.');
+    console.log('PASS: reverse proxy package deploy: opens on it without a proxy, full-path directory and package required, plan escaped, a directory with files confirmed or left alone, fields sent, test then start only when the test passes, Crest program, automatic restart sent only when checked, old Agents kept off.');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

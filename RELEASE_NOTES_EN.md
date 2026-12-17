@@ -1,50 +1,32 @@
-# JarPilot v0.68.3 Release Notes
+# JarPilot v0.68.4 Release Notes
 
-This release (including all `0.68.2` updates since `v0.68.1`):
+This release (since `v0.68.3`):
 
-- lets the super administrator set target CPU, memory and disk usage for a single machine: the Agent adds only what the machine's own work leaves unused and gives way when that work grows, returning everything to zero on expiry, reset or restart;
-- expands **Database connections** to 10 engine types (adding **MariaDB**, local-file **SQLite**, **MongoDB** command console, and **InterSystems Caché** TCP probe & port proxy), unlocks visual table browsing and row CRUD for **Dameng DM8**, adds up to 8-clause `AND` range/prefix/suffix filtering and on-demand table row counting (`op=count`) across SQL visual data views, and upgrades the query drawer with an in-drawer connection switcher, table filter & send-to-console, **Execute selection**, `Tab`/`Shift+Tab` indentation, saved favorite queries, all-engine command history management, and per-card/bulk result clearing;
-- extends Linux **Machine actions → Disks & mounts** to manage already-mounted non-system data disks, supporting in-place remounting, changing mount directories, unmounting only, and double-confirmed reformatting & remounting (with system/Agent disk safeguards, zero-data-loss rollback, and atomic `/etc/fstab` backup & validation);
-- displays the Redis **Visual data** key list as a collapsible file tree by default, with configurable namespace delimiters, instant tree/flat-list switching, glob-escaped prefix scanning and key creation, append-scan pagination merging, and lossless rendering of binary and edge-case keys;
-- adds inline **Edit address (`修改地址`)** under each row's **More (`更多`)** menu in home-page **Dialed nodes**, supporting in-place editing of host/port/path/`via://` relay, TLS Agent CRT retention/replacement/clearing, and `allow_reboot` migration, while fixing Agent CRT uploads for explicit `wss://` endpoints;
-- adds inline **Rename (`改名`)** and **Reset secret (`重置密钥`)** actions to the **MCP access** token list so super administrators can rename tokens or rotate secrets in place (immediately invalidating the old secret, associated `jpupl_…` upload tickets, and in-flight requests using the old secret);
-- adds **Pause upload / Continue upload** for every browser file upload (including chunked **Restore from backup**) and **Pause distribution / Continue distribution** while the Server distributes files to Agents or forwards them to child Servers;
-- fixes the machine-page **Service list** rendering at half card width (`1098px`) until periodic refresh when built inside a hidden tab or unlaid-out container, and fixes both the `38px` right-hand gap in default-width manual sorting and checkbox column collapse after resizing columns during manual sorting.
+- fixes Crest exiting with `SIGPIPE` after `jarpilot-agent` upgrades or restarts by binding reverse-proxy `stdout`/`stderr` directly to a `console.log` file descriptor on disk (and running in a detached `setsid` session on Unix) instead of piping through the Agent process;
+- adds an optional **Auto-restart on unexpected exit (`异常退出自动拉起`)** watchdog toggle (off by default) for reverse proxies, restarting crashed or rebooted proxies automatically with exponential backoff while pausing supervision across manual stops and Agent upgrades.
 
 ## Highlights
 
-- **Resource usage targets (super administrator only):**
-  - A target is the usage of the whole machine, its own work included. CPU and memory take a minimum and a maximum (1%–85%) and usage drifts slowly between them. Disk takes a local mount point and one target (1%–85%), filled with a placeholder file that really occupies the space.
-  - CPU is measured every second, and the added load stops within a second once real work reaches the target. Memory is checked every 2 seconds and given back when other programs need it. Disk is checked every 10 seconds, and the placeholder shrinks as real data grows.
-  - A safety reserve is always kept: 10% of memory (at least 512 MiB) and 10% of the partition (at least 2 GiB). High targets may therefore not be reached, and small or nearly full partitions may get no placeholder. A 32-bit Agent holds at most 768 MiB of memory.
-  - A setting lasts until restart, for 30 minutes, for 1/4/12/24 hours, or for 1–43200 minutes of your choice. Everything is turned off and the placeholder deleted on expiry, on **Reset all (`全部归零`)**, and when the Agent stops or is upgraded.
-  - Settings are not saved: after a restart of the Agent or the machine everything is back to zero. A placeholder left by a crashed Agent is deleted at the next start.
-  - Non-super-admin accounts and MCP tokens are refused with 403; other accounts do not see the entry or these operations in **Running operations (`操作任务`)** or the audit log, while the super administrator's own operations are recorded as usual.
-- **Managing mounted Linux data disks (`Machine actions → Disks & mounts`):**
-  - Adds **Remount… (`重新挂载…`)** for mounted non-system Linux data disks with three modes: **Remount / Change directory (keep data)**, **Unmount only (keep data)**, and **Reformat and mount (wipe data)** after typing the device name to confirm, backed by system/Agent disk protections, zero-data-loss rollback, and atomic `/etc/fstab` backup & `findmnt --fstab` validation.
-- **10 database connection types, Dameng DM8 visual table management, `DBDataV2` filtering/counting, and query drawer enhancements:**
-  - Adds **MariaDB**, local-file **SQLite** (manager-only write configuration, existing files only, blocked from Agent data dir / UNC / `ATTACH` / extensions), **MongoDB** command console, and **InterSystems Caché** TCP probe & port proxy; unlocks visual table CRUD for **Dameng DM8**, up to 8 `AND` filter clauses across 11 operators, and `op=count` total row counting; adds in-drawer connection switching, table search, send-to-console, execute selection, `Tab`/`Shift+Tab` indentation, saved favorite queries, Redis/MongoDB history management, and result card clearing.
-- **Default file-tree view for Redis visual data keys:**
-  - Folds scanned Redis keys into a namespace tree by default with selectable delimiters, tree/list toggle, preserved expanded folders, binary-safe edge-case rendering, glob-escaped folder prefix scan/create, and **Append scan** up to 5,000 keys.
-- **In-place editing of saved dial endpoints & MCP token rename/secret reset:**
-  - **Dialed nodes** supports inline editing via `POST /api/dial/edit` (retaining/replacing/clearing Agent CRTs, migrating `allow_reboot`, surviving 5-second background refreshes, and fixing explicit `wss://` CRT uploads).
-  - **MCP access** supports inline token renaming (`PUT /api/mcp/tokens/{id}`) and secret rotation (`POST /api/mcp/tokens/{id}/reset`) with immediate revocation of old secrets and `jpupl_…` tickets.
-- **Pause and continue for browser uploads and downstream distribution:**
-  - Every staged browser upload (including **Restore from backup**) can be paused and continued with 5-minute `upload_stage=keepalive` renewal; Server-to-Agent and Server-to-child-Server distribution can also be paused and continued from both `#prog` and **Running operations (`操作任务`)** without counting paused time against transfer deadlines.
-- **Service list initial width & manual-sort column layout fix:**
-  - Uses `ResizeObserver` and percentage fallback while hidden so `#serviceTable` expands immediately when shown, and fixes manual-sort checkbox width calculations.
+- **Detached `console.log` file-descriptor startup for reverse proxies (fixes Crest `SIGPIPE` on Agent upgrade/restart):**
+  - Previously, `nginxStart` captured reverse-proxy output through an in-memory `io.Writer` pipe held by the Agent. When the old Agent exited during an upgrade or restart, closing the pipe read end caused Go-based proxies such as Crest to terminate with `SIGPIPE` on their next write to `stdout`/`stderr` (for example, `net/http.Server` logging a TLS handshake error to `os.Stderr`).
+  - `nginxStart` now attaches `cmd.Stdout` and `cmd.Stderr` directly to an `*os.File` for `console.log` (closing the parent handle immediately after `cmd.Start()`), and runs the child in its own session (`Setsid: true` on Linux/macOS; `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows). Reverse proxies now keep their original PID and continue logging across Agent upgrades, restarts, and crashes.
+  - Log location: `<binDir>/log/console.log` for Crest and `<prefix>/logs/console.log` for nginx, viewable and clearable under **Reverse proxy → Logs** (falling back to `<agent-data-dir>/logs/nginx-console.log` for prefixless system nginx or unwritable directories). Logs rotate to `.1` above 50 MiB on start, refuse symlinks and special files, and still report startup failure output (including GBK/GB18030 decoding) when a process exits within the 3-second startup window.
+- **Optional reverse-proxy auto-restart watchdog (`异常退出自动拉起`, off by default):**
+  - Can be enabled in **Reverse proxy → Manage → Settings** or during **Deploy from uploaded package** (`PUT /api/nodes/{id}/nginx` and `/nginx/upload` `auto_restart`), supported on both reverse-WebSocket and forward-dialed Agents.
+  - Checks every 5 seconds and automatically restarts the reverse proxy after an unexpected exit or machine reboot. Clicking **Stop** on the page pauses supervision (`nginx_watch.json` in the Agent data directory) until **Start** is clicked again; turning the option on adopts an already-running proxy immediately, or waits for the first **Start** when stopped or switched to another binary.
+  - Skips restarts while an Agent upgrade is in progress and seamlessly adopts the running proxy afterward without restarting it; disabling the toggle or stopping `jarpilot-agent` never stops a running reverse proxy.
+  - Retries failed starts with 5s → 10s → 20s → 40s → 60s backoff, avoids duplicate launches when a foreground child started by the current Agent is still alive with an unreadable status/PID file, refreshes proxy card status immediately after quick start/stop, and displays live watchdog status, restart count, failure count, and token-redacted last failure reason in both the **Reverse proxy** tab and management drawer.
 
-See the [CHANGELOG](https://github.com/xy-xxy/jarpilot/blob/v0.68.3/CHANGELOG.md) for the full list.
+See the [CHANGELOG](https://github.com/xy-xxy/jarpilot/blob/v0.68.4/CHANGELOG.md) for the full list.
 
 ## Upgrade notes
 
 - **Upgrade the Server first, then Agents**, always keeping the existing `--data-dir`.
-- Redis key file tree, inline dial editing, MCP token rename/reset, browser upload pause/continue, chunked backup restore, service table width fixes, and front-end query drawer UX improvements work as soon as the Server is upgraded.
-- MariaDB / SQLite / MongoDB / InterSystems Caché connections, Dameng DM8 visual table CRUD, `DBDataV2` multi-clause filtering & row counting, Linux mounted data disk management (Linux Agent running as root), and unlimited-duration Agent distribution pause require upgrading both the Server and target Agents (`0.68.2+`); **resource usage targets** require both the Server and target Agent on **`0.68.3`** or later.
-- While a resource usage target is in force, the usage shown on the machine page, the resource trends and the disk usage alerts include what the Agent added. Reset it before diagnosing performance or planning capacity.
+- **Restart existing Crest instances once after upgrading from `0.68.3` or earlier**: a Crest process started by a `0.68.3` or older Agent is still attached to that old Agent's anonymous pipe and will exit one final time when the old Agent exits during upgrade. Start it once on `0.68.4` (and optionally enable **Auto-restart on unexpected exit**); subsequent Agent upgrades and restarts will leave it running uninterrupted.
+- `console.log` records whatever the reverse proxy writes to `stdout`/`stderr` (for example, if Crest prints its management URL with a token at startup), and is readable by accounts permitted to view reverse-proxy logs.
+- **Auto-restart on unexpected exit** requires both the Server and target Agent on **`0.68.4`** or later; older Agents keep the checkbox disabled in the UI.
 - Upgrading from 0.67.3 or earlier, read the upgrade notes of [v0.67.4](https://github.com/xy-xxy/jarpilot/releases/tag/v0.67.4) first.
 
 ## Not yet verified
 
-- Resource usage targets were verified with Server and Agent unit tests, the race detector and headless Chrome, and on one Ubuntu 24.04 virtual machine (arm64, 2 cores, 2 GB): topping up, giving way, cleaning up after a crash, expiry and stopping. They were not yet tried on real Windows, other Linux distributions, 32-bit systems or production load; the disk placeholder was tried on ext4 only on that machine, not yet on xfs, btrfs or large data disks.
-- Linux mounted data disk remounting/reformatting and the new database engines were verified through unit, race and headless Chrome suites, not yet across every Linux distribution and live production database version.
+- Verified via Server and Agent unit tests, `-race` concurrency suites, `scripts/e2e.sh`, headless Chrome UI regression scripts, and a Linux VM (systemd-managed Agent, simulated Crest Go binary, and real nginx) covering Agent upgrade/restart survival, crash and VM reboot auto-restart, and manual-stop pause; not yet tested on a real Windows host or against the production Crest binary.

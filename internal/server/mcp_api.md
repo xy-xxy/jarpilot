@@ -449,10 +449,14 @@ All system-package endpoints require `mgr` (even GET), act machine.terminal, and
 All proxy endpoints: act proxy.manage, menu proxy (developers allowed).
 
 `GET /api/nodes/{id}/nginx`: proxy status and settings.
-- Response `{configured, console_configured, config:{type, bin, prefix, conf_dir, conf_file}, raw:{…stored values…}, bin_ok, conf_ok, file_ok, running, pid, listen}`.
+- Response `{configured, console_configured, config:{type, bin, prefix, conf_dir, conf_file, auto_restart?}, raw:{…stored values…}, bin_ok, conf_ok, file_ok, running, pid, listen, watch_armed, watch_manual_stop, watch_restarts, watch_failures, watch_last_error, watch_retry_in_sec}`.
+- `config.auto_restart`: the Agent starts the proxy again when it ended without being stopped here, and after the machine restarted. It acts only while `watch_armed` is true: set by a successful `start`, or when the proxy already runs. `stop` sets `watch_manual_stop` and pauses it until the next `start`.
+- `watch_restarts`: automatic starts since the Agent started. `watch_failures` / `watch_last_error`: automatic starts that failed in a row, and why; the next try is in `watch_retry_in_sec` seconds (0 = not waiting).
+- The `watch_*` fields need an Agent with `proxy_auto_restart` (0.68.4) in `GET /api/nodes`.
 
 `PUT /api/nodes/{id}/nginx`: save the proxy settings.
-- Body `{type:"nginx"|"crest", bin, prefix, conf_dir, conf_file, console_url?, clear_console_url?}`. `console_url` is Crest only.
+- Body `{type:"nginx"|"crest", bin, prefix, conf_dir, conf_file, console_url?, clear_console_url?, auto_restart?}`. `console_url` is Crest only.
+- All settings are replaced: leaving out `auto_restart` switches it off. Switching it off does not stop the proxy. Older Agents ignore it; check `config.auto_restart` in the response.
 
 `GET /api/nodes/{id}/nginx/discover`: find running proxy processes. Response `{processes:[…]}`. Timeout 20 s.
 
@@ -471,9 +475,11 @@ All proxy endpoints: act proxy.manage, menu proxy (developers allowed).
 `GET …/nginx/download?path=`: download a file. See [Downloads](#downloads).
 
 `POST …/nginx/upload`: upload into the proxy directories. **multipart**, upload.
-- Fields `path?` (default: the filename), `dest?` (`""` = config directory, `"bin"` = program directory), `extract?="1"` (zip), `file`.
+- Fields `path?` (default: the filename), `dest?` (`""` = config directory, `"bin"` = program directory, `"install"` = install a package), `extract?="1"` (zip), `file`.
+- With `dest="install"` (needs `nginx_install`): `path` is the absolute install directory, plus `proxy_type="nginx"|"crest"`, `overwrite?="1"`, `auto_restart?="1"`. Response `{result:"installed", …settings…}`, or `{result:"not_empty", path, entries}` when the directory has files and `overwrite` is not set.
 
 `POST …/nginx/exec`: run a proxy command. Body `{op:"test"|"reload"|"start"|"stop"|"status"|"version"}`. Response includes `ok`. Timeout 60 s.
+- The proxy runs on when the Agent stops or is upgraded. What it prints goes to `console.log` in its log directory.
 
 `GET …/nginx/logs`: list proxy log files. Response `{files:[FileInfo], dir}`.
 

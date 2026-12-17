@@ -363,12 +363,15 @@ type NodeInfo struct {
 	NginxFileRename bool     `json:"nginx_file_rename,omitempty"`
 	// NginxInstall: the Agent installs nginx or Crest from a package into a
 	// directory (PutFilePayload.Dest "install") and sets the paths itself.
-	NginxInstall   bool `json:"nginx_install,omitempty"`
-	CrestDiscovery bool `json:"crest_discovery,omitempty"`
-	LatencyProbe   bool `json:"latency_probe,omitempty"`
-	JarPreflight   bool `json:"jar_preflight,omitempty"`
-	SafeDeploy     bool `json:"safe_deploy,omitempty"`
-	NacosInstall   bool `json:"nacos_install,omitempty"`
+	NginxInstall bool `json:"nginx_install,omitempty"`
+	// ProxyAutoRestart: the Agent can start the reverse proxy again when it
+	// ended without being stopped (auto_restart in its settings).
+	ProxyAutoRestart bool `json:"proxy_auto_restart,omitempty"`
+	CrestDiscovery   bool `json:"crest_discovery,omitempty"`
+	LatencyProbe     bool `json:"latency_probe,omitempty"`
+	JarPreflight     bool `json:"jar_preflight,omitempty"`
+	SafeDeploy       bool `json:"safe_deploy,omitempty"`
+	NacosInstall     bool `json:"nacos_install,omitempty"`
 	// TomcatInstall: the Agent deploys an official Tomcat package (zip or tar.gz).
 	TomcatInstall        bool `json:"tomcat_install,omitempty"`
 	NacosManage          bool `json:"nacos_manage,omitempty"`
@@ -467,6 +470,8 @@ type PutFilePayload struct {
 	// written into only with Overwrite.
 	ProxyType string `json:"proxy_type,omitempty"`
 	Overwrite bool   `json:"overwrite,omitempty"`
+	// AutoRestart, for Dest "install", is saved in the proxy's settings.
+	AutoRestart bool `json:"auto_restart,omitempty"`
 	// SyncDirectory replaces one backed-up web root with the uploaded ZIP tree.
 	SyncDirectory   bool   `json:"sync_directory,omitempty"`
 	DownloadBaseURL string `json:"download_base_url,omitempty"`

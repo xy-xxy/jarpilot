@@ -6,6 +6,17 @@ const ngFileTrees = new Map(), ngUploadSelections = { files: null, dir: null, bi
 
 function nodeBase() { return `/api/nodes/${selId}`; }
 
+// How the Agent's watch over the proxy stands, from the proxy's status.
+function proxyAutoRestartText(data) {
+  const cfg = (data && data.config) || {};
+  if (!cfg.auto_restart) return '未开启';
+  if (data.watch_failures > 0) return `重试中（已失败 ${data.watch_failures} 次${data.watch_retry_in_sec ? `，约 ${data.watch_retry_in_sec}s 后重试` : ''}${data.watch_restarts ? ` · 已拉起 ${data.watch_restarts} 次` : ''}）`;
+  if (data.running && data.watch_armed) return `守护中${data.watch_restarts ? `（已自动拉起 ${data.watch_restarts} 次）` : ''}`;
+  if (data.watch_manual_stop) return '已暂停（人工停止，启动后恢复）';
+  if (data.watch_armed && !data.running) return '待拉起';
+  return '已开启（启动后进入守护）';
+}
+
 async function openNginx() {
   ngNodeId = selId; ngSession++; ngLoadTicket++; ngReadTicket++; ngViewEpoch++;
   ngInfo = null; ngConfDir = ''; ngFiles = []; ngEditContext = null; ngConfigStale = false;
@@ -88,11 +99,12 @@ function ngTreeState(target) {
 function refreshNgUploadControls() {
   if (!ngTargetIsCurrent(ngTarget())) return;
   const blocked = !ngCanWrite(ngTarget()) || !!ngUploadActive || ngSetupBusy;
-  const installable = !!(nodes.find(item => item.id === ngNodeId) || {}).nginx_install;
+  const node = nodes.find(item => item.id === ngNodeId) || {}, installable = !!node.nginx_install;
+  const unsupported = input => (input.id === 'ngi_deploy' && !installable) || (['ng_auto_restart', 'ngi_auto_restart'].includes(input.id) && !node.proxy_auto_restart);
   if (ngView === 'setup') document.querySelectorAll('#ngBody input,#ngBody select,#ngBody button').forEach(input => {
     const action = input.getAttribute('onclick') || '';
     if (input.name === 'ng_mode') input.disabled = !!ngUploadActive || ngSetupBusy;
-    else if (action !== "ngRender('main')") input.disabled = blocked || (action.startsWith('pickNgBin(') && !ngInfo.configured) || (input.id === 'ngi_deploy' && !installable);
+    else if (action !== "ngRender('main')") input.disabled = blocked || (action.startsWith('pickNgBin(') && !ngInfo.configured) || unsupported(input);
   });
   else if (ngView === 'main') document.querySelectorAll('#ngBody button').forEach(button => { if ((button.getAttribute('onclick') || '').startsWith('pickNgUp(') || ['upload', 'rename-dir', 'delete-dir', 'rename-file'].includes(button.dataset.ngTreeAction)) button.disabled = blocked; });
 }
@@ -248,7 +260,8 @@ function ngRender(view) {
   document.getElementById('ngBody').innerHTML = `
     <section class="form-sec"><h3>操作</h3>
     <div class="d-note">类型: ${esc(cfg.type || 'nginx')} · 程序: ${esc(cfg.bin || '')}${ngInfo && ngInfo.bin_ok ? '' : ' <span style="color:var(--bad)">（路径不存在或不可执行，请点右上角"设置"检查）</span>'}
-      ${isCrest ? ` · 配置文件: ${esc(cfg.conf_file || '')}${ngInfo && ngInfo.file_ok ? '' : ' <span style="color:var(--bad)">（不存在）</span>'}` : ` · 配置目录: ${esc(ngConfDir || cfg.conf_dir || '')}`}</div>
+      ${isCrest ? ` · 配置文件: ${esc(cfg.conf_file || '')}${ngInfo && ngInfo.file_ok ? '' : ' <span style="color:var(--bad)">（不存在）</span>'}` : ` · 配置目录: ${esc(ngConfDir || cfg.conf_dir || '')}`} · 自动拉起: ${esc(proxyAutoRestartText(ngInfo))}</div>
+    ${cfg.auto_restart && ngInfo && ngInfo.watch_last_error ? `<div class="err-text" style="margin:0 0 10px">最近自动拉起失败：${esc(ngInfo.watch_last_error)}</div>` : ''}
     <div class="responsive-toolbar" style="margin-bottom:10px">
       <button onclick="ngExec('test')" ${disabled}>检测配置 (-t)</button>
       <button class="primary" onclick="ngReload()" ${disabled}>重载 (reload)</button>
@@ -331,6 +344,7 @@ function ngRenderSetup() {
   const configured = !!(ngInfo && ngInfo.configured), win = node.os === 'windows', installable = !!node.nginx_install;
   if (!ngSetupMode) ngSetupMode = !configured && installable ? 'install' : 'existing';
   const mode = ngSetupMode;
+  const watchable = !!node.proxy_auto_restart, watchHint = watchable ? '' : '<div class="f-wide f-hint" style="color:var(--warn)">这台机器的 Agent 版本较旧，升级到 0.68.4 后才能开启自动拉起。</div>';
   const modes = `<section class="form-sec"><h3>部署方式</h3><div class="ng-modes" role="radiogroup" aria-label="部署方式">
       <label class="choice"><input type="radio" name="ng_mode" value="install" ${mode === 'install' ? 'checked' : ''} onchange="ngSetupModeChanged('install')"><span><b>上传安装包部署</b><small>机器上还没有 nginx / Crest：选安装目录和安装包，自动解压、填好路径并建好运行目录</small></span></label>
       <label class="choice"><input type="radio" name="ng_mode" value="existing" ${mode === 'existing' ? 'checked' : ''} onchange="ngSetupModeChanged('existing')"><span><b>使用机器上已有的</b><small>已经装好：查找正在运行的进程，或手工填写路径</small></span></label>
@@ -346,6 +360,8 @@ function ngRenderSetup() {
       <div class="f-wide"><label for="ngi_dir">安装目录 *</label><input id="ngi_dir" placeholder="${win ? 'D:\\nginx' : '/opt/nginx'}" autocomplete="off" oninput="ngInstallPlan()"><div class="f-hint">目标机器上的完整路径，不存在会自动创建</div></div>
       <div class="f-wide"><label for="ngi_file">安装包 *</label><input id="ngi_file" type="file" onchange="ngInstallPlan()"><div class="f-hint" id="ngi_file_hint"></div></div>
       <div class="f-wide chk"><input id="ngi_start" type="checkbox" checked><label for="ngi_start">部署后检测配置，通过后启动</label></div>
+      <div class="f-wide chk"><input id="ngi_auto_restart" type="checkbox" ${watchable ? '' : 'disabled'}><label for="ngi_auto_restart">异常退出自动拉起（非人工停止的进程退出或机器重启后由 Agent 自动拉起）</label></div>
+      ${watchHint}
       <div class="f-wide d-note" id="ngi_plan" role="status" aria-live="polite"></div>
     </div></section>
     ${installable ? '' : '<div class="d-note" style="color:var(--warn);margin:0 0 10px">这台机器的 Agent 版本较旧，不支持上传安装包部署。请先升级 Agent，或选“使用机器上已有的”。</div>'}
@@ -371,6 +387,10 @@ function ngRenderSetup() {
       <div class="cr-only f-wide"><label for="ng_file">配置文件</label><input id="ng_file" value="${esc(cfg.conf_file || '')}"><div class="f-hint">crest.yml 或 nginx 语法 .conf；留空取程序目录下的 crest.yml</div></div>
       <div class="cr-only f-wide"><label for="ng_console_url">Crest 管理页面完整 URL</label><input id="ng_console_url" type="password" autocomplete="off" placeholder="http://127.0.0.1:8899/ui?token=…"><div class="f-hint">含 /ui 和 token，独立于业务端口；已保存的 token 不会回显，留空保持（${ngInfo && ngInfo.console_configured ? '已配置' : '未配置'}）</div></div>
       <div class="cr-only f-wide chk"><input id="ng_clear_console_url" type="checkbox"><label for="ng_clear_console_url">清除已保存的 Crest 管理页面 URL</label></div>
+    </div></section>
+    <section class="form-sec"><h3>运行守护</h3><div class="form-grid">
+      <div class="f-wide chk"><input id="ng_auto_restart" type="checkbox" ${cfg.auto_restart ? 'checked' : ''} ${watchable ? '' : 'disabled'}><label for="ng_auto_restart">异常退出自动拉起（非人工停止的进程退出或机器重启后由 Agent 自动拉起）</label></div>
+      ${watchHint || '<div class="f-wide f-hint">在页面上点“停止”后暂停守护，点“启动”后恢复。</div>'}
     </div></section>
     <details class="form-sec"><summary>上传程序文件<small>更新已有程序时用；全新部署请选上方“上传安装包部署”</small></summary>
       <div class="d-note">先填好路径并<b>保存</b>，再上传；文件会放到可执行文件所在目录${configured ? '' : '（当前尚未保存配置）'}。程序正在运行时请先停止。</div>
@@ -441,6 +461,7 @@ async function ngDeployPackage(overwrite = false, chosen = null) {
     fd.append('dest', 'install'); fd.append('path', dir); fd.append('proxy_type', type);
     if (zip) fd.append('extract', '1');
     if (overwrite) fd.append('overwrite', '1');
+    if (document.getElementById('ngi_auto_restart')?.checked) fd.append('auto_restart', '1');
     fd.append('file', file);
     const res = await uploadWithProgress(`${target.base}/upload`, fd, '部署 ' + file.name);
     if (res && res.result === 'not_empty') {
@@ -572,7 +593,7 @@ async function ngSaveSetup() {
   refreshNgUploadControls();
   try {
     const wantType = document.getElementById('ng_type').value;
-    const isCrest = wantType === 'crest';
+    const isCrest = wantType === 'crest', autoRestart = !!document.getElementById('ng_auto_restart')?.checked;
     // 只提交当前类型可见的字段，避免隐藏输入框残留另一类型的旧值
     const res = await api('PUT', target.base, {
       type: wantType,
@@ -582,6 +603,7 @@ async function ngSaveSetup() {
       conf_file: isCrest ? v('ng_file') : v('ng_conf_file'),
       console_url: isCrest ? v('ng_console_url') : '',
       clear_console_url: isCrest && document.getElementById('ng_clear_console_url').checked,
+      auto_restart: autoRestart,
     });
     if (res && res.config && res.config.type && res.config.type !== wantType) {
       toast('目标机器 agent 版本过旧，类型未能保存——请更新该机器的 jarpilot-agent', true);
@@ -589,6 +611,10 @@ async function ngSaveSetup() {
     }
     if (isCrest && v('ng_console_url') && !res?.console_configured) {
       toast('目标 Agent 未保存 Crest 管理页面 URL，请升级 Agent 后重试', true);
+      return;
+    }
+    if (autoRestart && !res?.config?.auto_restart) {
+      toast('目标机器 Agent 版本过旧，其他设置已保存，“异常退出自动拉起”未能开启；请升级到 0.68.4 后重试', true);
       return;
     }
     toast(target.label + '：已保存反向代理设置');

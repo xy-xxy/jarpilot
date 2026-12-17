@@ -58,6 +58,12 @@ type Connector struct {
 	rebootTimer   *time.Timer
 	rebootExec    func() error
 	resourceTune  *resourceTuner
+	// nginxOpMu lets one thing at a time start, stop, reload or replace the
+	// reverse proxy, or change its settings. NginxGet never waits for it.
+	nginxOpMu sync.Mutex
+	// nginxWatchMu guards nginxWatch; no command runs while it is held.
+	nginxWatchMu sync.Mutex
+	nginxWatch   nginxWatchState
 }
 
 func (c *Connector) nginxCfg() *NginxConfig {
@@ -81,6 +87,7 @@ func NewConnector(cfg *AgentConfig, mgr *Manager, paths Paths) (*Connector, erro
 	// with here.
 	c.resourceTune.recoverBallast()
 	c.restoreMachineReboot()
+	c.loadNginxWatch()
 	return c, nil
 }
 

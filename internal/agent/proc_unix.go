@@ -12,6 +12,14 @@ func applySysProcAttr(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+// applyDetachedSysProcAttr starts a program that outlives the Agent in a
+// session of its own, so nothing sent to the Agent's session or process group
+// reaches it. Managed services keep applySysProcAttr: the supervisor stops
+// them by process group.
+func applyDetachedSysProcAttr(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
 func hideWindow(*exec.Cmd) {}
 
 func gracefulStop(cmd *exec.Cmd) {

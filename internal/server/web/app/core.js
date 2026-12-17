@@ -1006,6 +1006,7 @@ async function ngQuickOp(op) {
     if (d.ok) toast(`反向代理${label}完成` + (d.output ? '：' + d.output.slice(0, 60) : ''));
     else toast(`${label}失败：` + ((d.output || d.error || '')).slice(0, 150), true);
   } catch (e) { toast(e.message, true); }
+  await loadNgRow(true);
 }
 
 // Column widths apply to this browser's service tables, independent of node ordering.

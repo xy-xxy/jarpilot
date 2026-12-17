@@ -2,7 +2,7 @@
 
 **离线局域网中的 Java 服务部署与运维平台**
 
-📌 当前版本 **0.68.3** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
+📌 当前版本 **0.68.4** · 🪟 Windows 7+ · 🐧 Linux · 🍎 macOS · 📦 单文件程序 · ☕ 多版本 JDK
 
 在一台机器部署控制端，每台目标机器运行一个 Agent。通过浏览器即可管理 JAR、查看日志、分发文件、接管已有 Java 进程和升级程序，无需逐台登录操作。
 
@@ -531,7 +531,7 @@ location / {
 | `control_tls_cert_file` / `control_tls_key_file` | 正向监听的 TLS 证书和私钥，必须成对 |
 | `tls_ca_file` | 连接 HTTPS/WSS 控制端时的额外 CA，空则用系统 CA |
 | `java_home` | Agent 默认 JDK，可由服务级设置覆盖 |
-| `nginx` | 反代对象：`type`、`bin`、`prefix`、`conf_dir`、`conf_file` |
+| `nginx` | 反代对象：`type`、`bin`、`prefix`、`conf_dir`、`conf_file`、`auto_restart`（异常退出自动拉起，默认关闭） |
 
 Agent 启动前会严格校验 `agent.yaml` 的字段名、地址、端口、Token、白名单与 TLS 配置，并先占用本地 API、`control_listen` 和 `control_ws_listen` 指定的端口。配置错误或端口被占用时直接启动失败，前台运行会返回错误，系统服务启动日志会记录原因；不再出现服务启动成功但控制端口未监听的情况。反向连接的 Server 暂时离线不视为配置错误，Agent 仍会启动并自动重连。
 
@@ -920,7 +920,18 @@ Crest 运行后，服务列表的“反向代理”行和管理抽屉提供“�
 
 树形浏览需要新版 Agent；旧 Agent 的已知文件会折成兼容树并显示升级提示。节点或配置切换后，过期读取结果不会覆盖新页面；正在进行的文件操作与保存、检测、重载绑定原目标节点。API 为 `GET /api/nodes/{节点}/nginx/files?tree=1&path=conf.d&offset=0`，不带 `tree=1` 时保留原文件列表接口。
 
-文件保存后应先检测，再重载。反代操作只执行配置程序的固定动作；单独通过反代“启动”拉起的程序，不自动获得普通受管服务的崩溃重启策略。需要完整监管时，应另行注册为受管进程。
+文件保存后应先检测，再重载。反代操作只执行配置程序的固定动作。
+
+**运行与日志**（0.68.4 起）：用“启动”拉起的 nginx / Crest 独立于 Agent 运行，输出直接写入日志文件，Agent 升级、重启或退出时不受影响。日志文件是 Crest 程序目录下的 `log/console.log`，或 nginx 前缀目录下的 `logs/console.log`；没有前缀目录的系统 nginx，或目录不可写时，是 Agent 数据目录的 `logs/nginx-console.log`（不在反向代理的日志列表里）。每次启动时超过 50 MiB 就轮转为 `.1`；它是符号链接或特殊文件时拒绝启动。Crest 启动时输出的管理页面地址（含 token）也会写进这个文件，能查看反向代理日志的账号都能看到。由 0.68.3 或更早版本 Agent 启动的 Crest，在升级到 0.68.4 时仍会退出一次，升级后点“启动”即可。
+
+**异常退出自动拉起**（0.68.4 起，默认关闭）：在“反向代理 → 管理 → 设置”勾选，或在“上传安装包部署”时勾选。
+
+- Agent 每 5 秒检查一次，反向代理异常退出或机器重启后自动启动它。机器重启后能拉起，前提是 Agent 本身开机自启。
+- 在页面上点“停止”后暂停守护，点“启动”后恢复，Agent 重启后状态不变。开启时反向代理没有运行的，点“启动”后才进入守护；改为另一个程序后也要先启动一次。在机器上直接执行 `nginx -s stop` 等命令停止的，会被当作异常退出重新拉起，维护时请在页面上停止。
+- 已由 systemd 等系统服务管理的 nginx 不要开启，避免两边同时拉起。
+- 启动失败时按 5、10、20、40、60 秒的间隔重试。机器页“反向代理”页签和管理抽屉显示守护状态、已拉起次数和最近一次失败的原因。
+- 靠 `<前缀>/logs/nginx.pid`（Linux 还有 `/run/nginx.pid`）或 `crest -s status` 判断是否在运行；nginx 配置改了 `pid` 路径时检测不到，请不要开启，或改回默认路径。
+- 需要 Server 与该节点 Agent 均为 0.68.4，旧 Agent 上该选项为灰色。
 
 ### 删除服务与文件
 
@@ -1360,7 +1371,7 @@ curl --user admin --cacert /etc/jarpilot/server-ca.crt \
 | 对象 | 需要备份的内容 |
 |---|---|
 | 控制端 | `server.yaml`、`users.json`、`nodes.json`、`node_groups.json`、`dial_agents.json`、`remote_web_links.json`、需要留存的审计及日志 |
-| Agent | `agent.yaml`、`node_id`、`services/`、`dbconns.yaml`、JAR 备份与所需日志 |
+| Agent | `agent.yaml`、`node_id`、`nginx_watch.json`（反向代理自动拉起的状态）、`services/`、`dbconns.yaml`、JAR 备份与所需日志 |
 | 应用资源 | 实际 JAR、配置、`web_dirs`、JDK、Tomcat、反代程序及配置，可能在数据目录之外 |
 | TLS | 证书、CA、私钥及其原路径/权限 |
 
@@ -1425,8 +1436,8 @@ go1.20.14 mod download
 0.63.0 起依赖源码已用 `go mod vendor` 固化在仓库的 `vendor/` 目录，构建时 Go 自动使用它，离线构建机只需 Go 1.20.14 工具链，不再依赖模块缓存或 gitee/GitHub 镜像是否可用。升级依赖后需重新执行 `go1.20.14 mod vendor` 并一并提交 `vendor/`。构建及打包：
 
 ```bash
-GO=go1.20.14 VERSION=0.68.3 ./build.sh
-GO=go1.20.14 VERSION=0.68.3 ./package.sh
+GO=go1.20.14 VERSION=0.68.4 ./build.sh
+GO=go1.20.14 VERSION=0.68.4 ./package.sh
 ```
 
 `package.sh` 自身会调用 `build.sh`，通常只运行打包命令即可。`GO` 可设为工具链绝对路径。产物为：
