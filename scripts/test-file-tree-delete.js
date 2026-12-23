@@ -21,6 +21,7 @@ const state = {
 };
 let renders = 0;
 let fullRefreshes = 0;
+let timeRefreshes = 0;
 const target = {base:'/api/nodes/n1/services/app',scope:'',label:'node'};
 const context = {
   confirm: () => true,
@@ -34,6 +35,8 @@ const context = {
   webTreeState: () => state,
   renderWebFileTree: () => { renders++; },
   loadUpdData: () => { fullRefreshes++; },
+  // The service list re-reads the node list so its last-update times follow the deletion.
+  refreshServiceTimes: () => { timeRefreshes++; },
   ngTarget: () => target,
   ngTreeEntry: (_, filePath) => [...state.dirs.values()].flatMap(dir => dir.entries).find(file => file.name === filePath),
   ngCanWrite: () => true,
@@ -48,6 +51,7 @@ vm.runInContext([fn('removeTreeEntry'), fn('delCfg'), fn('ngDelFile')].join('\n'
 
 (async () => {
   await context.delCfg('conf/app.yml', '', null);
+  assert.strictEqual(timeRefreshes, 1);
   assert(!state.dirs.get('conf').entries.some(file => file.name === 'conf/app.yml'));
   assert(state.expanded.has('conf/nested') && state.expanded.has('other'));
   await context.ngDelFile('conf/nested/child.yml');
@@ -58,5 +62,35 @@ vm.runInContext([fn('removeTreeEntry'), fn('delCfg'), fn('ngDelFile')].join('\n'
   assert(state.dirs.has('other') && !state.dirs.has('conf/nested'));
   assert.strictEqual(renders, 2);
   assert.strictEqual(fullRefreshes, 0);
-  console.log('PASS: file deletion keeps other tree branches expanded');
+  await checkServiceFileUpload();
+  console.log('PASS: file deletion keeps other tree branches expanded; service file uploads refresh times');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+// Uploading files into the service directory re-reads the last-update times
+// once at least one file arrived.
+async function checkServiceFileUpload() {
+  const match = html.match(/document\.getElementById\('pushFiles'\)\.addEventListener\('change', async e => \{[\s\S]*?\n\}\);\n/);
+  assert(match, 'missing the service file upload handler');
+  let handler = null, refreshes = 0, failAt = -1, sent = 0;
+  const upload = {
+    updSvc: 'app',
+    svcBase: name => '/api/nodes/n1/services/' + name,
+    pushFile: async () => { if (sent++ === failAt) throw new Error('disk full'); },
+    toast: () => {},
+    loadUpdData: () => {},
+    progHide: () => {},
+    refreshServiceTimes: () => { refreshes++; },
+    document: { getElementById: id => ({ addEventListener: (type, fn) => { assert.strictEqual(id + ':' + type, 'pushFiles:change'); handler = fn; } }) }
+  };
+  vm.createContext(upload);
+  vm.runInContext(match[0], upload);
+  const pick = count => handler({ target: { files: Array.from({ length: count }, (_, i) => ({ name: 'f' + i })) } });
+  await pick(2);
+  assert.strictEqual(refreshes, 1, 'a finished upload did not refresh the times');
+  sent = 0; failAt = 0; await pick(2);
+  assert.strictEqual(refreshes, 1, 'an upload that sent nothing refreshed the times');
+  sent = 0; failAt = 1; await pick(2);
+  assert.strictEqual(refreshes, 2, 'a partly finished upload did not refresh the times');
+  await pick(0);
+  assert.strictEqual(refreshes, 2, 'an empty pick refreshed the times');
+}

@@ -146,6 +146,7 @@ claude mcp add --transport http jarpilot http://控制端IP:7700/mcp --header "A
 | `jar` | JAR 路径 |
 | `mem_rss`、`cpu_percent` | 内存（字节）、CPU 占用 |
 | `container` | 容器服务的运行时和镜像 `{"runtime", "image"}` |
+| `backend_updated_at`、`frontend_updated_at` | 后端程序（JAR、容器服务定义或绝对路径的启动程序）和前端目录（取所有前端目录中最新的文件或子目录）的最后修改时间，Unix 毫秒；查不到或 Agent 低于 0.68.5 时不返回 |
 
 ### 3.3 jarpilot_service_logs（查看服务日志）
 
@@ -314,6 +315,7 @@ Content-Disposition: …（只有下载类接口才有这一行）
 | `GET /api/me` | 当前账号：角色、可用菜单和操作权限 |
 | `GET /api/nodes` | 全部可见机器（含下级）、服务状态、功能标志 |
 | `GET /api/nodes/{id}/sysinfo` | 实时 CPU、内存、磁盘、网络、系统版本 |
+| `GET /api/machines/sysinfo` | 一次读取全部在线可见机器的实时 CPU、内存、磁盘和系统版本（0.68.5 起） |
 | `GET /api/nodes/{id}/export` | 导出机器上所有服务定义 |
 | `POST /api/nodes/{id}/label` | 修改机器备注名 `{label}` |
 | `DELETE /api/nodes/{id}` | 移除已离线的机器记录 |
@@ -409,7 +411,7 @@ Content-Disposition: …（只有下载类接口才有这一行）
 | `GET /api/events`、`POST /api/events/ack` | 告警事件、确认告警（需要“确认告警”权限） |
 | `GET /api/nodes/{id}/metrics?range=1h\|6h\|24h\|7d` | 资源历史曲线 |
 | `GET /api/operations`、`/api/operations/mine`、`POST …/cancel`、`POST …/pause` | 进行中的操作、终止操作、暂停或继续文件分发 |
-| `GET /api/audit` | 操作记录 |
+| `GET /api/audit` | 操作记录：`n` 读取最近若干条；`from`、`to`、`q` 按时间和关键字检索全部历史，含按月归档（0.68.6 起） |
 
 ### 4.9 主动连接、下级控制端、升级、控制端
 
@@ -580,7 +582,7 @@ curl -H "Authorization: Bearer $T" -F "note=修复导出超时" -F "file=@yx-adm
 
 ## 10. 操作记录
 
-AI 经 MCP 做的操作，在首页“操作记录”和“操作任务”（进行中、最近完成）里带紫色的“MCP · 令牌名”标签。在过滤框输入 `MCP`，可以只看这些记录。
+AI 经 MCP 做的操作，在首页“操作记录”和“操作任务”（进行中、最近完成）里带紫色的“MCP · 令牌名”标签。在过滤框输入 `MCP`，可以只看这些记录；默认只在最近 100 条里过滤，点“查询全量记录”可连同时间范围一起检索全部历史。
 
 - **修改类操作**：每个请求记一条，和网页操作一样，例如“[app-01] 执行终端命令”。
 - **只查看的工具调用**：每次调用记一条，例如“[app-01] 列出机器上的服务”。
@@ -589,3 +591,5 @@ AI 经 MCP 做的操作，在首页“操作记录”和“操作任务”（进
 - **数据库命令**：经 `jarpilot_api` 执行的 SQL 或 Redis 命令（`POST …/db/{连接}/query`）记下（超过 64 KiB 时保留前 64 KiB 并注明总字节数），同一条里带执行结果摘要（返回几行、影响几行或失败原因），查到的数据不保存。命令和提交的内容只有超级管理员能看到（表格里的命令和“详情”）。
 
 通过 `GET /api/audit` 读取时，MCP 记录的 `via` 字段为 `MCP · 令牌名`，`tool` 字段为工具的中文名；超级管理员读取时还有 `command`（命令全文）、`query`、`request`（提交的内容，密码等已隐藏），命令结束那条的 `method` 为 `END`，`exit` 里是退出码等，和开始那条用相同的 `command_id` 关联。
+
+检索全部历史（0.68.6 起）时，加上 `from`、`to`（控制端本地时间）或 `q`（关键字），例如 `GET /api/audit?from=2026-12-01&to=2026-12-23T18:00&q=MCP&limit=50`；都不限时用 `all=1`。此时命令的开始与结束已合并成一条，`exit` 和 `end_time` 直接在这一条里；`total` 是匹配总数，`truncated` 为 `true` 表示没有全部返回。`limit` 默认 2000、最多 5000，让 AI 查询时建议设小一些。非超级管理员不能用命令、SQL 或提交内容里的文字查找。

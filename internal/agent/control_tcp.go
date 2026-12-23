@@ -208,7 +208,7 @@ func (c *Connector) runTCPSession(conn net.Conn, r *bufio.Reader, key [32]byte, 
 		}
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	_ = c.serveSession(controlSession{
+	_ = c.serveSession(&controlSession{
 		send:  send,
 		close: func() { conn.Close() },
 		files: files,

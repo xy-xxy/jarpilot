@@ -824,7 +824,7 @@ func nginxStartArgs(ng NginxConfig) (args []string, workDir string, err error) {
 }
 
 // nginxStart 后台拉起反代进程：crest 用 -c 前台进程需分离；nginx 无参启动自身会 daemon 化。
-// 输出直接写入 console.log，Agent 退出后进程不受影响。调用方持有 nginxOpMu。
+// 输出直接写入日志文件（crest 为 stdio.log，nginx 为 console.log），Agent 退出后进程不受影响。调用方持有 nginxOpMu。
 func (c *Connector) nginxStart(ng NginxConfig) (map[string]any, error) {
 	args, workDir, err := nginxStartArgs(ng)
 	if err != nil {

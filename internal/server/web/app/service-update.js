@@ -352,6 +352,7 @@ async function confirmServiceFileMove() {
   if ((source.split('/').slice(0, -1).join('/')) === destination) { toast('文件已在目标文件夹中', true); return; }
   try {
     await api('POST', `${target.base}/files/move`, { path: source, destination });
+    refreshServiceTimes();
     if (!serviceFileTreeIsCurrent(target)) return;
     state.moveSource = '';
     toast(`已移动 ${source} 到 ${destination || 'JAR 根目录'}`);
@@ -369,6 +370,7 @@ async function createServiceFolder(parent, target) {
   const path = parent ? parent + '/' + name : name;
   try {
     await api('POST', `${target.base}/files/mkdir`, { path });
+    refreshServiceTimes();
     if (!serviceFileTreeIsCurrent(target)) return;
     if (parent) serviceFileTreeState(target).expanded.add(parent);
     toast(`已创建文件夹 ${path}`);
@@ -543,6 +545,7 @@ async function rollbackWebBackup(button) {
   try {
     const result = await api('POST', target.base + '/webdir/rollback', { scope: target.scope, file: target.file, expected_path: target.path });
     toast(`${label}：前端目录已回滚到 ${target.file}` + (result.before_backup ? '\n回滚前版本已备份：' + result.before_backup.file : '') + (result.warning ? '\n' + result.warning : ''));
+    refreshServiceTimes();
     if (backupDeleteIsCurrent(target)) await loadUpdData();
   } catch (e) { toast(`${label}：前端回滚失败：${e.message}`, true); }
   finally { webRollbackBusy.delete(target.key); updateWebRollbackButtons(); updateBackupDeleteButtons(); }
@@ -637,10 +640,23 @@ function updateUpdHead() {
   document.getElementById('updRestartBtn').hidden = !!svc.frontend_only || !canServiceOperate();
 }
 
+// Quietly re-reads the node list so the service list's last-update times
+// follow a file change made from the drawer.
+function refreshServiceTimes() {
+  refresh(false, true).catch(() => {});
+}
+
+function serviceStripUpdatedFacts(svc) {
+  const backendAt = validUpdatedAt(svc.backend_updated_at), frontendAt = validUpdatedAt(svc.frontend_updated_at);
+  return [backendAt ? '后端更新 ' + fmtUpdatedShort(backendAt) : '',
+    frontendAt ? '前端更新 ' + fmtUpdatedShort(frontendAt) : ''].filter(Boolean);
+}
+
 function serviceStripHtml(svc) {
-  if (svc.frontend_only) return '<div class="svc-strip"><div class="svc-strip-facts"><span class="tag stopped">前端站点</span><span>只管理静态文件与备份，不启动进程</span></div></div>';
+  const updated = serviceStripUpdatedFacts(svc);
+  if (svc.frontend_only) return `<div class="svc-strip"><div class="svc-strip-facts"><span class="tag stopped">前端站点</span><span>只管理静态文件与备份，不启动进程</span>${updated.map(text => `<span>${esc(text)}</span>`).join('')}</div></div>`;
   const health = svc.healthy === undefined || svc.healthy === null ? '' : svc.healthy ? '<span class="tag ok">健康</span>' : '<span class="tag FAIL">不健康</span>';
-  const facts = [svc.name !== (svc.label || svc.name) ? svc.name : '', svc.pid ? 'PID ' + svc.pid : '', svc.mem_rss ? '内存 ' + fmtGB(svc.mem_rss) : '', svc.uptime_sec ? '已运行 ' + fmtUptime(svc.uptime_sec) : '', svc.restarts ? `自动重启 ${svc.restarts} 次` : '', svc.health_target ? '健康检查 ' + svc.health_target : ''].filter(Boolean);
+  const facts = [svc.name !== (svc.label || svc.name) ? svc.name : '', svc.pid ? 'PID ' + svc.pid : '', svc.mem_rss ? '内存 ' + fmtGB(svc.mem_rss) : '', svc.uptime_sec ? '已运行 ' + fmtUptime(svc.uptime_sec) : '', svc.restarts ? `自动重启 ${svc.restarts} 次` : '', svc.health_target ? '健康检查 ' + svc.health_target : '', ...updated].filter(Boolean);
   const failing = (svc.state === 'failed' || svc.state === 'backoff') && svc.last_error;
   return `<div class="svc-strip"><div class="svc-strip-facts"><span class="tag ${esc(svc.state)}">${esc(serviceStateName(svc.state))}</span>${health}${facts.map(text => `<span>${esc(text)}</span>`).join('')}</div>
     <div class="svc-strip-actions">${canServiceOperate() ? `${serviceActive(svc) ? `<button onclick="act(${jsArg(svc.name)},'stop')">停止</button>` : `<button onclick="act(${jsArg(svc.name)},'start')">启动</button>`}` : ''}
@@ -1225,6 +1241,7 @@ async function webUploadFiles(files, isDir) {
     show(message, true); toast(`${target.label} / ${target.service}：` + message, true);
   } finally {
     webUploadActive = null; progHide();
+    if (uploaded) refreshServiceTimes();
     if (webTargetIsCurrent(target)) { renderUpd(); loadUpdData(); }
     else if (updNodeId === selId && document.getElementById('updDrawer').classList.contains('open')) renderUpd();
   }

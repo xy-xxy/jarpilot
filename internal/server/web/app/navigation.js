@@ -15,8 +15,12 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && document.body.classList.contains('sidebar-open')) toggleSidebar(false);
 });
 
-function drawerWidth() {
-  try { return parseInt(localStorage.getItem('jp_drawer_w'), 10) || 0; } catch (e) { return 0; }
+// The width dragged to is shared by the drawers. The list of all machines has
+// many columns: it starts wider and remembers its own width.
+const drawerOwnWidths = { machinesDrawer: 1160 };
+function drawerWidthKey(id) { return drawerOwnWidths[id] ? 'jp_drawer_w_' + id : 'jp_drawer_w'; }
+function drawerWidth(id) {
+  try { return parseInt(localStorage.getItem(drawerWidthKey(id)), 10) || drawerOwnWidths[id] || 0; } catch (e) { return drawerOwnWidths[id] || 0; }
 }
 
 function clampDrawerWidth(width) {
@@ -27,8 +31,7 @@ function clampDrawerWidth(width) {
 }
 
 function fitDrawersToViewport() {
-  const width = clampDrawerWidth(drawerWidth());
-  document.querySelectorAll('.drawer').forEach(drawer => { drawer.style.width = width + 'px'; });
+  document.querySelectorAll('.drawer').forEach(drawer => { drawer.style.width = clampDrawerWidth(drawerWidth(drawer.id)) + 'px'; });
   if (window.innerWidth > 768) toggleSidebar(false);
 }
 
@@ -668,6 +671,7 @@ function openDrawer(id) {
   if (id !== 'diskDrawer') diskState = null;
   if (id !== 'sysPkgDrawer') closeSystemPackagesDrawer();
   if (id !== 'resourceTuneDrawer') closeResourceTune();
+  if (id !== 'auditDrawer') leaveAuditFull();
   if (id !== 'nacosManageDrawer') nacosManageState = null;
   if (id !== 'serviceDrawer') closeServiceDrawer();
   document.querySelectorAll('.drawer.open').forEach(drawer => { if (drawer.id !== id) drawer.classList.remove('open'); });
@@ -675,7 +679,7 @@ function openDrawer(id) {
   if (id !== 'updDrawer' && updTimer) { clearInterval(updTimer); updTimer = null; }
   document.getElementById('drawerBg').style.display = 'block';
   const d = document.getElementById(id);
-  d.style.width = clampDrawerWidth(drawerWidth()) + 'px';
+  d.style.width = clampDrawerWidth(drawerWidth(id)) + 'px';
   d.classList.add('open');
 }
 
@@ -699,7 +703,7 @@ function startResize(e, id) {
     document.body.classList.remove('resizing');
     handle.classList.remove('active');
     d.style.transition = '';
-    try { localStorage.setItem('jp_drawer_w', Math.round(d.getBoundingClientRect().width)); } catch (err) {}
+    try { localStorage.setItem(drawerWidthKey(id), Math.round(d.getBoundingClientRect().width)); } catch (err) {}
   };
   document.addEventListener('mousemove', onMove);
   document.addEventListener('mouseup', onUp);
@@ -717,6 +721,7 @@ function closeDrawers() {
   diskState = null;
   closeSystemPackagesDrawer();
   closeResourceTune();
+  leaveAuditFull();
   document.getElementById('terminalCommand').value = '';
   document.getElementById('terminalOutput').textContent = '';
   document.getElementById('machineEnvText').value = '';

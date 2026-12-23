@@ -181,6 +181,7 @@ func (c *Connector) RenameWebDir(name string, p proto.RenameDirPayload) (map[str
 	if err != nil {
 		return nil, err
 	}
+	defer sup.InvalidateFileTimes()
 	d, err := c.serviceScopeDir(sup, p.Scope)
 	if err != nil {
 		return nil, err
@@ -327,6 +328,7 @@ func (c *Connector) DeleteFile(name string, p proto.FilePathPayload) (map[string
 	if err != nil {
 		return nil, err
 	}
+	defer sup.InvalidateFileTimes()
 	web := isWebScope(p.Scope)
 	if !validRelativePath(p.Path) {
 		return nil, fmt.Errorf("只能删除服务目录树中的有效文件路径: %q", p.Path)
@@ -382,6 +384,7 @@ func (c *Connector) RenameFile(name string, p proto.RenameFilePayload) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	defer sup.InvalidateFileTimes()
 	web := isWebScope(p.Scope)
 	if !validFileName(p.NewName) || !validRelativePath(p.Path) {
 		return nil, fmt.Errorf("非法文件名（只能重命名服务目录树中的文件）")
@@ -424,6 +427,7 @@ func (c *Connector) CreateServiceDir(name, rel string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer sup.InvalidateFileTimes()
 	base, err := c.serviceBaseDir(sup)
 	if err != nil {
 		return nil, err
@@ -457,6 +461,7 @@ func (c *Connector) MoveServiceFile(name string, p proto.MoveFilePayload) (map[s
 	if err != nil {
 		return nil, err
 	}
+	defer sup.InvalidateFileTimes()
 	base, err := c.serviceBaseDir(sup)
 	if err != nil {
 		return nil, err
@@ -537,6 +542,7 @@ func (c *Connector) WriteFile(name string, p proto.WriteFilePayload) (map[string
 	if err != nil {
 		return nil, err
 	}
+	defer sup.InvalidateFileTimes()
 	target, err := c.resolveFilePath(sup, p.Path, p.Scope)
 	if err != nil {
 		return nil, err

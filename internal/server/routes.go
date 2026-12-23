@@ -174,6 +174,8 @@ func buildRouteTable() []routeRule {
 		{path: "/api/audit/clear", menu: "operations", adminOnly: true},
 		{prefix: "/api/audit", menu: "operations"},
 		{prefix: "/api/operations", menu: "operations"},
+		// The same readings as /api/nodes/{id}/sysinfo, of every visible machine.
+		{path: "/api/machines/sysinfo", menu: "monitoring"},
 		{path: "/api/events", menu: "monitoring"},
 		{path: "/api/events/ack", action: "monitoring.ack", menu: "monitoring", mutators: allow(post(roleOperator, roleDeveloper))},
 		{path: "/api/releases", menu: "releases"},

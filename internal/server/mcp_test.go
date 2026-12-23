@@ -369,7 +369,7 @@ func newMCPAgentServer(t *testing.T) (*mcpTestServer, *[]string) {
 		var data string
 		switch m.Action {
 		case proto.ActionList:
-			data = `[{"name":"app","state":"running","pid":42,"uptime_sec":60,"auto_start":true,"jar":"/opt/app/app.jar"},{"name":"worker","state":"failed","last_error":"boom","auto_start":true}]`
+			data = `[{"name":"app","state":"running","pid":42,"uptime_sec":60,"auto_start":true,"jar":"/opt/app/app.jar","backend_updated_at":1797584445000,"frontend_updated_at":1797584500000,"web_updated_at":{"/opt/app/web":1797584500000}},{"name":"worker","state":"failed","last_error":"boom","auto_start":true}]`
 		case proto.ActionLogs:
 			data = `{"lines":["started","ready"]}`
 		case proto.ActionTerminalStart:
@@ -432,6 +432,10 @@ func TestMCPTaskTools(t *testing.T) {
 	text, isError = s.call(token, "jarpilot_list_services", map[string]any{"machine": "app-01"})
 	if isError || !strings.Contains(text, `"last_error": "boom"`) || !strings.Contains(text, "/opt/app/app.jar") {
 		t.Fatalf("services: %s", text)
+	}
+	// The backend and frontend last-update times reach MCP clients.
+	if !strings.Contains(text, `"backend_updated_at": 1797584445000`) || !strings.Contains(text, `"frontend_updated_at": 1797584500000`) {
+		t.Fatalf("services miss update times: %s", text)
 	}
 	if text, isError := s.call(token, "jarpilot_list_services", map[string]any{"machine": "nope"}); !isError || !strings.Contains(text, "没有找到机器") {
 		t.Fatalf("unknown machine: %s", text)

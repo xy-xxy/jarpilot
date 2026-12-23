@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"jarpilot/internal/proto"
@@ -17,6 +19,22 @@ type controlSession struct {
 	// files is the in-session file transfer client; nil when the transport
 	// cannot carry file chunks, in which case Agents download over HTTP.
 	files *controlFileClient
+	// statusMu keeps each status snapshot and its send together, so a
+	// periodic push that read the services earlier cannot land after (and
+	// overwrite) the fresher status a change request pushes.
+	statusMu sync.Mutex
+}
+
+// pushSessionStatus reads the services and sends them as one step per
+// session; see controlSession.statusMu.
+func (c *Connector) pushSessionStatus(s *controlSession) error {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	data, err := json.Marshal(c.mgr.List())
+	if err != nil {
+		return err
+	}
+	return s.send(&proto.Message{Type: proto.TypeStatus, Services: data})
 }
 
 // nodeInfo is the registration sent on every control connection.
@@ -42,14 +60,15 @@ func (c *Connector) nodeInfo(controlFiles bool) *proto.NodeInfo {
 		BinaryServiceInstall: true, BinaryPackages: true, NacosMode: true, NacosDatabase: true, RemoveFiles: true, DiskMount: runtime.GOOS == "linux", SystemPackages: runtime.GOOS == "linux", ServiceConsole: true, CrestConsole: true, CrestDiscovery: true,
 		JdkCertImport: true, JdkRegister: true, MachineEnv: true, SystemTime: true, TerminalExec: true, TerminalStream: true, Containers: true,
 		MachineFiles: true, MachineFileAdvanced: true, MachineFileMkdir: true, MachineWebProxy: true, RelayPipeline: true, ResourceTune: true,
+		ServiceUpdateTimes: true,
 	}
 }
 
 // serveSession pushes status periodically and serves requests until the
 // connection fails. Each request runs in its own goroutine so long transfers
 // do not block later commands.
-func (c *Connector) serveSession(s controlSession) error {
-	if err := c.pushStatus(s.send); err != nil {
+func (c *Connector) serveSession(s *controlSession) error {
+	if err := c.pushSessionStatus(s); err != nil {
 		return err
 	}
 	stopPush := make(chan struct{})
@@ -65,7 +84,7 @@ func (c *Connector) serveSession(s controlSession) error {
 				s.close()
 				return
 			case <-ticker.C:
-				if err := c.pushStatus(s.send); err != nil {
+				if err := c.pushSessionStatus(s); err != nil {
 					s.close()
 					return
 				}
@@ -91,7 +110,7 @@ func (c *Connector) serveSession(s controlSession) error {
 	}
 }
 
-func (c *Connector) serveRequest(s controlSession, m *proto.Message) {
+func (c *Connector) serveRequest(s *controlSession, m *proto.Message) {
 	var downloaders []fileDownloader
 	if s.files != nil {
 		switch m.Action {
@@ -115,6 +134,23 @@ func (c *Connector) serveRequest(s controlSession, m *proto.Message) {
 	} else {
 		resp.OK = true
 		resp.Data = data
+		if statusChangingActions[m.Action] {
+			// The Server caches the pushed status before it sees the reply, so
+			// the page's next node list already shows the new state and times.
+			_ = c.pushSessionStatus(s)
+		}
 	}
 	_ = s.send(resp)
+}
+
+// statusChangingActions change a service's state or its backend/frontend
+// files; a fresh status is pushed before their reply.
+var statusChangingActions = map[string]bool{
+	proto.ActionUpdateJar: true, proto.ActionRollback: true, proto.ActionPutFile: true,
+	proto.ActionWriteFile: true, proto.ActionDeleteFile: true, proto.ActionRenameFile: true,
+	proto.ActionCreateDir: true, proto.ActionMoveFile: true, proto.ActionWebRollback: true,
+	proto.ActionRenameDir: true, proto.ActionAdd: true, proto.ActionUpsert: true,
+	proto.ActionAddExisting: true, proto.ActionRemove: true, proto.ActionContainerDeploy: true,
+	proto.ActionContainerUpdate: true, proto.ActionNacosInstall: true, proto.ActionTomcatInstall: true,
+	proto.ActionBinaryServiceInstall: true,
 }

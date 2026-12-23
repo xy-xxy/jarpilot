@@ -224,6 +224,12 @@ function auditLabel(e) {
 }
 
 let auditEntries = [];
+// 全量查询：由控制端按时间和关键字检索全部记录；默认只读最近 100 条，过滤框在页面里过滤。
+let auditFull = false;
+// What the rows on show came from: null before anything was read, otherwise
+// the request and, for a search, its counts.
+let auditShown = null;
+let auditLoading = false, auditError = '', auditQueryTimer = 0, auditAbort = null;
 
 // How a terminal command ended, from its "END" entry.
 // A streamed terminal command is recorded twice, when it starts and, as
@@ -252,8 +258,15 @@ function auditMerge(entries) {
 // record, or a command run to the end in one request); null when not known.
 function auditEnded(e) {
   if (e.end) return { exit: e.end.exit || {}, duration: e.end.duration_ms, time: e.end.time };
-  if (e.exit) return { exit: e.exit, duration: e.duration_ms, time: e.method === 'END' ? e.time : '' };
+  if (e.exit) return { exit: e.exit, duration: e.duration_ms, time: e.method === 'END' ? e.time : e.end_time || '' };
   return null;
+}
+// Under way: a streamed command or an installation whose end is not recorded
+// yet. The preflight and the cancellation of a batch carry its id too, but
+// were done with their request. Follows auditOutcome on the Server.
+function auditStarted(e) {
+  return !!e.command_id && e.method === 'POST' && /^\/api\/nodes\/[^/]+\/(terminal(\/start)?|system-packages\/install)$/.test(e.path)
+    && !auditEnded(e) && !e.result && e.status < 400;
 }
 function auditExitText(x) {
   if (x.unknown) return '结果未知';
@@ -279,7 +292,7 @@ function auditResultText(e) {
   if (ended && e.result) return auditExitText(ended.exit) + ' · ' + e.result + (ended.duration ? ` · ${(ended.duration / 1000).toFixed(1)} 秒` : '');
   if (e.result) return e.result + (e.duration_ms ? ` · ${(e.duration_ms / 1000).toFixed(1)} 秒` : '');
   if (ended) return auditExitText(ended.exit) + (ended.duration ? ` · ${(ended.duration / 1000).toFixed(1)} 秒` : '');
-  if (e.command_id && e.status < 400) return '已开始';
+  if (auditStarted(e)) return '已开始';
   return (e.status < 400 ? '完成' : `失败（HTTP ${e.status}）`) + (e.duration_ms ? ` · ${(e.duration_ms / 1000).toFixed(1)} 秒` : '');
 }
 
@@ -299,7 +312,7 @@ function auditResultHtml(e) {
     return `<span class="tag FAIL" title="${esc(e.result)}">HTTP ${e.status}</span><div class="d-note">${esc(reason)}</div>`;
   }
   if (ended) return `<span class="tag ${auditExitClass(ended.exit)}">${esc(auditExitText(ended.exit))}</span>${ended.duration ? ` <span class="d-note">${(ended.duration / 1000).toFixed(1)} 秒</span>` : ''}`;
-  if (e.command_id && e.status < 400) return `<span class="tag" title="${esc(auditStartedTitle)}">已开始</span>`;
+  if (auditStarted(e)) return `<span class="tag" title="${esc(auditStartedTitle)}">已开始</span>`;
   return e.status < 400 ? `<span class="tag ok">${e.status}</span>` : `<span class="tag FAIL">${e.status}</span>`;
 }
 
@@ -324,7 +337,7 @@ function openAuditDetail(index) {
   if (!e || !dialog || !auditDetailShown()) return;
   const rows = [
     ['时间', e.time],
-    ['结束时间', e.end ? e.end.time : ''],
+    ['结束时间', e.end ? e.end.time : e.end_time],
     ['账号', e.username ? `${e.username}（${roleLabel(e.role)}）` : roleLabel(e.role)],
     ['来源 IP', e.ip],
     ['来源', e.via || '网页或 API'],
@@ -333,7 +346,7 @@ function openAuditDetail(index) {
     ['请求', e.method === 'END' ? `命令结束（${e.path}）` : `${e.method} ${e.path}`],
     ['查询参数', e.query],
     ['结果', auditEnded(e) ? auditExitText(auditEnded(e).exit) + (auditEnded(e).exit.unknown ? `：${auditEnded(e).exit.unknown}` : '')
-      : e.command_id && e.status < 400 ? `已开始（${auditStartedTitle}）` : `HTTP ${e.status}${e.status < 400 ? '（成功）' : '（失败）'}`],
+      : auditStarted(e) ? `已开始（${auditStartedTitle}）` : `HTTP ${e.status}${e.status < 400 ? '（成功）' : '（失败）'}`],
     ['执行结果', e.result],
     ['耗时', auditEnded(e) && auditEnded(e).duration ? `${(auditEnded(e).duration / 1000).toFixed(1)} 秒` : e.duration_ms ? `${(e.duration_ms / 1000).toFixed(1)} 秒` : ''],
   ].filter(([, value]) => value !== undefined && value !== null && value !== '');
@@ -358,17 +371,108 @@ async function copyAuditText() {
   else toast('复制失败，请手动选中复制', true);
 }
 
-function auditFilterChanged() {
-  const tb = document.getElementById('auditTbody');
-  if (tb) tb.innerHTML = auditRowsHtml(document.getElementById('auditFilter').value.trim());
+const auditField = id => document.getElementById(id)?.value || '';
+
+function auditFilterChanged(event) {
+  if (!auditFull) { drawAuditRows(); return; }
+  clearTimeout(auditQueryTimer);
+  auditQueryTimer = 0;
+  // 拼音还没选成字时不查，选定后由 compositionend 触发。
+  if (event && event.isComposing) return;
+  auditQueryTimer = setTimeout(() => renderAudit(), 300);
+}
+
+function auditFieldKey(event) {
+  if (!auditFull || event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  renderAudit();
+}
+
+// 快捷时间段：从几天前的 0 点到今天结束；全部时间则两头都不限。
+const auditQuickRanges = [['今天', 0], ['近 7 天', 6], ['近 30 天', 29], ['全部时间', -1]];
+function auditQuickRange(days) {
+  if (days < 0) return ['', ''];
+  const now = new Date(), two = value => String(value).padStart(2, '0');
+  const date = back => { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
+  return [date(days) + 'T00:00', date(0) + 'T23:59'];
+}
+
+function setAuditQuick(days) {
+  [document.getElementById('auditFrom').value, document.getElementById('auditTo').value] = auditQuickRange(days);
+  renderAudit();
+}
+
+// Editing a time passes through dates that make no sense yet, so this only
+// says so at the foot of the list, without a pop-up.
+function auditTimeChanged() { renderAudit(true); }
+
+function auditRangeError() {
+  const from = document.getElementById('auditFrom'), to = document.getElementById('auditTo');
+  const missing = from.validity.badInput ? '开始时间' : to.validity.badInput ? '结束时间' : '';
+  const reversed = !missing && from.value && to.value && from.value > to.value;
+  from.setAttribute('aria-invalid', String(!!reversed || from.validity.badInput));
+  to.setAttribute('aria-invalid', String(!!reversed || to.validity.badInput));
+  return missing ? `${missing}没有填完整` : reversed ? '开始时间不能晚于结束时间' : '';
+}
+
+function auditRequestPath() {
+  if (!auditFull) return '/api/audit?n=100';
+  return '/api/audit?all=1' + [['from', auditField('auditFrom')], ['to', auditField('auditTo')], ['q', auditField('auditFilter').trim()]]
+    .filter(([, value]) => value).map(([key, value]) => `&${key}=${encodeURIComponent(value)}`).join('');
+}
+
+// 从最近 100 条进入全量查询：保留过滤框里的词，不限时间，马上查一次。
+function openAuditFull() {
+  auditFull = true;
+  document.getElementById('auditFrom').value = document.getElementById('auditTo').value = '';
+  renderAudit();
+  document.getElementById('auditQueryBtn').focus({ preventScroll: true });
+}
+
+function closeAuditFull() {
+  leaveAuditFull();
+  renderAudit();
+  document.getElementById('auditFullBtn').focus({ preventScroll: true });
+}
+
+// Also when the drawer closes: it opens with the latest entries again, and
+// a search still under way is given up.
+function leaveAuditFull() {
+  if (!auditFull) return;
+  auditFull = auditLoading = false;
+  auditError = '';
+  auditReadSeq++;
+  stopAuditQuery();
+}
+
+// The drawer opens with an empty filter and nothing left from before.
+function resetAudit() {
+  leaveAuditFull();
+  auditEntries = [];
+  auditShown = null;
+  auditError = '';
+  document.getElementById('auditWrap').innerHTML = '';
 }
 
 let auditClearBusy = false, auditReadSeq = 0;
 
+// Gives up the search waiting for a pause in typing and the read under way:
+// the Server need not finish one nobody waits for.
+function stopAuditQuery() {
+  clearTimeout(auditQueryTimer);
+  auditQueryTimer = 0;
+  if (auditAbort) auditAbort.abort();
+}
+
 async function clearAuditLog() {
   if (!svUpgradeRoleReady || myRole !== 'admin' || auditClearBusy) return;
   if (!confirm('确认清空全部操作审计（含最近 30 天的每日记录文件和更早的按月归档压缩包）？\n\n历史记录无法恢复。清空后仍会保留本次清空操作的审计记录。')) return;
+  // A read under way would keep the files open that are to be removed, and
+  // one about to start would show what is being cleared: both are given up.
+  const wasLoading = auditLoading || !!auditQueryTimer;
   auditClearBusy = true; auditReadSeq++;
+  auditLoading = false;
+  stopAuditQuery();
   const button = document.getElementById('clearAuditBtn');
   if (button) button.disabled = true;
   let cleared = false;
@@ -376,6 +480,8 @@ async function clearAuditLog() {
     await api('POST', '/api/audit/clear', {});
     cleared = true;
     auditEntries = [];
+    auditShown = null;
+    drawAuditRows();
     toast('审计记录已清空，本次清空操作已记录');
   } catch (e) { toast('清空审计失败：' + e.message, true); }
   finally {
@@ -383,30 +489,99 @@ async function clearAuditLog() {
     const currentButton = document.getElementById('clearAuditBtn');
     if (currentButton) currentButton.disabled = false;
   }
-  if (cleared) await renderAudit();
+  if (cleared || wasLoading) await renderAudit();
 }
 
-async function renderAudit() {
+// The toolbar is built once and stays: a query redraws only the rows and the
+// note, so that typing, the caret and an input method are never interrupted.
+function drawAuditFrame(wrap) {
+  const detail = auditDetailShown();
+  if (wrap.dataset.detail !== String(detail) || !document.getElementById('auditTbody')) {
+    const kept = ['auditFilter', 'auditFrom', 'auditTo'].map(id => [id, auditField(id)]);
+    wrap.dataset.detail = String(detail);
+    wrap.innerHTML = `<div class="audit-toolbar">
+        ${detail ? `<button type="button" id="clearAuditBtn" class="danger" onclick="clearAuditLog()" ${auditClearBusy ? 'disabled' : ''}>清空审计记录</button>` : ''}
+        <input id="auditFilter" placeholder="${detail ? '过滤（机器/操作/IP/MCP/命令…）' : '过滤（机器/操作/IP/MCP…）'}" aria-label="过滤操作记录" oninput="auditFilterChanged(event)" onkeydown="auditFieldKey(event)">
+        <button type="button" id="auditFullBtn" onclick="openAuditFull()" title="按时间范围和过滤条件检索控制端保存的全部操作记录，含按月归档">查询全量记录</button>
+        <div id="auditFullBar" class="audit-full" role="group" aria-label="全量查询条件" hidden>
+          <label title="控制端本地时间">开始时间 <input type="datetime-local" id="auditFrom" onchange="auditTimeChanged()" onkeydown="auditFieldKey(event)"></label>
+          <label title="控制端本地时间，包含所选的这一分钟">至 结束时间 <input type="datetime-local" id="auditTo" onchange="auditTimeChanged()" onkeydown="auditFieldKey(event)"></label>
+          <span class="seg" role="group" aria-label="快捷时间段">${auditQuickRanges.map(([label, days]) => `<button type="button" data-audit-days="${days}" onclick="setAuditQuick(${days})">${label}</button>`).join('')}</span>
+          <button type="button" id="auditQueryBtn" class="primary" onclick="renderAudit()">查询</button>
+          <button type="button" id="auditRecentBtn" onclick="closeAuditFull()">返回最近 100 条</button>
+        </div>
+      </div>
+      <div class="audit-list drawer-list table-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>来源 IP</th><th>操作</th><th>结果</th>${detail ? '<th>详情</th>' : ''}</tr></thead>
+        <tbody id="auditTbody"></tbody></table></div>
+      <div id="auditFoot" class="d-note audit-foot" role="status"></div>`;
+    kept.forEach(([id, value]) => { document.getElementById(id).value = value; });
+    document.getElementById('auditFilter').addEventListener('compositionend', () => auditFilterChanged());
+    drawAuditRows();
+  }
+  document.getElementById('auditFullBtn').hidden = auditFull;
+  document.getElementById('auditFullBar').hidden = !auditFull;
+  const range = auditField('auditFrom') + '|' + auditField('auditTo');
+  wrap.querySelectorAll('[data-audit-days]').forEach(button => button.setAttribute('aria-pressed', String(auditQuickRange(+button.dataset.auditDays).join('|') === range)));
+}
+
+function drawAuditRows() {
+  const body = document.getElementById('auditTbody');
+  if (!body) return;
+  const searched = !!(auditShown && auditShown.full); // already filtered by the Server
+  body.innerHTML = auditRowsHtml(searched ? '' : auditField('auditFilter').trim())
+    || `<tr class="audit-none"><td colspan="${auditDetailShown() ? 6 : 5}">${!auditShown ? (auditError ? '没有读取到记录' : '加载中…')
+      : searched ? '未找到符合条件的操作记录' : auditEntries.length ? '最近 100 条里没有匹配的记录，可点“查询全量记录”在全部历史中查找' : '暂无记录'}</td></tr>`;
+}
+
+function drawAuditFoot() {
+  const foot = document.getElementById('auditFoot');
+  if (!foot) return;
+  foot.classList.toggle('err-text', !auditLoading && !!auditError);
+  foot.textContent = auditLoading ? (auditFull ? '正在查询全部操作记录…' : '正在读取最近 100 条…')
+    : auditError ? auditError + (auditShown ? '（列表仍是此前的内容）' : '')
+    : auditShown && auditShown.full ? (auditShown.truncated
+      ? `全量查询：共匹配 ${auditShown.total} 条记录，当前显示最新 ${auditEntries.length} 条；请缩小时间范围或补充过滤关键字`
+      : `全量查询：共匹配 ${auditShown.total} 条记录（已检索 ${auditShown.days} 天日志，含归档 zip）`)
+    : '最近 100 条，过滤框只在这 100 条里查找；点上方“查询全量记录”可按时间范围和过滤条件检索全部历史记录（含按月归档的 audit-YYYY-MM.zip）。完整记录保存在控制端数据目录的 audit 文件夹：最近 30 天每天一个文件（如 audit-2026-11-27.log），更早的按月打包成 zip';
+}
+
+// Reads what the drawer is set to: the latest entries, or a search with the
+// times and the filter as they are now. What is on show stays until the
+// answer is there, and if there is none. editing: a time is being changed.
+async function renderAudit(editing = false) {
   const ticket = ++auditReadSeq;
+  stopAuditQuery();
   const wrap = document.getElementById('auditWrap');
   if (!wrap || !auditOpen) return;
-  wrap.innerHTML = '<div class="empty">加载中…</div>';
+  drawAuditFrame(wrap);
+  const failed = (message, silent) => {
+    auditLoading = false;
+    auditError = message;
+    drawAuditFoot();
+    if (!auditShown) drawAuditRows();
+    // The home page rereads the record too, with the drawer closed.
+    if (!silent && document.getElementById('auditDrawer').classList.contains('open')) toast(message, true);
+  };
+  const invalid = auditFull ? auditRangeError() : '';
+  if (invalid) { failed(invalid, editing); return; }
+  const full = auditFull;
+  auditAbort = new AbortController();
+  auditLoading = true;
+  auditError = '';
+  drawAuditFoot();
   try {
-    const d = await api('GET', '/api/audit?n=100');
-    if (ticket !== auditReadSeq || wrap !== document.getElementById('auditWrap') || !auditOpen) return;
+    const path = auditRequestPath();
+    const d = await api('GET', path, undefined, auditAbort.signal);
+    if (ticket !== auditReadSeq || !auditOpen) return;
+    const moved = auditShown && auditShown.path !== path;
     auditEntries = auditMerge(d.entries || []);
-    const controls = svUpgradeRoleReady && myRole === 'admin' ? `<button id="clearAuditBtn" class="danger" onclick="clearAuditLog()" ${auditClearBusy ? 'disabled' : ''}>清空审计记录</button>` : '';
-    const filter = auditEntries.length ? `<input id="auditFilter" placeholder="${auditDetailShown() ? '过滤（机器/操作/IP/MCP/命令…）' : '过滤（机器/操作/IP/MCP…）'}" oninput="auditFilterChanged()"
-           style="width:240px;padding:4px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px">` : '';
-    // Toolbar and note stay put in the drawer; only the list scrolls.
-    wrap.innerHTML = (controls || filter ? `<div class="audit-toolbar">${controls}${filter}</div>` : '') + (auditEntries.length
-      ? `<div class="audit-list drawer-list table-scroll"><table><thead><tr><th>时间</th><th>账号</th><th>来源 IP</th><th>操作</th><th>结果</th>${auditDetailShown() ? '<th>详情</th>' : ''}</tr></thead>
-         <tbody id="auditTbody">${auditRowsHtml('')}</tbody></table></div>
-         <div class="d-note audit-foot">最近 100 条；完整记录保存在控制端数据目录的 audit 文件夹：最近 30 天每天一个文件（如 audit-2026-11-27.log），更早的按月打包成 audit-2026-10.zip 归档保存</div>`
-      : '<div class="d-note">暂无记录</div>');
+    auditShown = { path, full, total: d.total, truncated: d.truncated, days: d.scanned_days };
+    auditLoading = false;
+    drawAuditRows();
+    drawAuditFoot();
+    if (moved) wrap.querySelector('.audit-list').scrollTop = 0;
   } catch (e) {
-    if (ticket !== auditReadSeq || wrap !== document.getElementById('auditWrap') || !auditOpen) return;
-    wrap.innerHTML = '<div class="d-note" style="color:var(--bad)">' + esc(e.message) + '</div>';
+    if (ticket === auditReadSeq) failed((full ? '查询操作记录失败：' : '读取操作记录失败：') + e.message);
   }
 }
 

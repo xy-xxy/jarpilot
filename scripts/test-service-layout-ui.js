@@ -108,10 +108,11 @@ const run = `<script>
   const serviceCol = key => document.querySelector('#serviceTable col[data-col="' + key + '"]');
   const fillsScroll = text => assert(scrollBox().clientWidth > 0 && Math.abs(tableWidth() - scrollBox().clientWidth) <= 2, text + ': table=' + tableWidth() + ' (style ' + el('serviceTable').style.width + ') card=' + scrollBox().clientWidth);
   // Default widths give the spare room to the name and file columns in equal parts.
-  const flexColumnsExpanded = (text, base = 1098) => {
+  const flexColumnsExpanded = (text, base = 1250) => {
     const extra = scrollBox().clientWidth - base;
     assert(extra > 100, text + ': no spare width to share (' + scrollBox().clientWidth + ')');
     sameWidth('name', 138 + extra / 2, text + ' (name)'); sameWidth('jar', 108 + extra / 2, text + ' (file)');
+    sameWidth('updated_at', 152, text + ' (the last-update column is not a flexible column)');
   };
   // One finished frame: layout and its ResizeObserver callbacks have run, with no window resize and no refresh.
   // Frames follow real time while timers follow Chrome's virtual clock, which races ahead whenever the page
@@ -210,11 +211,11 @@ const run = `<script>
     // 3. Manual sorting hides the selection column; the default layout must not leave its 38px as a gap.
     el('svcManualSort').click();
     assert(serviceView(selId).reorderMode && !serviceColumnWidths && getComputedStyle(column('select')).display === 'none', 'manual sorting did not start with default widths');
-    fillsScroll('manual sorting left a gap beside the default-width table'); flexColumnsExpanded('manual sorting did not share the spare width', 1060);
+    fillsScroll('manual sorting left a gap beside the default-width table'); flexColumnsExpanded('manual sorting did not share the spare width', 1212);
     setNodeTab('database'); await refresh(); setNodeTab('services');
     fillsScroll('manual sorting table did not fill its card after a hidden refresh');
     renderWhileMainHidden(); await frame();
-    fillsScroll('manual sorting table did not fill its card after its container became visible'); flexColumnsExpanded('manual sorting columns were not sized again', 1060);
+    fillsScroll('manual sorting table did not fill its card after its container became visible'); flexColumnsExpanded('manual sorting columns were not sized again', 1212);
     el('svcManualSort').click();
     assert(!serviceView(selId).reorderMode, 'manual sorting did not end');
     fillsScroll('leaving manual sorting did not restore the full-width table'); flexColumnsExpanded('leaving manual sorting did not restore the default columns');
@@ -254,17 +255,17 @@ const run = `<script>
     // Below the card's minimum the table keeps its minimum width and scrolls; phone cards never overflow.
     await resize(1024);
     renderWhileMainHidden();
-    assert(Math.abs(tableWidth() - 1098) <= 2 && scrollBox().scrollWidth > scrollBox().clientWidth, 'narrow desktop table rendered in a hidden container lost its minimum width: ' + tableWidth());
+    assert(Math.abs(tableWidth() - 1250) <= 2 && scrollBox().scrollWidth > scrollBox().clientWidth, 'narrow desktop table rendered in a hidden container lost its minimum width: ' + tableWidth());
     await frame();
-    assert(Math.abs(tableWidth() - 1098) <= 2, 'narrow desktop table changed width after its container became visible: ' + tableWidth());
+    assert(Math.abs(tableWidth() - 1250) <= 2, 'narrow desktop table changed width after its container became visible: ' + tableWidth());
     beginColumnResize('name', -20); await finishColumnResize();
-    assert(serviceColumnWidths && Math.abs(tableWidth() - 1078) <= 2, 'columns dragged below the default total were held at the default minimum width: ' + tableWidth());
+    assert(serviceColumnWidths && Math.abs(tableWidth() - 1230) <= 2, 'columns dragged below the default total were held at the default minimum width: ' + tableWidth());
     resetServiceColumnWidths();
-    assert(!serviceColumnWidths && Math.abs(tableWidth() - 1098) <= 2, 'restoring default widths on a narrow desktop gave the wrong table width: ' + tableWidth());
+    assert(!serviceColumnWidths && Math.abs(tableWidth() - 1250) <= 2, 'restoring default widths on a narrow desktop gave the wrong table width: ' + tableWidth());
     el('svcManualSort').click(); renderWhileMainHidden();
-    assert(Math.abs(tableWidth() - 1060) <= 2, 'narrow desktop manual sorting table rendered in a hidden container has the wrong minimum width: ' + tableWidth());
+    assert(Math.abs(tableWidth() - 1212) <= 2, 'narrow desktop manual sorting table rendered in a hidden container has the wrong minimum width: ' + tableWidth());
     await frame();
-    assert(Math.abs(tableWidth() - 1060) <= 2, 'narrow desktop manual sorting table changed width after its container became visible: ' + tableWidth());
+    assert(Math.abs(tableWidth() - 1212) <= 2, 'narrow desktop manual sorting table changed width after its container became visible: ' + tableWidth());
     el('svcManualSort').click();
     await resize(390);
     renderWhileMainHidden();
@@ -295,6 +296,15 @@ const run = `<script>
     const jarWidth = columnWidth('jar');
     columnGrip('jar').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     sameWidth('jar', jarWidth + 16, 'keyboard column resize did not use 16px step');
+    // The last-update column resizes by mouse and keyboard like the others.
+    const updatedWidth = columnWidth('updated_at');
+    beginColumnResize('updated_at', 40); await finishColumnResize();
+    sameWidth('updated_at', updatedWidth + 40, 'mouse resize did not widen the last-update column');
+    assert(!el('si_updated_at').textContent, 'resizing the last-update column also sorted it');
+    columnGrip('updated_at').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    sameWidth('updated_at', updatedWidth + 24, 'keyboard resize of the last-update column did not use 16px step');
+    beginColumnResize('updated_at', -24); await finishColumnResize();
+    sameWidth('updated_at', updatedWidth, 'last-update column did not return to its width');
     const escapedWidth = columnWidth('name'), savedWidths = localStorage.getItem('jp_service_column_widths');
     const escapingGrip = beginColumnResize('name', 180); escapingGrip.focus();
     escapingGrip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -390,6 +400,19 @@ const run = `<script>
     sameWidth('select', 38, 'done did not restore 38px selection column width');
     assert(JSON.parse(localStorage.getItem('jp_service_column_widths') || '{}').select === 38, 'manual sorting custom widths did not persist select === 38');
     el('svcManualSort').click();
+
+    // Sorting by last update uses the newer of the backend and frontend times.
+    const updatedHeading = el('si_updated_at').closest('th');
+    assert(updatedHeading.dataset.sort === 'updated_at' && updatedHeading.dataset.col === 'updated_at', 'last-update heading is not tied to its column');
+    updatedHeading.click();
+    expectedOrder(['beta', 'gamma', 'alpha'], 'last-update ascending sort failed');
+    assert(el('si_updated_at').textContent === '▲' && updatedHeading.getAttribute('aria-sort') === 'ascending', 'last-update ascending sort is not shown');
+    updatedHeading.click();
+    expectedOrder(['alpha', 'gamma', 'beta'], 'last-update descending sort failed');
+    assert(el('si_updated_at').textContent === '▼' && updatedHeading.getAttribute('aria-sort') === 'descending', 'last-update descending sort is not shown');
+    updatedHeading.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await sleep(0);
+    expectedOrder(['beta', 'alpha', 'gamma'], 'third last-update sort did not restore manual order');
+    assert(!el('si_updated_at').textContent && updatedHeading.getAttribute('aria-sort') === 'none', 'last-update sort indicator stayed after the sort was cleared');
 
     el('si_name').closest('th').click();
     expectedOrder(['alpha', 'beta', 'gamma'], 'name ascending sort failed');
@@ -534,9 +557,10 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-layout-ui-'));
     const innerLiteral = JSON.stringify(inner).replace(/</g, '\\u003c');
     fs.writeFileSync(page, `<!DOCTYPE html><html><body style="margin:0"><script>
 window.layoutStage = 0;
-window.makeLayoutService = name => ({ name, label: '业务服务说明与环境标记'.repeat(4), state: 'stopped', jar: 'D:/Project/' + 'long-directory/'.repeat(12) + name + '.jar', web_dirs: ['D:/Project/' + 'long-web-directory/'.repeat(8)], pid: 0, mem_rss: 0, uptime_sec: 0, restarts: 0 });
+window.layoutUpdateTimes = { alpha: [1797590000000, 1797500000000], beta: [1797400000000, 1797450000000], gamma: [1797300000000, 1797480000000] };
+window.makeLayoutService = name => ({ name, backend_updated_at: (layoutUpdateTimes[name] || [])[0], frontend_updated_at: (layoutUpdateTimes[name] || [])[1], label: '业务服务说明与环境标记'.repeat(4), state: 'stopped', jar: 'D:/Project/' + 'long-directory/'.repeat(12) + name + '.jar', web_dirs: ['D:/Project/' + 'long-web-directory/'.repeat(8)], pid: 0, mem_rss: 0, uptime_sec: 0, restarts: 0 });
 window.layoutFixture = [
- { id: 'n1', name: 'windows-production-server-with-a-long-hostname', label: '线上节点中文备注'.repeat(5), os: 'windows', arch: 'amd64', version: '0.21.0', data_dir: 'D:/Program Files/JarPilot/' + 'long-data-directory/'.repeat(8), online: true, existing_services: true, services: ['gamma', 'alpha', 'beta'].map(makeLayoutService) },
+ { id: 'n1', name: 'windows-production-server-with-a-long-hostname', label: '线上节点中文备注'.repeat(5), os: 'windows', arch: 'amd64', version: '0.21.0', data_dir: 'D:/Program Files/JarPilot/' + 'long-data-directory/'.repeat(8), online: true, existing_services: true, service_update_times: true, services: ['gamma', 'alpha', 'beta'].map(makeLayoutService) },
  { id: 'n2', name: 'second-node', os: 'linux', arch: 'amd64', version: '0.21.0', data_dir: '/var/lib/jarpilot', online: true, existing_services: true, services: ['echo', 'foxtrot', 'delta'].map(makeLayoutService) }
 ];
 const frame = document.createElement('iframe'); frame.style.border = '0'; frame.style.display = 'block'; document.body.appendChild(frame);

@@ -13,7 +13,7 @@ const fn = name => {
 };
 const context = {meterColor:percent => percent >= 90 ? 'red' : percent >= 75 ? 'orange' : 'blue'};
 vm.createContext(context);
-vm.runInContext([fn('esc'),fn('fmtSize'),fn('fmtGB'),fn('fmtUpDays'),fn('fmtCount'),fn('siTile'),fn('cpuLoadLine'),fn('cpuCoreBars'),fn('cpuTile'),fn('memorySwapLine'),fn('memoryMiniView'),fn('fullestMountLine'),fn('physicalDisksInline'),fn('clockOffsetLine'),fn('systemInfoTile'),fn('tcpLine')].join('\n'), context);
+vm.runInContext([fn('esc'),fn('fmtSize'),fn('fmtGB'),fn('fmtUpDays'),fn('fmtCount'),fn('siTile'),fn('cpuLoadLine'),fn('cpuCoreBars'),fn('cpuTile'),fn('memorySwapLine'),fn('memoryMiniView'),fn('mountUsageList'),fn('mountUsageText'),fn('fullestMountLine'),fn('physicalDisksInline'),fn('clockOffsetLine'),fn('systemInfoTile'),fn('tcpLine')].join('\n'), context);
 
 assert.strictEqual(context.fmtSize(771.8859240659858), '771.9 B');
 assert.strictEqual(context.fmtSize(0), '0 B');

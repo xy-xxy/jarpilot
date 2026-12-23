@@ -27,10 +27,16 @@ func init() {
 	testPrograms["old-agent"] = fakeOldAgent
 }
 
+// ownLogLines is how many lines the fake Crest puts in its own log before it
+// rotates it.
+const ownLogLines = 20
+
 // fakeCrest stays in the foreground like Crest and prints a line to stdout
 // and one to stderr every 20 ms. It does nothing about SIGPIPE, so a pipe
 // nobody reads any more ends it. Words in its configuration file change what
-// it does; it ends when that file is gone, so no test leaves one behind.
+// it does; it ends when that file is gone, so no test leaves one behind. With
+// "own-log" it also writes log/console.log, as Crest 1.4.0 and later do, and
+// renames it to console-rotated.log after ownLogLines lines.
 func fakeCrest(args []string) int {
 	op, conf := "", ""
 	for i := 0; i+1 < len(args); i += 2 {
@@ -83,7 +89,25 @@ func fakeCrest(args []string) int {
 	if err := os.WriteFile(filepath.Join(dir, "crest.pid"), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
 		return 1
 	}
+	var own *os.File
+	ownPath := filepath.Join(dir, "log", "console.log")
 	for i := 0; ; i++ {
+		if has("own-log") {
+			if i == ownLogLines {
+				if own.Close() != nil || os.Rename(ownPath, filepath.Join(dir, "log", "console-rotated.log")) != nil {
+					return 4
+				}
+				own = nil
+			}
+			if own == nil {
+				if own, err = os.OpenFile(ownPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err != nil {
+					return 4
+				}
+			}
+			if _, err := fmt.Fprintf(own, "own %d\n", i); err != nil {
+				return 4
+			}
+		}
 		if _, err := fmt.Fprintf(os.Stdout, "out %d\n", i); err != nil {
 			return 3
 		}
@@ -259,7 +283,7 @@ func TestProxyOutlivesTheAgentThatStartedIt(t *testing.T) {
 
 	// The old Agent is gone; the proxy prints on, to stdout and stderr.
 	pid := readPID(filepath.Join(dir, "crest.pid"))
-	console := filepath.Join(dir, "log", "console.log")
+	console := filepath.Join(dir, "log", "stdio.log")
 	lines := func(prefix string) int {
 		data, _ := os.ReadFile(console)
 		return strings.Count("\n"+string(data), "\n"+prefix+" ")
@@ -291,10 +315,10 @@ func TestProxyOutlivesTheAgentThatStartedIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if files := list["files"].([]proto.FileInfo); len(files) != 1 || files[0].Name != "console.log" || files[0].Size == 0 {
+	if files := list["files"].([]proto.FileInfo); len(files) != 1 || files[0].Name != "stdio.log" || files[0].Size == 0 {
 		t.Fatalf("logs: %+v", list)
 	}
-	tail, err := c.NginxLogTail(proto.LogsPayload{File: "console.log", Lines: 10000})
+	tail, err := c.NginxLogTail(proto.LogsPayload{File: "stdio.log", Lines: 10000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +326,7 @@ func TestProxyOutlivesTheAgentThatStartedIt(t *testing.T) {
 		t.Fatalf("log: %s", text)
 	}
 	before := fileSize(console)
-	if err := c.ClearNginxLog(proto.LogsPayload{File: "console.log"}); err != nil {
+	if err := c.ClearNginxLog(proto.LogsPayload{File: "stdio.log"}); err != nil {
 		t.Fatal(err)
 	}
 	if after := fileSize(console); after >= before {
@@ -315,6 +339,81 @@ func TestProxyOutlivesTheAgentThatStartedIt(t *testing.T) {
 	}
 	if !processAlive(pid) {
 		t.Fatal("clearing the log ended the proxy")
+	}
+}
+
+// Crest rotates its own log/console.log while it runs. The output the Agent
+// connected goes to another file, so that neither holds or fills the other's.
+func TestNginxCrestRotatesItsOwnLogBesideItsOutput(t *testing.T) {
+	setNginxStartSettle(t, 100*time.Millisecond)
+	c := testConnector(t, nil)
+	ng := testCrest(t, "own-log")
+	c.cfg.Nginx = &ng
+	dir := filepath.Dir(ng.Bin)
+	if out, err := c.NginxExec(proto.NginxExecPayload{Op: "start"}); err != nil || out["ok"] != true {
+		t.Fatalf("start: %+v %v", out, err)
+	}
+	stdio := filepath.Join(dir, "log", "stdio.log")
+	own, rotated := filepath.Join(dir, "log", "console.log"), filepath.Join(dir, "log", "console-rotated.log")
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	waitFor(t, func() bool { return fileSize(rotated) > 0 && fileSize(own) > 0 }, "Crest to rotate its log")
+	pid := readPID(filepath.Join(dir, "crest.pid"))
+
+	// Both go on after the rename, and each line is in one file only.
+	size, ownSize := fileSize(stdio), fileSize(own)
+	waitFor(t, func() bool { return fileSize(stdio) > size+100 && fileSize(own) > ownSize+50 }, "more output after the rename")
+	want := ""
+	for i := 0; i < ownLogLines; i++ {
+		want += fmt.Sprintf("own %d\n", i)
+	}
+	if got := read(rotated); got != want {
+		t.Fatalf("rotated log: %q", got)
+	}
+	if got := read(own); !strings.HasPrefix(got, fmt.Sprintf("own %d\n", ownLogLines)) || strings.Contains(got, "out ") || strings.Contains(got, "err ") || strings.Contains(got, "jarpilot") {
+		t.Fatalf("Crest's own log: %q", got)
+	}
+	last := fmt.Sprintf(" %d\n", ownLogLines)
+	if got := read(stdio); !strings.Contains(got, "--- jarpilot: starting "+ng.Bin) || strings.Contains(got, "own ") ||
+		strings.Count(got, "\nout 0\n") != 1 || strings.Count(got, "\nerr 0\n") != 1 || !strings.Contains(got, "\nout"+last) || !strings.Contains(got, "\nerr"+last) {
+		t.Fatalf("output: %q", got)
+	}
+
+	// The page lists all three, and clears the output in place.
+	list, err := c.NginxLogList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, file := range list["files"].([]proto.FileInfo) {
+		names = append(names, file.Name)
+	}
+	if got := strings.Join(names, " "); got != "console-rotated.log console.log stdio.log" {
+		t.Fatalf("logs: %s", got)
+	}
+	ownSize = fileSize(own)
+	if err := c.ClearNginxLog(proto.LogsPayload{File: "stdio.log"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(stdio); strings.Contains(got, "jarpilot") || strings.Contains(got, "\nout 0\n") {
+		t.Fatalf("output not cleared: %q", got)
+	}
+	waitFor(t, func() bool { return strings.Count(read(stdio), "out ") > 3 && strings.Count(read(stdio), "err ") > 3 }, "output after clearing it")
+	// Appending: a hole at the start would mean it writes at its old offset.
+	if strings.ContainsRune(read(stdio), 0) {
+		t.Fatalf("output after clearing: %q", read(stdio))
+	}
+	if fileSize(own) < ownSize || read(rotated) != want {
+		t.Fatal("clearing the output changed Crest's own logs")
+	}
+	if !processAlive(pid) || proxyRuns(dir) != 1 {
+		t.Fatalf("Crest did not keep running: %d runs", proxyRuns(dir))
 	}
 }
 
@@ -333,9 +432,9 @@ func TestNginxStartShowsWhyTheProgramStopped(t *testing.T) {
 			t.Fatalf("failed start: %+v", out)
 		}
 	}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(ng.Bin), "log", "console.log"))
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(ng.Bin), "log", "stdio.log"))
 	if err != nil || strings.Count(string(data), "\n--- jarpilot: starting "+ng.Bin+" -c "+ng.ConfFile+" at ") != 2 {
-		t.Fatalf("console.log: %q %v", data, err)
+		t.Fatalf("stdio.log: %q %v", data, err)
 	}
 }
 
@@ -401,29 +500,40 @@ func TestNginxConsoleLogPlaceAndRotation(t *testing.T) {
 		defer f.Close()
 		return f.Name()
 	}
-	ng := NginxConfig{Type: "nginx", Bin: "/usr/sbin/nginx", Prefix: prefix}
-	console, fallback := filepath.Join(prefix, "logs", "console.log"), filepath.Join(c.paths.LogsDir(), "nginx-console.log")
-	if got := open(ng); got != console {
-		t.Fatalf("nginx with a prefix: %s", got)
+	crestDir := t.TempDir()
+	fallback := filepath.Join(c.paths.LogsDir(), "nginx-console.log")
+	for console, ng := range map[string]NginxConfig{
+		filepath.Join(prefix, "logs", "console.log"): {Type: "nginx", Bin: "/usr/sbin/nginx", Prefix: prefix},
+		filepath.Join(crestDir, "log", "stdio.log"):  {Type: "crest", Bin: filepath.Join(crestDir, "crest")},
+	} {
+		if got := open(ng); got != console {
+			t.Fatalf("%s with a directory: %s, want %s", ng.Type, got, console)
+		}
+		// Larger than service logs may grow: kept once as .1.
+		writeTestFile(t, console+".1", "older")
+		if err := os.Truncate(console, maxLogSize+1); err != nil {
+			t.Fatal(err)
+		}
+		open(ng)
+		if fileSize(console) != 0 || fileSize(console+".1") != maxLogSize+1 {
+			t.Fatalf("%s rotation: %d and %d bytes", ng.Type, fileSize(console), fileSize(console+".1"))
+		}
 	}
-	// Larger than service logs may grow: kept once as .1.
-	writeTestFile(t, console+".1", "older")
-	if err := os.Truncate(console, maxLogSize+1); err != nil {
-		t.Fatal(err)
-	}
-	open(ng)
-	if fileSize(console) != 0 || fileSize(console+".1") != maxLogSize+1 {
-		t.Fatalf("rotation: %d and %d bytes", fileSize(console), fileSize(console+".1"))
+	// Crest's own log is not the Agent's to create or rotate.
+	if _, err := os.Stat(filepath.Join(crestDir, "log", "console.log")); !os.IsNotExist(err) {
+		t.Fatalf("Crest's console.log: %v", err)
 	}
 	// No place for the log there: the Agent's own directory.
 	blocked := t.TempDir()
 	writeTestFile(t, filepath.Join(blocked, "logs"), "a file")
+	writeTestFile(t, filepath.Join(blocked, "log"), "a file")
 	missing := filepath.Join(t.TempDir(), "mistyped")
 	for _, ng := range []NginxConfig{
 		{Type: "nginx", Bin: "nginx", Prefix: blocked},
 		{Type: "nginx", Bin: "nginx", Prefix: missing},
 		{Type: "nginx", Bin: "nginx"},
 		{Type: "crest", Bin: "crest"},
+		{Type: "crest", Bin: filepath.Join(blocked, "crest")},
 	} {
 		if got := open(ng); got != fallback {
 			t.Errorf("%+v: %s", ng, got)
@@ -442,7 +552,7 @@ func TestNginxStartRefusesALinkedConsoleLog(t *testing.T) {
 	ng := testCrest(t, "")
 	c.cfg.Nginx = &ng
 	dir := filepath.Dir(ng.Bin)
-	console := filepath.Join(dir, "log", "console.log")
+	console := filepath.Join(dir, "log", "stdio.log")
 	if err := os.Mkdir(filepath.Dir(console), 0o755); err != nil {
 		t.Fatal(err)
 	}

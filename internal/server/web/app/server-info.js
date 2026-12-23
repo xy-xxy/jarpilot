@@ -240,7 +240,7 @@ function serverMetaFacts(d) {
   return facts.map(fact => ' · ' + fact).join('');
 }
 
-// 只统计当前账号能看到的机器。
+// 只统计当前账号能看到的机器；点开是全部机器的基本信息。
 function machineLinkTile() {
   const online = nodes.filter(node => node.online), measured = online.filter(node => node.latency_probe && !node.latency_error && Number.isFinite(node.latency_ms));
   const slowest = measured.slice().sort((a, b) => b.latency_ms - a.latency_ms)[0], timeouts = online.filter(node => node.latency_probe && node.latency_error).length;
@@ -248,10 +248,10 @@ function machineLinkTile() {
   const offline = nodes.length - online.length, mismatched = online.filter(node => nodeExpectedVersion(node) && node.version !== nodeExpectedVersion(node)).length;
   const lines = [
     measured.length ? `<span>平均延迟 ${average < 10 ? average.toFixed(1) : average.toFixed(0)} ms${timeouts ? ` · <span class="err-text">${timeouts} 台超时</span>` : ''}</span>` : timeouts ? `<span class="err-text">${timeouts} 台测延迟超时</span>` : '',
-    slowest && measured.length > 1 ? `<span class="sit-slowest" title="${esc('延迟最高的机器：' + (slowest.label || slowest.name))}">最慢 <button type="button" class="sit-link" onclick="selNode(${jsArg(slowest.id)})">${esc(slowest.label || slowest.name)}</button> ${slowest.latency_ms} ms</span>` : '',
+    slowest && measured.length > 1 ? `<span class="sit-slowest" title="${esc('延迟最高的机器：' + (slowest.label || slowest.name))}">最慢 <button type="button" class="sit-link" onclick="event.stopPropagation();selNode(${jsArg(slowest.id)})">${esc(slowest.label || slowest.name)}</button> ${slowest.latency_ms} ms</span>` : '',
     mismatched ? `<span class="warn-text" title="Agent 与控制端版本不同，可在下方批量升级">${mismatched} 台版本不一致</span>` : online.length && svVersion ? '<span>版本全部一致</span>' : ''
   ].filter(Boolean);
-  return siTile('机器连接', `<span class="cpu-summary"><b>${online.length} / ${nodes.length}</b><span class="lbl">在线${offline ? ` · <span class="err-text">${offline} 离线</span>` : ''}</span></span><span class="sit-lines">${lines.join('')}</span>`, null);
+  return openTile('svMachinesTile', '机器连接', `<span class="cpu-summary"><b>${online.length} / ${nodes.length}</b><span class="lbl">在线${offline ? ` · <span class="err-text">${offline} 离线</span>` : ''}</span></span><span class="sit-lines">${lines.join('')}</span>`, 'openMachinesDrawer()', '查看所有节点机器的基本信息');
 }
 
 async function loadServerInfo(periodic = false) {
@@ -272,12 +272,14 @@ async function loadServerInfo(periodic = false) {
     if (svUpgradeRoleReady && myRole === 'admin' && svUpgradeInfo.busy && !svUpgrade.busy && svUpgrade.phase === 'idle') startServerUpgradeWatch('');
     rememberMachineMetrics(serverMetricsKey, s);
     box.removeAttribute('aria-busy');
+    const focusedTile = box.contains(document.activeElement) ? document.activeElement.closest('.sit-open') : null, inside = focusedTile && focusedTile !== document.activeElement;
     box.innerHTML =
       cpuTile(s) +
       siTile('内存', memoryMiniView(s), null) +
       siTile('物理磁盘', fullestMountLine(s) + physicalDisksInline(s), null) +
       machineIOTiles(s, serverMetricsKey) + machineLinkTile() +
       siTile('系统信息', systemInfoTile(s), null) + homeTilesHtml();
+    if (focusedTile) { const tile = document.getElementById(focusedTile.id); (inside && tile?.querySelector('button') || tile)?.focus({ preventScroll: true }); }
     const meta = document.getElementById('svMeta');
     if (meta) {
       meta.innerHTML = `<div class="d-note" style="margin:2px 0 0 2px">

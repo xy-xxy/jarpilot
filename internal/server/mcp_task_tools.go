@@ -102,7 +102,11 @@ type mcpServiceStatus struct {
 	Jar        string `json:"jar,omitempty"`
 	MemRSS     int64  `json:"mem_rss,omitempty"`
 	CPUPercent any    `json:"cpu_percent,omitempty"`
-	Container  *struct {
+	// Last modification times (Unix milliseconds) of the backend program and
+	// of the newest file in the frontend directories, when the Agent reports them.
+	BackendUpdatedAt  int64 `json:"backend_updated_at,omitempty"`
+	FrontendUpdatedAt int64 `json:"frontend_updated_at,omitempty"`
+	Container         *struct {
 		Runtime string `json:"runtime"`
 		Image   string `json:"image"`
 	} `json:"container,omitempty"`

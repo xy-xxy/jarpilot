@@ -1,6 +1,6 @@
 # JarPilot Agent 部署手册
 
-适用版本：v0.68.4。本文面向离线 Windows/Linux 机器，覆盖首次部署、正向与反向连接、验证、升级和排障。截图使用演示数据，不含真实 Token。**已有 Agent 的机器请先确认原程序和数据目录，不要把首次安装脚本当成升级脚本。**
+适用版本：v0.68.6。本文面向离线 Windows/Linux 机器，覆盖首次部署、正向与反向连接、验证、升级和排障。截图使用演示数据，不含真实 Token。**已有 Agent 的机器请先确认原程序和数据目录，不要把首次安装脚本当成升级脚本。**
 
 ## 部署流程速览
 
@@ -29,7 +29,7 @@
 
 ### 2.1 使用离线安装包
 
-解压对应架构的 `jarpilot-agent-windows-amd64-0.68.4.zip` 或 `jarpilot-agent-windows-386-0.68.4.zip`。可在包内 `install.conf` 填 `SERVER_URL` 和 `TOKEN`，也可运行时输入。以管理员身份运行 `install.bat`。
+解压对应架构的 `jarpilot-agent-windows-amd64-0.68.6.zip` 或 `jarpilot-agent-windows-386-0.68.6.zip`。可在包内 `install.conf` 填 `SERVER_URL` 和 `TOKEN`，也可运行时输入。以管理员身份运行 `install.bat`。
 
 默认安装位置：
 
@@ -66,11 +66,11 @@
 
 ### 3.1 使用离线安装包
 
-解压对应架构的 `jarpilot-agent-linux-amd64-0.68.4.tar.gz` 或 `jarpilot-agent-linux-arm64-0.68.4.tar.gz`。可在 `install.conf` 预填 `SERVER_URL`、`TOKEN`，也可运行时输入。安装包顶层还有一个同名目录，先进入该目录：
+解压对应架构的 `jarpilot-agent-linux-amd64-0.68.6.tar.gz` 或 `jarpilot-agent-linux-arm64-0.68.6.tar.gz`。可在 `install.conf` 预填 `SERVER_URL`、`TOKEN`，也可运行时输入。安装包顶层还有一个同名目录，先进入该目录：
 
 ```bash
-tar -xzf jarpilot-agent-linux-amd64-0.68.4.tar.gz
-cd jarpilot-agent-linux-amd64-0.68.4
+tar -xzf jarpilot-agent-linux-amd64-0.68.6.tar.gz
+cd jarpilot-agent-linux-amd64-0.68.6
 sudo ./install.sh
 ```
 
@@ -173,7 +173,7 @@ relay_allow:
 安装后依次验证：
 
 1. 在目标机器执行 `status`，确认 `jarpilot-agent` 系统服务处于运行状态；再确认进程命令行带有预期的 `--data-dir`。
-2. 在控制端网页左侧找到新节点，核对机器名、系统架构、Agent 版本和“在线”。首次出现节点后可在“账号 → 账号列表 → 机器权限”中授予需要操作它的账号。
+2. 在控制端网页左侧找到新节点，核对机器名、系统架构、Agent 版本和“在线”。首次出现节点后可在“账号 → 账号列表 → 机器权限”中授予需要操作它的账号。一次安装了多台时，点主页“控制端信息”里的“机器连接”卡片（0.68.5 起），在一张表里核对全部机器的状态、IP、系统、Agent 版本和硬件信息，“版本不一致”可只看版本与控制端不同的机器。
 3. 回连模式核对目标机器到 Server 地址的连通性；正向模式核对 Agent 的监听端口及 Server 到 Agent 的连通性。网络通，不代表 Token/TLS 已通过认证。
 4. 在网页点节点的“刷新”，确认控制连接延迟和受管服务列表能更新；有权限时可打开“Agent 日志”查看启动过程。
 

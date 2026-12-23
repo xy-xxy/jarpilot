@@ -527,6 +527,34 @@ func (m *childManager) nodeIDs() []string {
 	return out
 }
 
+// onlineNodes returns the online machines of the reachable children, by child
+// and named as that child names them. Children whose server ID is in skip are
+// left out.
+func (m *childManager) onlineNodes(skip map[string]bool) map[string][]string {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string][]string{}
+	for _, id := range m.order {
+		state := m.items[id]
+		if state == nil || !state.online || skip[state.serverID] {
+			continue
+		}
+		for _, node := range state.nodes {
+			var online bool
+			if json.Unmarshal(node["online"], &online) != nil || !online {
+				continue
+			}
+			if fullID, _, ok := m.childNodeMetaLocked(state, node); ok {
+				out[id] = append(out[id], strings.TrimPrefix(fullID, id+childNodeSeparator))
+			}
+		}
+	}
+	return out
+}
+
 func (m *childManager) childNodeMetaLocked(state *childState, node map[string]json.RawMessage) (string, childNodeInfo, bool) {
 	var childNodeID string
 	if json.Unmarshal(node["id"], &childNodeID) != nil || childNodeID == "" || strings.ContainsAny(childNodeID, "/?#%\\ ") {

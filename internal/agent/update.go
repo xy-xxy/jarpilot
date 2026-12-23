@@ -53,6 +53,8 @@ func (c *Connector) UpdateJar(name string, p proto.UpdateJarPayload, downloaders
 	if err != nil {
 		return nil, err
 	}
+	// The JAR may change even when a later step fails and restores it.
+	defer sup.InvalidateFileTimes()
 	spec := sup.Spec()
 	if spec.Container != nil {
 		return nil, fmt.Errorf("容器服务请在“镜像”里更新")
@@ -426,6 +428,9 @@ func (c *Connector) PutFile(name string, p proto.PutFilePayload, downloaders ...
 	if err != nil {
 		return nil, err
 	}
+	// sup is replaced below by a stand-in pinned to the frontend root; the
+	// service's own supervisor is the one whose cached times go stale.
+	defer sup.InvalidateFileTimes()
 	var backup map[string]any
 	var webRoot string
 	if web {
@@ -620,6 +625,7 @@ func (c *Connector) Rollback(name string, p proto.RollbackPayload) (map[string]a
 	if err != nil {
 		return nil, err
 	}
+	defer sup.InvalidateFileTimes()
 	spec := sup.Spec()
 	if spec.JarPath == "" {
 		return nil, fmt.Errorf("服务 %s 未配置 jar 路径", name)

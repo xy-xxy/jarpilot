@@ -34,18 +34,18 @@ function toast(msg, isErr, sticky) {
 const appBasePath = /^https?:$/.test(location.protocol) && location.pathname.startsWith('/') ? location.pathname.replace(/\/$/, '') : '';
 function appURL(path) { return path && path.startsWith('/') ? appBasePath + path : path; }
 
-async function api(method, path, body) {
+async function api(method, path, body, signal) {
   if (!['GET','HEAD','OPTIONS'].includes(method)) {
     const match = /^\/api\/nodes\/([^/]+)/.exec(path);
     const node = match && nodes.find(item => item.id === decodeURIComponent(match[1]));
     if (node?.agent_upgrading && path !== `/api/nodes/${match[1]}/agent`) throw new Error('该机器 Agent 正在升级，请等待重新上线后再操作');
   }
-  const opt = { method, headers: {} };
+  const opt = { method, headers: {}, signal };
   if (!['GET','HEAD','OPTIONS'].includes(method) && csrfToken) opt.headers['X-JarPilot-CSRF'] = csrfToken;
   if (body instanceof FormData) opt.body = body;
   else if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   const r = /^https?:$/.test(location.protocol)
-    ? await JarPilotCrypto.request(method, path, { base: appBasePath, headers: opt.headers, body: opt.body })
+    ? await JarPilotCrypto.request(method, path, { base: appBasePath, headers: opt.headers, body: opt.body, signal })
     : await fetch(appURL(path), opt);
   if (r.status === 401) { location.replace(appURL('/login')); throw new Error('登录已过期'); }
   const text = await r.text();
@@ -66,7 +66,8 @@ const drawerActionIcons = [
   [/^(修改|编辑|重命名)/, '✎'], [/^日志/, '≡'], [/^执行/, '▶'], [/^选择/, '…']
 ];
 function decorateDrawerButtons(drawer) {
-  drawer.querySelectorAll('button').forEach(button => {
+  // A link button carries a name, such as a machine called “测试”, not an action.
+  drawer.querySelectorAll('button:not(.sit-link)').forEach(button => {
     if (button.dataset.icon && !button.dataset.autoIcon) return;
     const rule = drawerActionIcons.find(([pattern]) => pattern.test(button.textContent.trim()));
     if (rule) { button.dataset.icon = rule[1]; button.dataset.autoIcon = '1'; }
@@ -759,6 +760,7 @@ function renderMain() {
   syncExistingNode();
   syncServiceDrawerNode();
   if (eventsDrawerOpen()) renderHomeProblems();
+  if (machinesDrawerOpen()) renderMachines(true);
   const el = document.getElementById('main');
   const n = nodes.find(x => x.id === selId);
   if (!n) {
@@ -842,6 +844,7 @@ function renderMain() {
           <th class="sortable" data-sort="uptime_sec" tabindex="0" onclick="setSort('uptime_sec')" onkeydown="serviceSortKey(event, 'uptime_sec')">运行时长<span class="sind" id="si_uptime_sec"></span></th>
           <th class="sortable" data-sort="restarts" tabindex="0" onclick="setSort('restarts')" onkeydown="serviceSortKey(event, 'restarts')"><span style="pointer-events:none">重启</span><span class="sind" id="si_restarts"></span><span class="help" title="被 Agent 自动拉起的次数（进程崩溃后自动重启会 +1）">?</span></th>
           <th>文件<span class="help" title="JAR 与前端目录，悬停查看完整路径">?</span></th>
+          <th class="sortable" data-sort="updated_at" tabindex="0" onclick="setSort('updated_at')" onkeydown="serviceSortKey(event, 'updated_at')"><span style="pointer-events:none">最后更新</span><span class="sind" id="si_updated_at"></span><span class="help" title="后端程序与前端目录的最后修改时间，悬停查看精确到秒的时间与路径">?</span></th>
           <th class="svc-actions">操作</th></tr></thead>
         <tbody id="svcTbody" ondragover="serviceDragOver(event)" ondrop="serviceDrop(event)"></tbody>
       </table>
@@ -990,8 +993,12 @@ async function openNginxLogs() {
     if (!files.length) { toast(`未找到反代日志文件（目录 ${d.dir || '?'}，crest 在 log/，nginx 在 logs/）`, true); return; }
     const sel = document.getElementById('logNgSel');
     sel.innerHTML = files.map(f => `<option value="${esc(f.name)}">${esc(f.name)}（${fmtSize(f.size)}）</option>`).join('');
-    // 默认选 error/console 之类
-    const pref = files.find(f => /error|console/i.test(f.name));
+    // 先选正在写入的 error.log/console.log，再选 Agent 启动 crest 时记录输出的 stdio.log；
+    // 都没有时才按包含匹配，因为 console-<时间>.log 这类轮转旧文件排在 console.log 前面
+    const pref = files.find(f => /^(error|console)\.log$/i.test(f.name))
+      || files.find(f => /^stdio\.log$/i.test(f.name))
+      || files.find(f => /error|console/i.test(f.name))
+      || files.find(f => /stdio/i.test(f.name));
     if (pref) sel.value = pref.name;
     await openLogs('@nginx');
   } catch (e) { toast('读取反代日志失败: ' + e.message, true); }
@@ -1021,6 +1028,7 @@ const serviceColumns = [
   { key: 'uptime_sec', label: '运行时长', width: 90, min: 84 },
   { key: 'restarts', label: '重启次数', width: 66, min: 62 },
   { key: 'jar', label: '文件', width: 108, min: 90 },
+  { key: 'updated_at', label: '最后更新', width: 152, min: 132 },
   { key: 'actions', label: '操作', width: 280, min: 200 }
 ];
 let serviceColumnWidths = loadServiceColumnWidths(), serviceColumnResize = null;
@@ -1261,7 +1269,7 @@ function updateServiceSelectionUI() {
 }
 
 // Display order is local to this browser and node; it never changes Agent startup order.
-const serviceSortKeys = ['name', 'state', 'pid', 'port', 'mem_rss', 'uptime_sec', 'restarts'];
+const serviceSortKeys = ['name', 'state', 'pid', 'port', 'mem_rss', 'uptime_sec', 'restarts', 'updated_at'];
 const serviceViews = new Map();
 let serviceDrag = null;
 
@@ -1305,9 +1313,22 @@ function orderedServices(node, manualOnly) {
     const compared = key === 'name' || key === 'state'
       ? String(a[key] || '').localeCompare(String(b[key] || ''), undefined, { numeric: true })
       : key === 'port' ? (Number(servicePort(a.health_target)) || 0) - (Number(servicePort(b.health_target)) || 0)
+      : key === 'updated_at' ? serviceUpdatedAt(a) - serviceUpdatedAt(b)
       : (Number(a[key]) || 0) - (Number(b[key]) || 0);
     return compared * view.dir || manualCompare(a, b);
   });
+}
+
+// A last-update time in Unix milliseconds, or 0 when it is missing, not a
+// finite positive number, or outside the range a Date can show.
+function validUpdatedAt(ms) {
+  const n = Number(ms);
+  return Number.isFinite(n) && n > 0 && !Number.isNaN(new Date(n).getTime()) ? n : 0;
+}
+
+// Newest of a service's backend and frontend last-update times (ms), 0 if unknown.
+function serviceUpdatedAt(s) {
+  return Math.max(validUpdatedAt(s.backend_updated_at), validUpdatedAt(s.frontend_updated_at));
 }
 
 function setSort(key) {

@@ -13,6 +13,11 @@ import (
 // （数据目录 audit/audit-2006-01-02.log），保留 30 天。
 type Auditor struct {
 	mu sync.Mutex
+	// archiveMu is held for reading while a recorded file is open to be read,
+	// one day at a time, and for writing while files are removed or replaced:
+	// Windows does neither to an open file. Appending does not take it. It is
+	// taken after mu, and mu never while it is held.
+	archiveMu sync.RWMutex
 	// path is the audit.log of earlier versions, moved into the daily files
 	// on first use; dir holds the daily files.
 	path, dir string
@@ -50,6 +55,9 @@ type AuditEntry struct {
 	// Exit is how a terminal command ended, on the "END" entry written when
 	// it ends.
 	Exit *auditExit `json:"exit,omitempty"`
+	// EndTime is when a streamed command ended. It is never recorded: a
+	// search adds it, with Exit, to the start of the command.
+	EndTime string `json:"end_time,omitempty"`
 }
 
 type auditExit struct {

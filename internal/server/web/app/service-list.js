@@ -79,6 +79,51 @@ function serviceFilesCell(s) {
   return main ? `<div class="svc-file" title="${esc(title)}">${esc(main)}</div>${sub ? `<div class="svc-sub" title="${esc(title)}">${esc(sub)}</div>` : ''}` : serviceNone;
 }
 
+// Last-update times are Unix milliseconds, shown in the browser's time zone.
+function fmtUpdatedParts(ms) {
+  const n = validUpdatedAt(ms);
+  if (!n) return ['—', '', ''];
+  const d = new Date(n), pad = v => String(v).padStart(2, '0');
+  return [`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}`, pad(d.getSeconds())];
+}
+function fmtUpdatedShort(ms) {
+  const [day, time] = fmtUpdatedParts(ms);
+  return time ? `${day} ${time}` : day;
+}
+function fmtUpdatedFull(ms) {
+  const [day, time, seconds] = fmtUpdatedParts(ms);
+  return time ? `${day} ${time}:${seconds}` : day;
+}
+
+// Backend and frontend last-update times, on the same lines as the files cell.
+function serviceUpdatedCell(node, s) {
+  const backendAt = validUpdatedAt(s.backend_updated_at), frontendAt = validUpdatedAt(s.frontend_updated_at);
+  if (!node.service_update_times && !(backendAt > 0) && !(frontendAt > 0)) {
+    return '<span class="svc-none" title="升级该机器 Agent 后显示前后端最后更新时间">—</span>';
+  }
+  const webs = s.web_dirs || [], hasFrontend = webs.length > 0;
+  // A command found on PATH has no file to date; its backend line is left out
+  // so the time lines stay level with the files column.
+  const hasBackend = !s.frontend_only && Boolean(s.jar || s.container || backendAt > 0);
+  // Nothing to date (e.g. a command from PATH without web_dirs).
+  if (!hasFrontend && !hasBackend) return serviceNone;
+  const lines = [], tips = [];
+  if (hasBackend) {
+    lines.push(backendAt > 0 ? '后端 ' + fmtUpdatedShort(backendAt) : '后端 —');
+    tips.push(`后端 ${s.container ? s.container.image : (s.jar || s.name)}：${backendAt > 0 ? fmtUpdatedFull(backendAt) : '未找到文件'}`);
+  }
+  if (hasFrontend) {
+    lines.push(frontendAt > 0 ? '前端 ' + fmtUpdatedShort(frontendAt) : '前端 —');
+    const perDir = s.web_updated_at && typeof s.web_updated_at === 'object' ? s.web_updated_at : null;
+    for (const dir of webs) {
+      const ms = perDir ? validUpdatedAt(perDir[dir]) : webs.length === 1 ? frontendAt : 0;
+      tips.push(`前端 ${dir}：${ms > 0 ? fmtUpdatedFull(ms) : '目录不存在'}`);
+    }
+  }
+  const title = esc(tips.join('\n'));
+  return `<div class="svc-file" title="${title}">${esc(lines[0])}</div>${lines[1] ? `<div class="svc-sub" title="${title}">${esc(lines[1])}</div>` : ''}`;
+}
+
 function serviceActionsCell(node, s) {
   const name = jsArg(s.name), operate = canServiceOperate(), parts = [];
   if (operate && !s.frontend_only) {
@@ -110,6 +155,7 @@ function serviceRowHtml(node, s, selected, dragBlocked) {
       <td class="svc-num" data-label="运行时长">${s.uptime_sec ? fmtUptime(s.uptime_sec) : serviceNone}</td>
       <td class="svc-num" data-label="重启">${s.restarts ? `<span class="${s.restarts > 2 ? 'svc-many' : ''}">${s.restarts}</span>` : '0'}</td>
       <td class="jar" data-label="文件">${serviceFilesCell(s)}</td>
+      <td class="svc-updated" data-label="最后更新">${serviceUpdatedCell(node, s)}</td>
       <td class="svc-actions" data-label="操作">${serviceActionsCell(node, s)}</td>
     </tr>`;
 }

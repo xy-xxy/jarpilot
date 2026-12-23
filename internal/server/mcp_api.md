@@ -23,7 +23,7 @@ Items marked `(unverified)` were not confirmed in code; check the response befor
 - **Node IDs**: local machines have 12 lowercase hex characters (Agent `node_id`). Child-server machines appear in `GET /api/nodes` as `<childID>~<childNodeID>`, where childID is 8 hex characters, and can nest (`a~b~node`). They use exactly the same `/api/nodes/{id}/...` endpoints, and the parent forwards them to the child, which applies its stored account's permissions. Exceptions: `POST /api/nodes/{child~id}/group` → 409, and only endpoints this server itself knows are forwarded.
 - **Names in paths**: service names match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`. Escape every path segment with `encodeURIComponent` (the UI does). The server splits the decoded path on `/`, so names containing `/` cannot be addressed. JDK, DB-connection, and role names are path segments too.
 - **Service scope** (file APIs): `""` = the service base directory (the JAR's directory or `workdir`). `web` / `web:N` = the Nth entry of `web_dirs`, where `web` means the first. Paths inside a scope are relative. Machine files use absolute paths.
-- **Capability flags**: `GET /api/nodes` returns per-machine booleans such as `safe_deploy`, `terminal_stream`, `machine_files`, `containers`, `disk_mount`, `system_packages`, `nacos_install`, `binary_service_install`, `web_backups`, `backup_notes`, `db_data`, `db_data_v2`, and `file_download`. If the needed flag is false, the endpoint answers 400 or 409 with a message to upgrade the Agent.
+- **Capability flags**: `GET /api/nodes` returns per-machine booleans such as `safe_deploy`, `terminal_stream`, `machine_files`, `containers`, `disk_mount`, `system_packages`, `nacos_install`, `binary_service_install`, `web_backups`, `backup_notes`, `db_data`, `db_data_v2`, `file_download`, and `service_update_times` (services report backend/frontend last-update times). If the needed flag is false, the endpoint answers 400 or 409 with a message to upgrade the Agent.
 - **Permissions**: each entry lists `act:` (the operation permission that non-GET requests need; `a|b` means either one), `menu:` (needed for GET), and these flags:
   - `admin-only`: only the super admin may mutate.
   - `upload`: the body may be up to 2 GiB.
@@ -69,13 +69,20 @@ Items marked `(unverified)` were not confirmed in code; check the response befor
 `GET /api/nodes/{id}/sysinfo`: live machine information.
 - Response `{hostname, os, arch, os_name?, os_version?, kernel_version?, num_cpu, cpu_percent, load?, mem_total, mem_used, swap_*?, disk_path, disk_total, disk_used, physical_disks?, mounts?, disk_io?, network_io?, tcp?, uptime_sec, agent_ver, time_ms?, clock_offset_ms?}`. menu monitoring.
 
+`GET /api/machines/sysinfo`: live information of every online machine the account may view, child machines included, in one request (0.68.5+). Use it instead of one `sysinfo` request per machine. Takes 1 to 2 seconds, at most about 9. menu monitoring.
+- Response `{machines:{"<nodeID>":{hostname?, os?, arch?, os_name?, os_version?, kernel_version?, os_bits?, num_cpu?, cpu_percent, load?:[1m,5m,15m], mem_total?, mem_used?, swap_*?, commit_*?, disk_path?, disk_total?, disk_used?, mounts?, uptime_sec, clock_offset_ms?, error?}}, sampled_at:"YYYY-MM-DD HH:MM:SS"}`. `cpu_percent` and `uptime_sec` are −1 when unknown.
+- Offline machines are left out. A machine that did not answer has `error` (Chinese text) and no readings; the response is still 200.
+- Per-core CPU, physical disks, disk I/O, network and TCP are only in `GET /api/nodes/{id}/sysinfo`.
+- The query parameters `wait_ms` and `via` are for controllers asking each other; leave them out.
+
 `GET /api/nodes/{id}/export`: all service definitions on the machine.
 - Response `{specs:[ServiceSpec], node}`, sent with `Content-Disposition: attachment; filename=jarpilot-services.json`. The UI imports by sending `PUT services/{name}` for each spec.
 
 ## Services
 
 `GET /api/nodes/{id}/services`: live service list from the Agent.
-- Response: an array of ServiceStatus `{name, kind?, nacos_major?, label?, state:"stopped|starting|running|backoff|failed", pid?, started_at?, uptime_sec, restarts, healthy?, last_error?, auto_start, jar, web_dirs?, frontend_only?, web_dir_notes?, health_target?, mem_rss?, cpu_percent?, container?:{runtime, image, id?, ports?, network?}}`.
+- Response: an array of ServiceStatus `{name, kind?, nacos_major?, label?, state:"stopped|starting|running|backoff|failed", pid?, started_at?, uptime_sec, restarts, healthy?, last_error?, auto_start, jar, web_dirs?, frontend_only?, web_dir_notes?, health_target?, mem_rss?, cpu_percent?, backend_updated_at?, frontend_updated_at?, web_updated_at?:{"<web_dir>":ms}, container?:{runtime, image, id?, ports?, network?}}`.
+- `backend_updated_at` is the last modification time (Unix milliseconds) of the JAR, of a container service's saved definition, or of an executable/start script given by an absolute path (or a path relative to an absolute `workdir`; commands found on `PATH` have none). `frontend_updated_at` is the newest modification time found in any `web_dirs` entry (files and subdirectories, links not followed, at most 20000 entries per directory, cached up to 60 s unless the files are changed through JarPilot); `web_updated_at` gives it per existing directory, keyed by the path as configured. Missing or unknown times are left out. Present when the machine's `service_update_times` flag is true.
 
 `GET /api/nodes/{id}/services/{name}`: definition and status.
 - Response `{spec:ServiceSpec, status:ServiceStatus}`.
@@ -479,7 +486,7 @@ All proxy endpoints: act proxy.manage, menu proxy (developers allowed).
 - With `dest="install"` (needs `nginx_install`): `path` is the absolute install directory, plus `proxy_type="nginx"|"crest"`, `overwrite?="1"`, `auto_restart?="1"`. Response `{result:"installed", …settings…}`, or `{result:"not_empty", path, entries}` when the directory has files and `overwrite` is not set.
 
 `POST …/nginx/exec`: run a proxy command. Body `{op:"test"|"reload"|"start"|"stop"|"status"|"version"}`. Response includes `ok`. Timeout 60 s.
-- The proxy runs on when the Agent stops or is upgraded. What it prints goes to `console.log` in its log directory.
+- The proxy runs on when the Agent stops or is upgraded. What it prints goes to a file in its log directory: `console.log` for nginx, `stdio.log` for Crest (Agent 0.68.5+; 0.68.4 used `console.log`, which Crest 1.4.0+ writes and rotates itself).
 
 `GET …/nginx/logs`: list proxy log files. Response `{files:[FileInfo], dir}`.
 
@@ -554,7 +561,7 @@ Proxy logs: see the [reverse proxy](#reverse-proxy-nginx--crest) section. Server
 `GET /api/nodes/{id}/metrics?range=1h|6h|24h|7d`: metrics history, sampled each minute (default range 24h).
 - Response `{points:[{t:unixSec, cpu:% (−1 if unknown), mem:%, disk:%, svc?:{name:{mem?, cpu?}}}], step, interval}`. menu monitoring.
 
-Live readings: `GET /api/nodes/{id}/sysinfo` (see [Machines](#machines-nodes)) and `/api/server/info`.
+Live readings: `GET /api/nodes/{id}/sysinfo`, `GET /api/machines/sysinfo` for all machines at once (see [Machines](#machines-nodes)), and `/api/server/info`.
 
 ## Operations
 
@@ -605,10 +612,17 @@ A paused operation can be cancelled directly. The original request stays open un
 
 ## Audit
 
-`GET /api/audit?n=` (default 200, at most 1000): change history, newest first. Only non-GET requests are recorded. Menu operations.
+`GET /api/audit?n=` (default 200, at most 1000): the latest change history, newest first, from the daily files of the last 30 days. Only non-GET requests are recorded. Menu operations.
 - Response `{entries:[{time, role, username?, ip, method, path, status, duration_ms?, via?, tool?, command?, result?, command_id?, query?, request?, exit?}]}`. `via` = `"MCP · <token name>"` for MCP calls.
 - `command` (full terminal command, or the SQL / Redis command of `db/{name}/query` up to 64 KiB), `result` (for a database query: `返回 N 行`, `影响 N 行`, `批量 …` or `失败：<error>`; never the data), `query` and `request` (the JSON body, secrets shown as `（已隐藏）`, file contents as their size) are returned to the super admin only.
 - When a streamed terminal command ends, an entry with `method:"END"`, `path:"/api/nodes/{id}/terminal/{cmdId}"`, the `command` again and `exit:{code, timed_out?, stopped?, unknown?}` is written; it and the start entry carry the same `command_id`. A command run to the end in one request (`POST …/terminal`) is one entry with `exit`. Output is never recorded.
+
+`GET /api/audit?all=1&from=&to=&q=&limit=` (0.68.6+): search everything recorded, the monthly archives included. Any one of `all=1`, `from`, `to` or `q` selects the search; `n` is then ignored. Menu operations.
+- `from`, `to`: the server's local time, as `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS` (a space works in place of `T`). `to` includes the whole day or minute it names. A malformed time, or `from` after `to`, is 400.
+- `q`: one case-insensitive substring, spaces included. It is looked for in what the web page shows: the time, account, role, IP, machine (label, host name or node ID), the operation's Chinese name (such as `重启服务 app`, `执行终端命令`), `via`, `tool`, and the outcome (`退出码 2`, `HTTP 502`, `超时`, `已中断`, `已开始`); for the super admin also `command`, `result`, `query` and `request`.
+- `limit`: entries returned, default 2000, at most 5000. Use a small one (such as 50) unless all are needed: commands and bodies can be long.
+- Response `{entries, full:true, total, truncated, limit, scanned_days}`. `total` counts every match, also past `limit`; `truncated` says that not all are in `entries`: there are more than `limit`, or long commands and bodies reached 32 MiB.
+- A streamed terminal command or a system package installation is one entry, its start, with `exit`, `duration_ms` and `end_time` once it has ended; there are no `END` entries. The times apply to its start.
 
 `POST /api/audit/clear`: clear the audit log. Body `{}`. admin-only.
 

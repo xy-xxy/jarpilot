@@ -33,7 +33,7 @@ func routeSamplePaths() []string {
 		"/api/dial/edit", "/api/dial/reboot", "/api/dial/other", "/api/dialx", "/api/server/info", "/api/server/logs", "/api/server/logs/clear",
 		"/api/server/upgrade", "/api/server/upgrade/status", "/api/server/backup", "/api/server/restore", "/api/server/restore/x",
 		"/api/server", "/api/serverx", "/api/nodes", "/api/nodes/",
-		"/api/node-groups", "/api/node-groups/g1", "/api/files/abc", "/api/crypto/key", "/ws/agent",
+		"/api/node-groups", "/api/node-groups/g1", "/api/machines", "/api/machines/sysinfo", "/api/machines/other", "/api/files/abc", "/api/crypto/key", "/ws/agent",
 	} {
 		add(p)
 	}
@@ -84,7 +84,8 @@ func routeSamplePaths() []string {
 //   - operators edit a dial address in place, as they may remove it;
 //   - a backup to restore is uploaded in chunks, so that it can be paused;
 //   - whoever may end its own upload may also pause and continue it;
-//   - only the super administrator may adjust a machine's resource usage.
+//   - only the super administrator may adjust a machine's resource usage;
+//   - reading every machine at once needs the menu reading one machine needs.
 func ownSessionPath(path string) bool { return path == "/api/logout" || path == "/api/users/password" }
 
 func intendedNodeParts(path string) []string {
@@ -107,6 +108,13 @@ func intendedRoleActionForRoute(method, path string) string {
 		return "service.file|service.backup"
 	}
 	return legacyRoleActionForRoute(method, path)
+}
+
+func intendedRoleMenuForRoute(path string) string {
+	if path == "/api/machines/sysinfo" {
+		return legacyRoleMenuForRoute("/api/nodes/n/sysinfo")
+	}
+	return legacyRoleMenuForRoute(path)
 }
 
 func intendedRoleMayMutate(role, method, path string) bool {
@@ -149,7 +157,7 @@ func TestRouteTableMatchesLegacyPermissions(t *testing.T) {
 		}
 	}
 	for _, path := range paths {
-		if got, want := roleMenuForRoute(path), legacyRoleMenuForRoute(path); got != want {
+		if got, want := roleMenuForRoute(path), intendedRoleMenuForRoute(path); got != want {
 			report("menu(%q) = %q, legacy %q", path, got, want)
 		}
 		for _, method := range methods {

@@ -69,6 +69,12 @@ type Supervisor struct {
 	cpuSampleAt        time.Time
 	cpuSampleTotal     time.Duration
 	cpuPercent         *float64
+
+	// fileTimesMu guards the frontend directory scans behind the reported
+	// last-update times; it is never held together with mu.
+	fileTimesMu  sync.Mutex
+	fileTimesGen uint64
+	webTimes     map[string]webTimeCache
 }
 
 var errSupervisorDetached = errors.New("supervision handed off")
@@ -88,6 +94,7 @@ func (s *Supervisor) SetSpec(spec *ServiceSpec) {
 	s.mu.Lock()
 	s.spec = spec
 	s.mu.Unlock()
+	s.InvalidateFileTimes()
 }
 
 func (s *Supervisor) Status() Status {
@@ -124,7 +131,10 @@ func (s *Supervisor) Status() Status {
 		}
 	}
 	inContainer := s.container != nil
+	fileTimes := s.fileTimesSnapshotLocked()
 	s.mu.Unlock()
+	// 前后端最后更新时间读磁盘，放到锁外
+	s.fillUpdateTimes(&st, fileTimes)
 	// 进程内存采集放到锁外（darwin 走 exec，不能占着 supervisor 锁）
 	if st.PID > 0 && inContainer {
 		st.MemRSS = containerMemory(st.PID)

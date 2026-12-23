@@ -281,8 +281,9 @@ func TestNginxWatchRunsInAForwardDialledAgent(t *testing.T) {
 	_ = agent.Process.Signal(syscall.SIGKILL)
 	_ = agent.Wait()
 	ended = true
-	size := fileSize(filepath.Join(dir, "log", "console.log"))
-	waitFor(t, func() bool { return fileSize(filepath.Join(dir, "log", "console.log")) > size+100 }, "output after the Agent ended")
+	stdio := filepath.Join(dir, "log", "stdio.log")
+	size := fileSize(stdio)
+	waitFor(t, func() bool { return fileSize(stdio) > size+100 }, "output after the Agent ended")
 	if !alive() || proxyRuns(dir) != 1 {
 		t.Fatalf("the proxy ended with the Agent; %d runs", proxyRuns(dir))
 	}

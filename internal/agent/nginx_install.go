@@ -134,9 +134,17 @@ var errUnsafeConsoleLog = errors.New("不是普通文件（可能是符号链接
 // SIGPIPE. The file is in the directory the page lists logs from; a system
 // nginx without a prefix, or a directory the Agent cannot write to, uses the
 // Agent's own logs directory.
+//
+// Crest writes and rotates log/console.log itself, and prints the same lines
+// to stderr, so its output goes to log/stdio.log. In console.log every line
+// would be there twice; on Windows the handles Crest inherits would keep it
+// from renaming the file, and elsewhere its output would go on into the
+// renamed one. stdio.log also has what only reaches stderr, such as a Go
+// runtime panic.
 func (c *Connector) openNginxConsole(ng NginxConfig) (*os.File, error) {
-	dir := ""
+	dir, name := "", "console.log"
 	if ng.Type == "crest" {
+		name = "stdio.log"
 		if binDir := filepath.Dir(ng.Bin); binDir != "." && binDir != "" {
 			dir = filepath.Join(binDir, "log")
 		}
@@ -145,11 +153,11 @@ func (c *Connector) openNginxConsole(ng NginxConfig) (*os.File, error) {
 		dir = filepath.Join(ng.Prefix, "logs")
 	}
 	if dir != "" {
-		f, err := openConsoleLog(dir, "console.log")
+		f, err := openConsoleLog(dir, name)
 		if err == nil || errors.Is(err, errUnsafeConsoleLog) {
 			return f, err
 		}
-		log.Printf("反向代理的输出无法写入 %s，改用 Agent 日志目录: %v", filepath.Join(dir, "console.log"), err)
+		log.Printf("反向代理的输出无法写入 %s，改用 Agent 日志目录: %v", filepath.Join(dir, name), err)
 	}
 	return openConsoleLog(c.paths.LogsDir(), "nginx-console.log")
 }

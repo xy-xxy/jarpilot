@@ -220,12 +220,17 @@ document.getElementById('pushFiles').addEventListener('change', async e => {
   const files = Array.from(e.target.files);
   if (!files.length || !updSvc) return;
   const base = svcBase(updSvc);
+  let uploaded = 0;
   try {
-    for (const f of files) await pushFile(base, f, f.name);
+    for (const f of files) { await pushFile(base, f, f.name); uploaded++; }
     toast(`已上传 ${files.length} 个文件，如需生效请重启服务`);
     loadUpdData();
   } catch (err) { toast('上传失败: ' + err.message, true); }
-  finally { progHide(); }
+  finally {
+    progHide();
+    // The service list's last-update times follow the uploaded files.
+    if (uploaded) refreshServiceTimes();
+  }
 });
 
 function cfgTargetIsCurrent(target) {
@@ -271,6 +276,7 @@ async function renameCfg(name, captured = cfgTarget('', null)) {
   if (!cfgTargetIsCurrent(captured)) { toast('目标已变化，请重新打开服务文件列表。', true); return; }
   try {
     await api('POST', `${captured.base}/files/rename`, { path: name, new_name: nn });
+    refreshServiceTimes();
     if (!cfgTargetIsCurrent(captured)) return;
     toast(`已重命名为 ${nn}`);
     loadUpdData();
@@ -283,6 +289,7 @@ async function delCfg(name, scope, web) {
   if (!confirm(`删除目标机器上的文件 ${name}？此操作不可恢复。`)) return;
   try {
     await api('POST', `${target.base}/files/delete`, { path: name, scope: target.scope });
+    refreshServiceTimes();
     toast(`已删除 ${name}`);
     if (!cfgTargetIsCurrent(target)) return;
     if (web) {
@@ -304,6 +311,7 @@ async function saveCfg() {
   try {
     await api('POST', `${target.base}/files/write`,
       { path: editPath, content, scope: editScope });
+    refreshServiceTimes();
     if (!editScope) redisConfigSaved({ node: updNodeId, service: updSvc }, editPath, content);
     toast('已保存（旧文件已备份为 .bak），重启服务后生效');
   } catch (e) { toast('保存失败: ' + e.message, true); }

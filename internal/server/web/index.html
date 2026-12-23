@@ -253,8 +253,8 @@
     #dialRows td.jar { max-width: none; white-space: normal; overflow-wrap: anywhere; }
   }
   /* 表格在隐藏状态下渲染时量不到卡片宽度，由样式先撑满卡片并保住最小宽度；手机卡片布局不设最小宽度。 */
-  #serviceTable { table-layout: fixed; min-width: 1098px; }
-  .service-list-island.reordering #serviceTable { min-width: 1060px; }
+  #serviceTable { table-layout: fixed; min-width: 1250px; }
+  .service-list-island.reordering #serviceTable { min-width: 1212px; }
   #serviceTable td { overflow: hidden; text-overflow: ellipsis; }
   #serviceTable tbody > tr:nth-child(odd) > td { background: var(--panel); }
   #serviceTable tbody > tr:nth-child(even) > td { background: var(--stripe); }
@@ -465,7 +465,14 @@
     .list-drawer .drawer-list { overflow: visible; }
   }
   #auditWrap .audit-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-  #auditWrap .audit-foot { margin-top: 6px; }
+  #auditWrap .audit-toolbar input { min-width: 0; max-width: 100%; padding: 4px 8px; font-size: 12px; }
+  #auditWrap .audit-toolbar input[aria-invalid="true"] { border-color: var(--bad); }
+  #auditWrap #auditFilter { width: 240px; }
+  #auditWrap .audit-full { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #auditWrap .audit-full label { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  #auditWrap .audit-full button { margin-right: 0; }
+  #auditWrap .audit-none td { padding: 28px 10px; color: var(--muted); text-align: center; white-space: normal; }
+  #auditWrap .audit-foot { margin: 6px 0 0; word-break: normal; overflow-wrap: anywhere; }
   #machineFilesDrawer .d-body > :not(#machineFilesTree) { flex: 0 0 auto; }
   #machineFilesEditor { max-height: 45%; overflow: auto; }
   #machineFilesTree { flex: 1 1 auto; min-height: 0; width: 100%; overflow: auto; }
@@ -714,6 +721,28 @@
   .drawer .home-section-card { border: 0; box-shadow: none; padding: 0; margin: 0; background: transparent; }
   .drawer .home-section-card .card-title-text { display: none; }
   #eventsDrawer .events-options { display: block; margin: 0 0 8px; font-size: 13px; }
+  .machines-toolbar { margin-bottom: 10px; }
+  .machines-toolbar #machinesSearch { flex: 1 1 240px; max-width: 380px; }
+  .machines-toolbar #machinesGroup { max-width: 220px; }
+  .machines-toolbar #machinesNote { margin: 0 0 0 auto; }
+  .machines-table { font-size: 12px; font-variant-numeric: tabular-nums; }
+  .machines-table th, .machines-table td { padding: 7px 5px; vertical-align: top; }
+  /* The machine stays in view while the other columns scroll sideways. */
+  .machines-table :is(th, td):first-child { position: sticky; left: 0; background: var(--panel); }
+  .list-drawer .drawer-list .machines-table thead th:first-child { z-index: 2; }
+  .machines-table tbody tr:hover > td { background: var(--hover); }
+  .machines-table b { font-weight: 600; }
+  .machines-table .machine-sub { max-width: 132px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; line-height: 1.45; }
+  .machines-table .sit-problem { margin: 2px 0 0; }
+  .machines-table .machine-none { color: var(--muted); }
+  .machines-table td:first-child .machine-sub { max-width: 136px; }
+  .machines-table .machine-os { min-width: 118px; max-width: 130px; white-space: normal; overflow-wrap: anywhere; }
+  .machines-table .machine-bits { white-space: nowrap; }
+  .machines-table .machine-disk { display: block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+  .machines-table .machine-path { color: var(--muted); }
+  .machines-table .machine-sort { color: var(--accent); font-size: 10px; }
+  .machines-table .machine-sort:not(:empty) { margin-left: 3px; }
+  .machines-table .sit-link { display: block; max-width: 136px; overflow: hidden; text-overflow: ellipsis; }
   .card-count { font-size: 12px; font-weight: 400; color: var(--muted); }
   .card-option { font-size: 12px; font-weight: 400; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
   .card-option input { width: auto; }
@@ -862,6 +891,7 @@
   #serviceTable .svc-name strong, #serviceTable .svc-name .svc-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #serviceTable .svc-title > span { flex: 1 1 auto; }
   #serviceTable :is(.svc-pid, .svc-port) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #serviceTable .svc-updated { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
   .svc-none { color: var(--muted); }
   .svc-reason > .svc-error { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 11.5px; line-height: 1.35; overflow-wrap: anywhere; }
   .svc-sub { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
@@ -892,7 +922,7 @@
     #serviceTable tbody > tr[data-service] > :is(.svc-pid, .svc-port) { color: var(--muted); font-size: 12px; }
     #serviceTable tbody > tr[data-service] > :is(.svc-pid, .svc-port)::before { content: attr(data-label) ' '; }
     #serviceTable tbody > tr[data-service] > .svc-blank { display: none; }
-    #serviceTable tbody > tr[data-service] > .svc-num, #serviceTable tbody > tr[data-service] > .jar { display: none; }
+    #serviceTable tbody > tr[data-service] > .svc-num, #serviceTable tbody > tr[data-service] > .jar, #serviceTable tbody > tr[data-service] > .svc-updated { display: none; }
     #serviceTable tbody > tr[data-service] > .svc-actions { grid-column: 2 / -1; position: static; margin-top: 4px; }
     #serviceTable .svc-action-row { flex-wrap: wrap; }
     .service-list-island.reordering #serviceTable tbody > tr[data-service] { grid-template-columns: minmax(0, 1fr); }
@@ -926,6 +956,7 @@
   .drawer .d-head button[onclick="closeDrawers()"] { flex: 0 0 auto; width: 32px; min-height: 32px; padding: 0; overflow: hidden; font-size: 0; border-color: transparent; background: transparent; color: var(--muted); }
   .drawer .d-head button[onclick="closeDrawers()"]::before { margin: 0; font-size: 20px; line-height: 30px; }
   .drawer .d-head button[onclick="closeDrawers()"]:hover { color: var(--bad); background: var(--bad-bg); }
+  @media (max-width: 768px) { #machinesDrawer .d-head { flex-wrap: wrap; } } /* its buttons go below the title, clear of the close button */
   .d-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 18px; border-bottom: 1px solid var(--border); background: var(--panel); flex-shrink: 0; }
   .d-toolbar > * { margin: 0; }
   .d-toolbar .d-toolbar-gap { flex: 1 1 auto; }
@@ -978,10 +1009,10 @@
   .sit .metric-main .lbl > span { white-space: nowrap; }
   .sibar .sit .metric-main .lbl, .sibar .sit .service-tile-note { font-size: 10.5px; }
   .sit .sit-slowest .sit-link { font-size: inherit; }
-  .sit .sit-problem { flex: 0 0 auto; margin: 0 0 0 2px; padding: 0 6px; border: 0; border-radius: 9px; background: var(--tag-bad-bg); color: var(--bad); font-size: 11px; font-weight: 600; line-height: 17px; }
+  :is(.sit, .machines-table) .sit-problem { flex: 0 0 auto; margin: 0 0 0 2px; padding: 0 6px; border: 0; border-radius: 9px; background: var(--tag-bad-bg); color: var(--bad); font-size: 11px; font-weight: 600; line-height: 17px; }
   .sit .service-tile-note { display: block; margin-top: 2px; }
-  .sit .sit-link { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 600; }
-  .sit .sit-link:hover:not(:disabled) { box-shadow: none; text-decoration: underline; }
+  :is(.sit, .machines-table) .sit-link { margin: 0; padding: 0; border: 0; border-radius: 0; text-align: left; background: transparent; color: var(--accent); font: inherit; font-weight: 600; }
+  :is(.sit, .machines-table) .sit-link:hover:not(:disabled) { box-shadow: none; text-decoration: underline; }
   .sit.sit-click { cursor: pointer; }
   .sit.sit-click:hover { border-color: var(--accent); }
   .disk-list { display: grid; gap: 8px; }
@@ -1306,6 +1337,22 @@
   <div class="d-body" id="transferBody"></div>
 </div>
 
+<div class="drawer list-drawer" id="machinesDrawer" role="dialog" aria-modal="true" aria-labelledby="machinesDrawerTitle">
+  <div class="d-resize" onmousedown="startResize(event, 'machinesDrawer')"></div>
+  <div class="d-head"><strong id="machinesDrawerTitle">全部机器基本信息 <span id="machinesDrawerCount" class="card-count"></span></strong>
+    <span><button data-icon="⇩" type="button" onclick="exportMachinesCSV()" title="导出当前筛选和排序后的机器">导出 CSV</button><button data-icon="↻" type="button" id="machinesRefreshBtn" onclick="refreshMachinesOverview()">刷新</button><button type="button" onclick="closeDrawers()">关闭</button></span>
+  </div>
+  <div class="d-body">
+    <div class="responsive-toolbar machines-toolbar">
+      <input type="search" id="machinesSearch" placeholder="搜索名称、IP、主机名、分组、系统、版本、数据目录" aria-label="搜索机器" oninput="renderMachines()">
+      <select id="machinesGroup" aria-label="按分组筛选" onchange="renderMachines()"><option value="all">全部分组</option></select>
+      <span class="seg" id="machinesStates" role="group" aria-label="按状态筛选"></span>
+      <span id="machinesNote" class="d-note" role="status"></span>
+    </div>
+    <div id="machinesWrap" class="drawer-list"></div>
+  </div>
+</div>
+
 <div class="drawer list-drawer" id="eventsDrawer" data-role-menu="monitoring" role="dialog" aria-modal="true" aria-labelledby="eventsTitle">
   <div class="d-resize" onmousedown="startResize(event, 'eventsDrawer')"></div>
   <div class="d-head"><strong id="eventsTitle">告警事件 <span id="eventsCount" class="card-count"></span></strong>
@@ -1581,6 +1628,7 @@
 <script src="assets/app/disks.js"></script>
 <script src="assets/app/system-packages.js"></script>
 <script src="assets/app/server-info.js"></script>
+<script src="assets/app/machines.js"></script>
 <script src="assets/app/dial.js"></script>
 <script src="assets/app/children.js"></script>
 <script src="assets/app/mcp.js"></script>

@@ -36,6 +36,16 @@ type ServiceStatus struct {
 	// MemRSS 进程常驻内存（字节），仅 running 时有值
 	MemRSS     uint64   `json:"mem_rss,omitempty"`
 	CPUPercent *float64 `json:"cpu_percent,omitempty"`
+	// BackendUpdatedAt is the last modification time (Unix milliseconds) of the
+	// backend program: the JAR, the container service's configuration, or an
+	// executable/start script given by an absolute path.
+	BackendUpdatedAt int64 `json:"backend_updated_at,omitempty"`
+	// FrontendUpdatedAt is the newest modification time (Unix milliseconds)
+	// found in any of the web_dirs.
+	FrontendUpdatedAt int64 `json:"frontend_updated_at,omitempty"`
+	// WebUpdatedAt maps each existing web_dirs entry (as configured) to its own
+	// newest modification time in Unix milliseconds.
+	WebUpdatedAt map[string]int64 `json:"web_updated_at,omitempty"`
 	// Container is set for container services.
 	Container *ContainerStatus `json:"container,omitempty"`
 }

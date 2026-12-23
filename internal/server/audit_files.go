@@ -205,11 +205,13 @@ func (a *Auditor) pruneLocked() {
 			log.Printf("归档 %s 的操作记录失败，原文件保留，明天重试: %v", month, err)
 			continue
 		}
+		a.archiveMu.Lock()
 		for _, name := range names {
 			if err := os.Remove(filepath.Join(a.dir, name)); err != nil {
 				log.Printf("删除已归档的操作记录 %s 失败: %v", name, err)
 			}
 		}
+		a.archiveMu.Unlock()
 		log.Printf("已归档 %d 天的操作记录到 %s", len(names), auditArchiveName(month))
 	}
 }
@@ -267,6 +269,8 @@ func (a *Auditor) archiveLocked(month string, names []string) (err error) {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
+	a.archiveMu.Lock()
+	defer a.archiveMu.Unlock()
 	return upgradebackup.Rename(tmp.Name(), target, auditRenameWindow)
 }
 
@@ -314,7 +318,9 @@ func (a *Auditor) ReadLast(n int) []AuditEntry {
 	a.mu.Unlock()
 	out := make([]AuditEntry, 0, n)
 	for _, name := range a.dayFiles() {
+		a.archiveMu.RLock()
 		lines, err := logfile.ReadLastLines(filepath.Join(a.dir, name), n-len(out))
+		a.archiveMu.RUnlock()
 		if err != nil {
 			continue
 		}
@@ -333,7 +339,8 @@ func (a *Auditor) ReadLast(n int) []AuditEntry {
 
 // Clear removes every daily file, every monthly zip and any earlier
 // audit.log. Nothing is removed if one of them is a symlink or not a regular
-// file. Clear and Log share a mutex so a write cannot land between the two.
+// file. Clear and Log share a mutex so a write cannot land between the two;
+// a file being read is waited for.
 func (a *Auditor) Clear() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -363,6 +370,8 @@ func (a *Auditor) Clear() error {
 		}
 		targets = append(targets, target)
 	}
+	a.archiveMu.Lock()
+	defer a.archiveMu.Unlock()
 	for _, target := range targets {
 		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 			return err

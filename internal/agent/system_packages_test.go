@@ -1434,7 +1434,7 @@ func TestControlSessionSysPkgDownloadAndConcurrentRace(t *testing.T) {
 	}
 	files = newControlFileClient(send)
 	defer files.close()
-	sess := controlSession{send: send, files: files, close: func() {}}
+	sess := &controlSession{send: send, files: files, close: func() {}}
 
 	pfPayload, _ := json.Marshal(proto.SystemPkgPreflightPayload{
 		Filename:   "nss-bundle.tar.gz",

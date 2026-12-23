@@ -209,7 +209,7 @@ func (c *Connector) session(url string) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return conn.WriteMessage(websocket.PongMessage, []byte(appData))
 	})
-	return c.serveSession(controlSession{
+	return c.serveSession(&controlSession{
 		send:  send,
 		close: func() { conn.Close() },
 		read: func() (*proto.Message, error) {
@@ -241,14 +241,6 @@ func (c *Connector) tlsConfig() (*tls.Config, error) {
 	}
 	cfg.RootCAs = pool
 	return cfg, nil
-}
-
-func (c *Connector) pushStatus(send func(*proto.Message) error) error {
-	data, err := json.Marshal(c.mgr.List())
-	if err != nil {
-		return err
-	}
-	return send(&proto.Message{Type: proto.TypeStatus, Services: data})
 }
 
 // actionsDuringUpgrade stay available while a new Agent binary is downloaded

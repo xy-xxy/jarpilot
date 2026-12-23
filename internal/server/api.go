@@ -156,6 +156,7 @@ func newHandler(hub *Hub, cfg *Config, paths Paths, dialer *Dialer, accounts *ac
 	mux.HandleFunc("/api/server/backup", a.auth(a.handleServerBackup))
 	mux.HandleFunc("/api/server/restore", a.auth(a.handleServerBackup))
 	mux.HandleFunc("/api/nodes", a.auth(a.handleNodes))
+	mux.HandleFunc("/api/machines/sysinfo", a.auth(a.handleMachinesSysInfo))
 	mux.HandleFunc("/api/children", a.auth(a.handleChildren))
 	mux.HandleFunc("/api/children/", a.auth(a.handleChildren))
 	mux.HandleFunc("/api/node-groups", a.auth(a.handleNodeGroups))
@@ -1227,7 +1228,15 @@ func (a *apiServer) handleAudit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, fmt.Errorf("仅管理账号可查看操作记录"))
 		return
 	}
-	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+	query := r.URL.Query()
+	if search, keyword, ok, err := auditSearchOf(query); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	} else if ok {
+		a.searchAudit(w, r, search, keyword)
+		return
+	}
+	n, _ := strconv.Atoi(query.Get("n"))
 	entries := a.audit.ReadLast(n)
 	p := a.principalOf(r)
 	visible := make([]AuditEntry, 0, len(entries))

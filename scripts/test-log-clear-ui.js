@@ -8,7 +8,7 @@ const browser = process.env.BROWSER_BIN || ['/Applications/Google Chrome.app/Con
 if (!browser) throw new Error('Set BROWSER_BIN to a Chrome or Chromium executable');
 
 const setup = `<script>
-window.logTest = { calls: [], posts: [], reads: [], holdReads: false, failReads: false, confirm: true, prompts: [], lines: {},
+window.logTest = { calls: [], posts: [], reads: [], holdReads: false, failReads: false, confirm: true, prompts: [], lines: {}, proxyFiles: [],
   entries: [{ time: '2026-09-22 12:00:00', role: 'admin', ip: '127.0.0.1', method: 'POST', path: '/api/old-action', status: 200 }] };
 const mockResponse = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 const logKey = (pathname, file, prev) => pathname + '|' + (file || '') + '|' + !!prev;
@@ -22,6 +22,7 @@ window.fetch = async (url, options = {}) => {
   if (url === '/api/dial') return mockResponse({ endpoints: [] });
   if (method === 'POST' && url.endsWith('/clear')) return new Promise(resolve => logTest.posts.push({ url, body, resolve }));
   const parsed = new URL(url, 'http://test.local');
+  if (method === 'GET' && parsed.pathname.endsWith('/nginx/logs') && !parsed.search) return mockResponse({ dir: '/opt/crest/log', files: logTest.proxyFiles.map(name => ({ name, size: 1024 })) });
   if (method === 'GET' && (parsed.pathname === '/api/audit' || /(?:logs|agentlog)$/.test(parsed.pathname))) {
     if (logTest.failReads) return mockResponse({ error: 'read unavailable' }, 503);
     const key = logKey(parsed.pathname, parsed.searchParams.get('file'), parsed.searchParams.get('prev') === '1');
@@ -97,6 +98,21 @@ const run = `<script>
   document.getElementById('logNgSel').value = 'error.log'; await refreshLogs();
   verifySelection({ service: '@nginx', node: 'node/one', file: 'error.log', prev: false }, '/api/nodes/node%2Fone/nginx/logs');
   await clearAndCheck('/api/nodes/node%2Fone/nginx/logs', 'error.log', false);
+  // The Agent lists files by name, so a rotated console-<time>.log comes before the live console.log.
+  for (const [files, expected] of [
+    [['access.log', 'console-20261217.log', 'console.log', 'stdio.log'], 'console.log'],
+    [['access.log', 'console-20261217.log', 'stdio.log', 'stdio.log.1'], 'stdio.log'],
+    [['access.log', 'site_error.log'], 'site_error.log'],
+  ]) {
+    logTest.proxyFiles = files;
+    await openNginxLogs();
+    const select = document.getElementById('logNgSel');
+    assert([...select.options].map(o => o.value).join() === files.join(), 'proxy log list is wrong: ' + select.innerHTML);
+    assert(select.value === expected, 'proxy log default for ' + files.join() + ' is ' + select.value);
+    verifySelection({ service: '@nginx', node: 'node/one', file: expected, prev: false }, '/api/nodes/node%2Fone/nginx/logs');
+    const read = new URL(logTest.calls.at(-1).url, 'http://test.local');
+    assert(read.pathname === '/api/nodes/node%2Fone/nginx/logs' && read.searchParams.get('file') === expected, 'proxy log opened the wrong file: ' + logTest.calls.at(-1).url);
+  }
 
   await openLogs('filtered');
   document.getElementById('logFilter').value = 'needle'; renderLogView(false);
@@ -208,6 +224,6 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarpilot-log-clear-ui-'));
       child.on('exit', () => { if (!done && !stdout) finish(new Error(stderr || 'Browser exited without output')); });
     });
     if (!result.stdout.includes('data-log-clear-test="PASS"')) { const failure = result.stdout.match(/<pre id="log-clear-test-error">([\s\S]*?)<\/pre>/); throw new Error(failure ? failure[1] : result.stderr || 'Tests did not finish'); }
-    console.log('PASS: all log target routes; confirmation/auth/duplicates; full-file semantics; drawer node binding; selection/read races; failure preservation; retained audit clear record.');
+    console.log('PASS: all log target routes; live proxy log preferred over rotated files; confirmation/auth/duplicates; full-file semantics; drawer node binding; selection/read races; failure preservation; retained audit clear record.');
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

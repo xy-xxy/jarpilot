@@ -125,15 +125,24 @@ function memorySwapLine(info) {
   return `<span class="${percent >= limits[1] ? 'err-text' : percent >= limits[0] ? 'warn-text' : ''}" title="${title}：${used ? fmtGB(used) : '0'} / ${fmtGB(total)}">${name}：${used ? fmtGB(used) : '0'}</span>`;
 }
 
-// 整盘总量看不出某个分区快满，这一行给出占用最高的挂载点；文件数（inode）更紧张时显示它。
-function fullestMountLine(info) {
-  const list = (Array.isArray(info.mounts) ? info.mounts : []).map(mount => {
+// 各挂载点的占用，最满的在前；文件数（inode）比空间更紧张时按文件数算。
+function mountUsageList(info) {
+  return (Array.isArray(info.mounts) ? info.mounts : []).map(mount => {
     // 与 df 一样向上取整
     const room = (mount.used || 0) + (mount.available || 0), space = room > 0 ? Math.ceil(mount.used / room * 100) : 0, inode = Math.ceil(mount.inode_percent || 0);
     return { path: String(mount.path || ''), used: mount.used || 0, room, space, inode, byInode: inode > space, percent: Math.max(space, inode) };
   }).filter(mount => mount.path && mount.room > 0).sort((a, b) => b.percent - a.percent);
+}
+
+function mountUsageText(mount) {
+  return `${mount.path}  ${mount.space}%（${fmtGB(mount.used)} / ${fmtGB(mount.room)}${mount.inode >= 50 ? '，文件数 ' + mount.inode + '%' : ''}）`;
+}
+
+// 整盘总量看不出某个分区快满，这一行给出占用最高的挂载点。
+function fullestMountLine(info) {
+  const list = mountUsageList(info);
   if (!list.length) return '';
-  const top = list[0], title = list.map(mount => `${mount.path}  ${mount.space}%（${fmtGB(mount.used)} / ${fmtGB(mount.room)}${mount.inode >= 50 ? '，文件数 ' + mount.inode + '%' : ''}）`).join('\n');
+  const top = list[0], title = list.map(mountUsageText).join('\n');
   return `<span class="sit-note sit-mount${top.percent >= 90 ? ' err-text' : top.percent >= 75 ? ' warn-text' : ''}" title="${esc('各挂载点占用，最满的在前\n' + title)}"><span class="sit-mount-path">最满 ${esc(top.path)}</span><b>${top.byInode ? '文件数 ' : ''}${top.percent}%</b></span>`;
 }
 

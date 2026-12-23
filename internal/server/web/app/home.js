@@ -1,4 +1,4 @@
-// ---- 主页：控制端信息、升级 Agent、主动连接、操作任务与发布，全部在一页；传输限速、告警、操作记录、MCP、下级控制端是控制端信息里的卡片，点开是抽屉 ----
+// ---- 主页：控制端信息、升级 Agent、主动连接、操作任务与发布，全部在一页；机器连接、传输限速、告警、操作记录、MCP、下级控制端是控制端信息里的卡片，点开是抽屉 ----
 const homeProblemLimit = 12;
 
 function homeProblems() {
@@ -59,8 +59,10 @@ function homeTileLabels() {
   return ['传输限速', roleMenuAllowed('monitoring') && '告警事件', canReadOperations() && '操作记录', myRole === 'admin' && 'MCP 接入', canSeeChildren() && '下级控制端'].filter(Boolean);
 }
 
+// Keys pressed on a button inside the tile are that button's. The handler is
+// written as outerHTML gives it back (&amp;), which refreshHomeTiles compares.
 function openTile(id, label, valueHtml, action, title) {
-  return `<div class="sit sit-open" id="${id}" role="button" tabindex="0" title="${esc(title)}" onclick="${action}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();${action}}"><div class="sit-l">${esc(label)}</div><div class="sit-v">${valueHtml}</div></div>`;
+  return `<div class="sit sit-open" id="${id}" role="button" tabindex="0" title="${esc(title)}" onclick="${action}" onkeydown="if(event.target===event.currentTarget&amp;&amp;(event.key==='Enter'||event.key===' ')){event.preventDefault();${action}}"><div class="sit-l">${esc(label)}</div><div class="sit-v">${valueHtml}</div></div>`;
 }
 
 function alertTileHtml() {
@@ -81,7 +83,7 @@ function auditTileHtml() {
   const latest = auditMerge(operationState.recent || [])[0];
   const main = latest ? `<b>${esc(latest.username || latest.role || '')}</b><span class="lbl">${esc(String(latest.time || '').replace(/^\d{4}-/, ''))}</span>` : operationReadAt ? '<b>暂无记录</b>' : '<b>读取中…</b>';
   const lines = latest ? [`<span title="${esc(auditLabel(latest))}">${esc(auditLabel(latest))}</span>`, `<span>${esc(auditResultText(latest))}</span>`] : [];
-  return openTile('svAuditTile', '操作记录', `<span class="cpu-summary">${main}</span><span class="sit-lines">${lines.join('')}</span>`, 'openAuditDrawer()', '查看和过滤最近的操作记录');
+  return openTile('svAuditTile', '操作记录', `<span class="cpu-summary">${main}</span><span class="sit-lines">${lines.join('')}</span>`, 'openAuditDrawer()', '查看操作记录，可按时间和关键字查询全部历史');
 }
 
 function mcpTileHtml() {
@@ -107,20 +109,23 @@ function homeTilesHtml() { return transferTileHtml() + alertTileHtml() + auditTi
 // The tiles are redrawn with each reading of the Server; between readings
 // each is replaced in place when its own data changes.
 function refreshHomeTiles() {
-  for (const [id, html] of [['svTransferTile', transferTileHtml], ['svAlertTile', alertTileHtml], ['svAuditTile', auditTileHtml], ['svMcpTile', mcpTileHtml], ['svChildTile', childTileHtml]]) {
+  for (const [id, html] of [['svMachinesTile', machineLinkTile], ['svTransferTile', transferTileHtml], ['svAlertTile', alertTileHtml], ['svAuditTile', auditTileHtml], ['svMcpTile', mcpTileHtml], ['svChildTile', childTileHtml]]) {
     const tile = document.getElementById(id);
     if (!tile) continue;
     const next = html();
     if (tile.outerHTML === next) continue;
-    const focused = document.activeElement === tile;
+    const focused = document.activeElement === tile, inside = !focused && tile.contains(document.activeElement);
     tile.outerHTML = next;
-    if (focused) document.getElementById(id)?.focus();
+    const drawn = document.getElementById(id);
+    if (focused) drawn?.focus();
+    else if (inside) (drawn?.querySelector('button') || drawn)?.focus();
   }
 }
 
 function openAuditDrawer() {
   if (!canReadOperations()) return;
   auditOpen = true;
+  resetAudit();
   openDrawer('auditDrawer');
   renderAudit();
 }

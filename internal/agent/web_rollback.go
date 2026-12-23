@@ -37,6 +37,7 @@ func (c *Connector) RollbackWebDir(name string, p proto.WebRollbackPayload) (map
 	if err != nil {
 		return nil, err
 	}
+	defer sup.InvalidateFileTimes()
 	root, dir, err := c.webBackupLocation(name, p.Scope, sup)
 	if err != nil {
 		return nil, err

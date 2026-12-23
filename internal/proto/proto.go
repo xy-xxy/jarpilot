@@ -398,6 +398,9 @@ type NodeInfo struct {
 	RelayPipeline        bool `json:"relay_pipeline,omitempty"`
 	EncryptedControl     bool `json:"encrypted_control,omitempty"`
 	ResourceTune         bool `json:"resource_tune,omitempty"`
+	// ServiceUpdateTimes: service statuses carry backend_updated_at,
+	// frontend_updated_at and web_updated_at (Unix milliseconds).
+	ServiceUpdateTimes bool `json:"service_update_times,omitempty"`
 }
 
 type Message struct {
